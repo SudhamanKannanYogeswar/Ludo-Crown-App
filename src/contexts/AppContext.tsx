@@ -136,6 +136,7 @@ const GUEST_PROFILE_KEY = 'ludo_crown_guest_profile_v1';
 const GUEST_WALLET_KEY = 'ludo_crown_guest_wallet_v1';
 const BACKDROP_THEME_KEY = 'ludo_crown_backdrop_theme_v1';
 const LAST_ACTIVE_ROOM_KEY = 'ludo_crown_last_active_room_v1';
+export const MAX_REROLL_TOKENS = 3;
 
 export interface OfflineMatchConfig {
   mode: GameMode;
@@ -265,9 +266,10 @@ interface AppContextValue {
     key: keyof Omit<NotificationPreferences, 'enabled'>,
     value: boolean
   ) => Promise<void>;
-  // AdMob Placements
+  // AdMob Placements & Re-Roll Tokens
   adModal: ActiveAdModalState | null;
   triggerRewardedAd: (placementId: RewardedPlacementId, onRewardEarned: () => void) => void;
+  consumeRerollToken: () => boolean;
   maybeShowInterstitialAfterMatch: () => void;
   doubleSummaryCoinsWithAd: (summary: MatchSummary, onDoubled: () => void) => void;
   matchesSinceLastInterstitial: number;
@@ -281,7 +283,13 @@ const AppContext = createContext<AppContextValue | null>(null);
 function loadGuestProfile(): PlayerProfile {
   try {
     const raw = localStorage.getItem(GUEST_PROFILE_KEY);
-    if (raw) return JSON.parse(raw) as PlayerProfile;
+    if (raw) {
+      const parsed = JSON.parse(raw) as PlayerProfile;
+      if (parsed && parsed.uid === 'guest_local') {
+        return parsed;
+      }
+      localStorage.removeItem(GUEST_PROFILE_KEY);
+    }
   } catch {
     // ignore storage errors
   }
@@ -293,17 +301,20 @@ function loadGuestWallet(): UserWallet {
     const raw = localStorage.getItem(GUEST_WALLET_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as UserWallet;
-      const today = getTodayDateString();
-      if (parsed.dailyChallengesDate !== today) {
-        parsed.dailyChallengesDate = today;
-        parsed.challengeProgress = { rollSixes: 0, captures: 0, matchesPlayed: 0, matchesWon: 0 };
-        parsed.claimedChallenges = [];
+      if (parsed && parsed.uid === 'guest_local') {
+        const today = getTodayDateString();
+        if (parsed.dailyChallengesDate !== today) {
+          parsed.dailyChallengesDate = today;
+          parsed.challengeProgress = { rollSixes: 0, captures: 0, matchesPlayed: 0, matchesWon: 0 };
+          parsed.claimedChallenges = [];
+        }
+        if (parsed.adDate !== today) {
+          parsed.adDate = today;
+          parsed.adRewardedCountToday = 0;
+        }
+        return parsed;
       }
-      if (parsed.adDate !== today) {
-        parsed.adDate = today;
-        parsed.adRewardedCountToday = 0;
-      }
-      return parsed;
+      localStorage.removeItem(GUEST_WALLET_KEY);
     }
   } catch {
     // ignore storage errors
@@ -512,17 +523,56 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }, 3600);
   }, []);
 
-  // Persist guest state locally
+  // Persist guest state locally (strictly isolated to guest_local when signed out)
   useEffect(() => {
-    if (!user) {
-      try {
+    if (user || auth.currentUser) return;
+    try {
+      if (profile.uid === 'guest_local') {
         localStorage.setItem(GUEST_PROFILE_KEY, JSON.stringify(profile));
-        localStorage.setItem(GUEST_WALLET_KEY, JSON.stringify(wallet));
-      } catch {
-        // ignore quota issues
       }
+      if (wallet.uid === 'guest_local') {
+        localStorage.setItem(GUEST_WALLET_KEY, JSON.stringify(wallet));
+      }
+    } catch {
+      // ignore storage errors
     }
   }, [user, profile, wallet]);
+
+  // Reset all in-memory account state cleanly back to the local Guest/Offline profile & wallet
+  const resetToGuestSession = useCallback((clearOfflineMatch = false) => {
+    setUser(null);
+    setUserDocsReadyUid(null);
+    setProfile(loadGuestProfile());
+    setWallet(loadGuestWallet());
+    if (clearOfflineMatch) {
+      setOfflineMatch(null);
+    }
+    setActiveRoomId(null);
+    setActiveRoom(null);
+    setSubscribedActiveRooms([]);
+    setPinnedRoomIds([]);
+    pinnedRoomIdsRef.current = [];
+    setPinnedRoomDocs({});
+    blockingActiveRoomRef.current = null;
+    forfeitingRoomIdsRef.current.clear();
+    bgAutoPlayBusyRef.current.clear();
+    setRoomMessages([]);
+    setRawIncomingInvites([]);
+    setFriendships([]);
+    setLeaderboard([]);
+    setTournaments([]);
+    setAdModal(null);
+    friendsInitializedRef.current = false;
+    seenFriendStatusRef.current.clear();
+    seenInviteIdsRef.current.clear();
+    notifiedActiveRoomIdsRef.current.clear();
+    cleanedExpiredInviteIdsRef.current.clear();
+    try {
+      sessionStorage.removeItem('ludo_crown_pending_join_code');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // Live clock for friend online/offline staleness & incoming invite countdowns
   useEffect(() => {
@@ -571,10 +621,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         let synced = false;
         const retryDelays = [0, 450, 1200];
         for (let attempt = 0; attempt < retryDelays.length; attempt++) {
-          if (cancelled) return;
+          if (cancelled || auth.currentUser?.uid !== firebaseUser.uid) return;
           if (retryDelays[attempt] > 0) {
             await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
-            if (cancelled) return;
+            if (cancelled || auth.currentUser?.uid !== firebaseUser.uid) return;
           }
           try {
             // Attach fresh ID token (force-refresh on retry to resolve cold token propagation)
@@ -583,7 +633,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               firebaseUser.uid,
               firebaseUser.displayName || 'Club Player'
             );
-            if (cancelled) return;
+            if (cancelled || auth.currentUser?.uid !== firebaseUser.uid) return;
             setProfile(p);
             setWallet(w);
             setUserDocsReadyUid(firebaseUser.uid);
@@ -596,28 +646,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        if (!synced && !cancelled) {
+        if (!synced && !cancelled && auth.currentUser?.uid === firebaseUser.uid) {
           // Still unblock subscriptions so existing docs can sync once connectivity stabilizes
           setUserDocsReadyUid(firebaseUser.uid);
           showToast('Signed in — finishing cloud profile sync...', 'info');
         }
       } else {
-        setUserDocsReadyUid(null);
-        setProfile(loadGuestProfile());
-        setWallet(loadGuestWallet());
-        setActiveRoomId(null);
-        setActiveRoom(null);
-        setSubscribedActiveRooms([]);
-        setPinnedRoomIds([]);
-        pinnedRoomIdsRef.current = [];
-        setPinnedRoomDocs({});
-        blockingActiveRoomRef.current = null;
-        forfeitingRoomIdsRef.current.clear();
-        setRoomMessages([]);
-        setRawIncomingInvites([]);
-        setFriendships([]);
-        notifiedActiveRoomIdsRef.current.clear();
-        cleanedExpiredInviteIdsRef.current.clear();
+        resetToGuestSession(false);
       }
       if (!cancelled) {
         setAuthReady(true);
@@ -627,16 +662,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       unsubAuth();
     };
-  }, [showToast]);
+  }, [showToast, resetToGuestSession]);
 
   // Real-time Profile, Wallet, Friends, Public Presence, Invites & Active Rooms subscriptions
   useEffect(() => {
     if (!user || userDocsReadyUid !== user.uid) return;
-    const unsubProfile = subscribeProfile(user.uid, (p) => setProfile(p));
-    const unsubWallet = subscribeWallet(user.uid, (w) => {
+    let active = true;
+    const expectedUid = user.uid;
+    const isSessionStillValid = () => active && auth.currentUser?.uid === expectedUid;
+
+    const unsubProfile = subscribeProfile(expectedUid, (p) => {
+      if (!isSessionStillValid()) return;
+      setProfile(p);
+    });
+    const unsubWallet = subscribeWallet(expectedUid, (w) => {
+      if (!isSessionStillValid()) return;
       const today = getTodayDateString();
       if (w.dailyChallengesDate !== today) {
-        updateWalletRewardsAndChallenges(user.uid, {
+        updateWalletRewardsAndChallenges(expectedUid, {
           coins: w.coins,
           gems: w.gems,
           dailyStreak: w.dailyStreak,
@@ -649,19 +692,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setWallet(w);
     });
     const unsubPublicProfiles = subscribePublicProfiles((rows) => {
+      if (!isSessionStillValid()) return;
       setLeaderboard(rows);
     });
     friendsInitializedRef.current = false;
     seenFriendStatusRef.current.clear();
 
-    const unsubFriends = subscribeFriendships(user.uid, (items) => {
+    const unsubFriends = subscribeFriendships(expectedUid, (items) => {
+      if (!isSessionStillValid()) return;
       if (!friendsInitializedRef.current) {
         friendsInitializedRef.current = true;
         items.forEach((f) => seenFriendStatusRef.current.set(f.id, f.status));
       } else {
         for (const f of items) {
           const prevStatus = seenFriendStatusRef.current.get(f.id);
-          if (!prevStatus && f.status === 'pending' && f.recipientUid === user.uid) {
+          if (!prevStatus && f.status === 'pending' && f.recipientUid === expectedUid) {
             tabletopAudio.playSafeStar();
             showToast(`${f.requesterName} sent you a friend request!`, 'info');
             if (notifPrefsRef.current.enabled && notifPrefsRef.current.friendRequests) {
@@ -674,7 +719,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           } else if (
             prevStatus === 'pending' &&
             f.status === 'accepted' &&
-            f.requesterUid === user.uid
+            f.requesterUid === expectedUid
           ) {
             tabletopAudio.playSafeStar();
             showToast(`${f.recipientName} accepted your friend request!`, 'success');
@@ -691,7 +736,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       setFriendships(items);
     });
-    const unsubInvites = subscribeIncomingRoomInvites(user.uid, (invites) => {
+    const unsubInvites = subscribeIncomingRoomInvites(expectedUid, (invites) => {
+      if (!isSessionStillValid()) return;
       setRawIncomingInvites(invites);
       setPresenceNowMs(Date.now());
       for (const inv of invites) {
@@ -711,16 +757,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     });
-    const unsubMyActiveRooms = subscribeUserActiveRooms(user.uid, (rooms) => {
+    const unsubMyActiveRooms = subscribeUserActiveRooms(expectedUid, (rooms) => {
+      if (!isSessionStillValid()) return;
       const visible = rooms.filter((r) => !forfeitingRoomIdsRef.current.has(r.id));
       setSubscribedActiveRooms(visible);
       // Pin the single primary active room so direct per-room tracking survives indefinitely
       if (visible[0] && !pinnedRoomIdsRef.current.includes(visible[0].id)) {
-        pinActiveRoomId(user.uid, visible[0].id);
+        pinActiveRoomId(expectedUid, visible[0].id);
       }
       // Notify player on Home/menus when a live running room is detected (e.g. after reload or reconnect)
       if (activeTabRef.current !== 'play') {
-        const runningMatch = visible.find((r) => isRoomBlockingNewMatch(r, user.uid) && r.status === 'playing');
+        const runningMatch = visible.find((r) => isRoomBlockingNewMatch(r, expectedUid) && r.status === 'playing');
         if (runningMatch && !notifiedActiveRoomIdsRef.current.has(runningMatch.id)) {
           notifiedActiveRoomIdsRef.current.add(runningMatch.id);
           showToast(
@@ -732,6 +779,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
+      active = false;
       unsubProfile();
       unsubWallet();
       unsubPublicProfiles();
@@ -1002,7 +1050,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     sendHeartbeat();
-    const interval = setInterval(sendHeartbeat, 12_000);
+    const interval = setInterval(sendHeartbeat, 20_000);
 
     const markBackgrounded = () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -1022,7 +1070,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const latestRoom = activeRoomRef.current;
       const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
       if (mySeatNow && latestRoom && isSeatFinished(mySeatNow, latestRoom.tokens)) {
-        updateRoomSeatPresence(roomId, uid, { away: false, autoPlay: false, lastSeenMs: Date.now() }).catch(
+        updateRoomSeatPresence(roomId, uid, { away: false, autoPlay: false, missedTurns: 0, timedOutCurrentTurn: false, lastSeenMs: Date.now() }).catch(
           () => {}
         );
         return;
@@ -1030,7 +1078,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateRoomSeatPresence(
         roomId,
         uid,
-        { away: false, autoPlay: false, lastSeenMs: Date.now() },
+        { away: false, autoPlay: false, missedTurns: 0, timedOutCurrentTurn: false, lastSeenMs: Date.now() },
         `${profileDisplayNameRef.current} is back in control!`
       ).catch(() => {});
     };
@@ -1075,13 +1123,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user, activeRoom?.id, activeRoom?.status, activeTab]);
 
-  // Background Online Auto-Play Keeper:
-  // If the player left an active online match and stayed online on Home/other tabs,
-  // keep the match progressing seamlessly until they tap Rejoin (even if no other human is inside the room).
-  useEffect(() => {
-    if (!user || !networkOnline || myActiveRooms.length === 0) return;
-
-    const awayPlayingRooms = myActiveRooms.filter((room) => {
+  const awayPlayingRooms = useMemo(() => {
+    if (!user || !networkOnline || myActiveRooms.length === 0) return [];
+    return myActiveRooms.filter((room) => {
       if (room.status !== 'playing') return false;
       if (forfeitingRoomIdsRef.current.has(room.id)) return false;
       const isViewingThisRoom = activeTab === 'play' && activeRoomId === room.id;
@@ -1089,52 +1133,108 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const mySeat = room.seats.find((s) => !s.isBot && s.uid === user.uid);
       return Boolean(mySeat && !mySeat.forfeited);
     });
+  }, [user, networkOnline, myActiveRooms, activeTab, activeRoomId]);
 
-    if (awayPlayingRooms.length === 0) return;
+  const awayPlayingRoomsRef = React.useRef<RoomDoc[]>([]);
+  awayPlayingRoomsRef.current = awayPlayingRooms;
+
+  const awayPlayingRoomsKey = useMemo(() => {
+    if (!user || awayPlayingRooms.length === 0) return '';
+    const now = Date.now();
+    return awayPlayingRooms
+      .map((room) => {
+        const currentSeat = room.seats[room.turnIndex] || room.seats[0];
+        if (!currentSeat) return `${room.id}:none`;
+        const seatStale =
+          !currentSeat.isBot &&
+          currentSeat.lastSeenMs !== undefined &&
+          now - currentSeat.lastSeenMs > 30_000;
+        const otherHumanActivelyInRoom = room.seats.some(
+          (s) =>
+            !s.isBot &&
+            s.uid !== user.uid &&
+            !s.away &&
+            !s.autoPlay &&
+            (s.lastSeenMs === undefined || now - s.lastSeenMs < 34_000)
+        );
+        return [
+          room.id,
+          room.turnCount,
+          room.turnIndex,
+          room.turnPhase,
+          room.diceValue,
+          currentSeat.uid,
+          currentSeat.isBot ? 'B' : 'H',
+          currentSeat.autoPlay ? '1' : '0',
+          currentSeat.away ? '1' : '0',
+          currentSeat.timedOutCurrentTurn ? '1' : '0',
+          seatStale ? '1' : '0',
+          otherHumanActivelyInRoom ? '1' : '0',
+        ].join(':');
+      })
+      .join('|');
+  }, [user, awayPlayingRooms]);
+
+  // Background Online Auto-Play Keeper:
+  // If the player left an active online match and stayed online on Home/other tabs,
+  // keep the match progressing seamlessly until they tap Rejoin (even if no other human is inside the room).
+  useEffect(() => {
+    if (!user || !networkOnline || !awayPlayingRoomsKey) return;
+
+    const currentAwayRooms = awayPlayingRoomsRef.current;
+    if (currentAwayRooms.length === 0) return;
 
     const timers: ReturnType<typeof setTimeout>[] = [];
 
-    for (const room of awayPlayingRooms) {
-      const currentSeat = room.seats[room.turnIndex] || room.seats[0];
-      if (!currentSeat) continue;
+    for (const roomSnapshot of currentAwayRooms) {
+      const currentSeatSnap = roomSnapshot.seats[roomSnapshot.turnIndex] || roomSnapshot.seats[0];
+      if (!currentSeatSnap) continue;
 
-      const currentAlreadyFinished = isSeatFinished(currentSeat, room.tokens);
+      const currentAlreadyFinishedSnap = isSeatFinished(currentSeatSnap, roomSnapshot.tokens);
       const now = Date.now();
       const seatStale =
-        !currentSeat.isBot &&
-        currentSeat.lastSeenMs !== undefined &&
-        now - currentSeat.lastSeenMs > 22_000;
+        !currentSeatSnap.isBot &&
+        currentSeatSnap.lastSeenMs !== undefined &&
+        now - currentSeatSnap.lastSeenMs > 30_000;
       const turnNeedsAutoPlay =
-        currentAlreadyFinished ||
-        currentSeat.isBot ||
-        Boolean(currentSeat.autoPlay) ||
-        Boolean(currentSeat.away) ||
-        currentSeat.uid === user.uid ||
+        currentAlreadyFinishedSnap ||
+        currentSeatSnap.isBot ||
+        Boolean(currentSeatSnap.autoPlay) ||
+        Boolean(currentSeatSnap.away) ||
+        currentSeatSnap.uid === user.uid ||
         seatStale;
 
       if (!turnNeedsAutoPlay) continue;
 
-      const otherHumanActivelyInRoom = room.seats.some(
+      const otherHumanActivelyInRoom = roomSnapshot.seats.some(
         (s) =>
           !s.isBot &&
           s.uid !== user.uid &&
           !s.away &&
           !s.autoPlay &&
-          (s.lastSeenMs === undefined || now - s.lastSeenMs < 25_000)
+          (s.lastSeenMs === undefined || now - s.lastSeenMs < 34_000)
       );
 
       // If another human is currently inside MatchArena, let them drive immediately;
       // otherwise this online background client keeps the game moving cleanly!
       const delayMs = otherHumanActivelyInRoom
         ? 7800
-        : room.hostUid === user.uid
+        : roomSnapshot.hostUid === user.uid
           ? 2100
           : 4400;
 
+      const targetRoomId = roomSnapshot.id;
       const timer = setTimeout(async () => {
-        if (forfeitingRoomIdsRef.current.has(room.id)) return;
-        if (bgAutoPlayBusyRef.current.has(room.id)) return;
-        if (activeTabRef.current === 'play' && activeRoomRef.current?.id === room.id) return;
+        if (forfeitingRoomIdsRef.current.has(targetRoomId)) return;
+        if (bgAutoPlayBusyRef.current.has(targetRoomId)) return;
+        if (activeTabRef.current === 'play' && activeRoomRef.current?.id === targetRoomId) return;
+
+        const room = awayPlayingRoomsRef.current.find((r) => r.id === targetRoomId);
+        if (!room || room.status !== 'playing') return;
+        const currentSeat = room.seats[room.turnIndex] || room.seats[0];
+        if (!currentSeat) return;
+        const currentAlreadyFinished = isSeatFinished(currentSeat, room.tokens);
+
         bgAutoPlayBusyRef.current.add(room.id);
 
         try {
@@ -1159,11 +1259,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             return;
           }
 
-          const updatedSeatsForAuto: RoomSeat[] = room.seats.map((s) =>
-            !s.isBot && s.uid === currentSeat.uid && !s.autoPlay && !isSeatFinished(s, room.tokens)
-              ? { ...s, autoPlay: true, away: true }
-              : s
-          );
+          const isGraceMoveTimeout = Boolean(currentSeat.timedOutCurrentTurn);
+          const updatedSeatsForAuto: RoomSeat[] = room.seats.map((s) => {
+            if (s.isBot || s.uid !== currentSeat.uid || isSeatFinished(s, room.tokens)) return s;
+            if (isGraceMoveTimeout) {
+              return s.timedOutCurrentTurn ? { ...s, timedOutCurrentTurn: false } : s;
+            }
+            if (!s.autoPlay || s.timedOutCurrentTurn) {
+              return { ...s, autoPlay: true, away: true, timedOutCurrentTurn: false };
+            }
+            return s;
+          });
           const autoSeatsChanged = updatedSeatsForAuto.some((s, idx) => s !== room.seats[idx]);
           const actorLabel = currentSeat.isBot
             ? currentSeat.name
@@ -1310,7 +1416,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       timers.forEach((t) => clearTimeout(t));
     };
-  }, [user, networkOnline, myActiveRooms, activeTab, activeRoomId]);
+  }, [user, networkOnline, awayPlayingRoomsKey]);
 
   // Real-time Chat Messages subscription
   useEffect(() => {
@@ -1425,18 +1531,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [showToast]);
 
   const signOutUser = useCallback(async () => {
+    const prevUid = user?.uid || auth.currentUser?.uid || null;
     try {
-      if (user) {
-        await updateUserPresence(user.uid, 'offline');
+      if (prevUid) {
+        await Promise.race([
+          updateUserPresence(prevUid, 'offline'),
+          new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+        ]).catch(() => {});
       }
       await signOutGoogleAuto();
-      setActiveRoomId(null);
-      setActiveRoom(null);
-      showToast('Signed out. You can still play Offline Practice anytime.', 'info');
+      resetToGuestSession(true);
+      setActiveTab('lobby');
+      showToast('Signed out. Switched to Guest / Offline profile.', 'info');
     } catch {
       showToast('Could not sign out right now.', 'error');
     }
-  }, [user, showToast]);
+  }, [user, resetToGuestSession, showToast]);
 
   const resetGuestLocalData = useCallback(() => {
     try {
@@ -2147,7 +2257,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await updateRoomSeatPresence(
           roomId,
           user.uid,
-          { autoPlay: false, away: false, lastSeenMs: Date.now() },
+          { autoPlay: false, away: false, lastSeenMs: Date.now(), missedTurns: 0, timedOutCurrentTurn: false },
           alreadyFinished ? undefined : `${profile.displayName} rejoined the table!`
         ).catch(() => {});
       }
@@ -2175,7 +2285,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await updateRoomSeatPresence(
         activeRoom.id,
         user.uid,
-        { autoPlay: enabled, away: enabled, lastSeenMs: Date.now() },
+        {
+          autoPlay: enabled,
+          away: enabled,
+          lastSeenMs: Date.now(),
+          ...(enabled ? {} : { missedTurns: 0, timedOutCurrentTurn: false }),
+        },
         enabled
           ? `${profile.displayName} enabled Auto-Play.`
           : `${profile.displayName} took back manual control!`
@@ -2788,15 +2903,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       coinsDelta: number,
       gemsDelta: number,
       ticketsDelta: number,
+      rerollTokensDelta: number,
       onComplete: () => void
     ) => {
       const today = getTodayDateString();
+      const currentRerollTokens = Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0));
+      const nextRerollTokens = Math.max(
+        0,
+        Math.min(MAX_REROLL_TOKENS, currentRerollTokens + rerollTokensDelta)
+      );
       const countToday = wallet.adDate === today ? wallet.adRewardedCountToday + 1 : 1;
       const nextWallet: UserWallet = {
         ...wallet,
         coins: wallet.coins + coinsDelta,
         gems: wallet.gems + gemsDelta,
         freeTournamentTickets: Math.min(20, wallet.freeTournamentTickets + ticketsDelta),
+        rerollTokens: nextRerollTokens,
         adRewardedCountToday: Math.min(50, countToday),
         adDate: today,
       };
@@ -2809,6 +2931,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           adRewardedCountToday: nextWallet.adRewardedCountToday,
           adDate: nextWallet.adDate,
           freeTournamentTickets: nextWallet.freeTournamentTickets,
+          rerollTokens: nextRerollTokens,
         }).catch(() => {});
       }
       onComplete();
@@ -2816,8 +2939,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [wallet, user]
   );
 
+  const consumeRerollToken = useCallback((): boolean => {
+    const currentTokens = Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0));
+    if (currentTokens < 1) return false;
+    const nextTokens = currentTokens - 1;
+    const nextWallet: UserWallet = {
+      ...wallet,
+      rerollTokens: nextTokens,
+    };
+    setWallet(nextWallet);
+    if (user) {
+      updateWalletEconomy(user.uid, {
+        coins: nextWallet.coins,
+        gems: nextWallet.gems,
+        unlockedCosmetics: nextWallet.unlockedCosmetics,
+        freeTournamentTickets: nextWallet.freeTournamentTickets,
+        rerollTokens: nextTokens,
+      }).catch(() => {});
+    }
+    return true;
+  }, [wallet, user]);
+
   const triggerRewardedAd = useCallback(
     (placementId: RewardedPlacementId, onRewardEarned: () => void) => {
+      const currentRerollTokens = Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0));
+      if (placementId === 'reroll_token' && currentRerollTokens >= MAX_REROLL_TOKENS) {
+        showToast(`Re-Roll Tokens full (${MAX_REROLL_TOKENS}/${MAX_REROLL_TOKENS})!`, 'info');
+        return;
+      }
+
       const today = getTodayDateString();
       const countToday = wallet.adDate === today ? wallet.adRewardedCountToday : 0;
       if (countToday >= ADMOB_CONFIG.dailyRewardedCap) {
@@ -2834,6 +2984,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : 0;
       const bonusGems = placementId === 'bonus_gems' ? 5 : 0;
       const bonusTickets = placementId === 'free_tournament_ticket' ? 1 : 0;
+      const bonusRerollTokens = placementId === 'reroll_token' ? 1 : 0;
 
       // If running inside Capacitor or Android WebView wrapper with native AdMob SDK
       if (hasNativeAndroidAdBridge()) {
@@ -2848,8 +2999,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 coins: bonusCoins,
                 gems: bonusGems,
                 tickets: bonusTickets,
+                reroll_tokens: bonusRerollTokens,
               });
-              creditAdQuotaAndGrant(bonusCoins, bonusGems, bonusTickets, onRewardEarned);
+              creditAdQuotaAndGrant(
+                bonusCoins,
+                bonusGems,
+                bonusTickets,
+                bonusRerollTokens,
+                onRewardEarned
+              );
             } else if (res?.error) {
               showToast('No video ad ready right now. Please try again shortly.', 'info');
             }
@@ -2875,13 +3033,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             coins: bonusCoins,
             gems: bonusGems,
             tickets: bonusTickets,
+            reroll_tokens: bonusRerollTokens,
           });
-          creditAdQuotaAndGrant(bonusCoins, bonusGems, bonusTickets, onRewardEarned);
+          creditAdQuotaAndGrant(
+            bonusCoins,
+            bonusGems,
+            bonusTickets,
+            bonusRerollTokens,
+            onRewardEarned
+          );
         },
         onDismiss: () => setAdModal(null),
       });
     },
-    [wallet.adDate, wallet.adRewardedCountToday, showToast, creditAdQuotaAndGrant]
+    [wallet.adDate, wallet.adRewardedCountToday, wallet.rerollTokens, showToast, creditAdQuotaAndGrant]
   );
 
   const doubleSummaryCoinsWithAd = useCallback(
@@ -3003,6 +3168,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateNotificationPref,
       adModal,
       triggerRewardedAd,
+      consumeRerollToken,
       maybeShowInterstitialAfterMatch,
       doubleSummaryCoinsWithAd,
       matchesSinceLastInterstitial,
@@ -3081,6 +3247,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateNotificationPref,
       adModal,
       triggerRewardedAd,
+      consumeRerollToken,
       maybeShowInterstitialAfterMatch,
       doubleSummaryCoinsWithAd,
       matchesSinceLastInterstitial,

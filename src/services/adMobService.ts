@@ -14,7 +14,8 @@ export type RewardedPlacementId =
   | 'bonus_wheel_spin'
   | 'free_tournament_ticket'
   | 'low_coin_rescue'
-  | 'tactical_reroll';
+  | 'tactical_reroll'
+  | 'reroll_token';
 
 export type MobilePlatform = 'android' | 'ios' | 'web';
 
@@ -193,6 +194,11 @@ export const REWARDED_PLACEMENTS: Record<
     title: 'Second Chance Dice Roll',
     rewardLabel: '1 Re-Roll (Practice Mode)',
     durationSeconds: 4,
+  },
+  reroll_token: {
+    title: 'Online Re-Roll Token',
+    rewardLabel: '+1 Online Re-Roll Token',
+    durationSeconds: 5,
   },
 };
 

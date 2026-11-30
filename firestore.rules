@@ -100,7 +100,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'coins', 'gems', 'unlockedCosmetics', 'dailyStreak', 'lastDailyClaimDate',
           'dailyChallengesDate', 'challengeProgress', 'claimedChallenges',
-          'adRewardedCountToday', 'adDate', 'freeTournamentTickets',
+          'adRewardedCountToday', 'adDate', 'freeTournamentTickets', 'rerollTokens',
           'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
@@ -118,6 +118,7 @@ service cloud.firestore {
         data.adRewardedCountToday is number && data.adRewardedCountToday >= 0 && data.adRewardedCountToday <= 50 &&
         isValidDateString(data.adDate) &&
         data.freeTournamentTickets is number && data.freeTournamentTickets >= 0 && data.freeTournamentTickets <= 20 &&
+        (!('rerollTokens' in data) || (data.rerollTokens is number && data.rerollTokens >= 0 && data.rerollTokens <= 3)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -353,18 +354,18 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Action 1: Economy & Cosmetics Purchase / Match Payout
+          // Action 1: Economy & Cosmetics Purchase / Match Payout / Re-Roll Token Spend
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'coins', 'gems', 'unlockedCosmetics', 'freeTournamentTickets', 'updatedAt'
+            'coins', 'gems', 'unlockedCosmetics', 'freeTournamentTickets', 'rerollTokens', 'updatedAt'
           ]) ||
           // Action 2: Daily Streak (incl. Day-7 Cosmetic Unlock) & Challenge Progress / Claims
           incoming().diff(existing()).affectedKeys().hasOnly([
             'coins', 'gems', 'unlockedCosmetics', 'dailyStreak', 'lastDailyClaimDate',
             'dailyChallengesDate', 'challengeProgress', 'claimedChallenges', 'updatedAt'
           ]) ||
-          // Action 3: Rewarded Video Ad Credit & Daily Quota
+          // Action 3: Rewarded Video Ad Credit & Daily Quota (incl. Pre-Earned Re-Roll Tokens)
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'coins', 'gems', 'adRewardedCountToday', 'adDate', 'freeTournamentTickets', 'updatedAt'
+            'coins', 'gems', 'adRewardedCountToday', 'adDate', 'freeTournamentTickets', 'rerollTokens', 'updatedAt'
           ])
         );
 

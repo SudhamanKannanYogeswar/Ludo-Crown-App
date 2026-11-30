@@ -1,5 +1,5 @@
-import { Bell, BellRing, Check, Crown, Gem, Gift, LifeBuoy, Play, Ticket } from 'lucide-react';
-import { useApp } from '../contexts/AppContext';
+import { Bell, BellRing, Check, Crown, Gem, Gift, LifeBuoy, Play, RotateCcw, Ticket } from 'lucide-react';
+import { MAX_REROLL_TOKENS, useApp } from '../contexts/AppContext';
 import {
   DAILY_CHALLENGES,
   DAILY_STREAK_REWARDS,
@@ -27,6 +27,8 @@ export function RewardsView() {
   const rewardedUsedToday = wallet.adDate === today ? wallet.adRewardedCountToday : 0;
   const isLowCoins = wallet.coins < 200;
   const hasGoldenDice = wallet.unlockedCosmetics.includes('dice_jade');
+  const rerollTokensHeld = Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0));
+  const rerollTokensFull = rerollTokensHeld >= MAX_REROLL_TOKENS;
 
   return (
     <div className="max-w-[1040px] mx-auto px-4 sm:px-6 py-5 pb-8 space-y-5">
@@ -256,6 +258,39 @@ export function RewardsView() {
               >
                 <Ticket className="w-3.5 h-3.5" />
                 Watch Ad
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] border-2 border-[#111827] flex items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-sm font-extrabold text-[#111827]">
+                    +1 Online Re-Roll Token
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-white border border-[#111827] font-mono text-[10px] font-black text-[#B45309]">
+                    {rerollTokensHeld}/{MAX_REROLL_TOKENS}
+                  </span>
+                </div>
+                <div className="text-xs text-[#475569]">
+                  Instant dice re-roll in online matches (1 per match, no ad wait)
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={rerollTokensFull}
+                onClick={() =>
+                  triggerRewardedAd('reroll_token', () => {
+                    showToast('+1 Online Re-Roll Token stored in your vault!', 'success');
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-display font-extrabold text-xs whitespace-nowrap ${
+                  rerollTokensFull
+                    ? 'bg-[#F1F5F9] text-[#64748B] border-2 border-[#CBD5E1] cursor-default'
+                    : 'game-btn-gold cursor-pointer'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {rerollTokensFull ? 'Full (3/3)' : 'Watch Ad'}
               </button>
             </div>
           </div>

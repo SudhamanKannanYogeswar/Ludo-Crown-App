@@ -30,7 +30,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useApp } from '../contexts/AppContext';
+import { MAX_REROLL_TOKENS, useApp } from '../contexts/AppContext';
 import { isCapacitorNativeApp } from '../firebase';
 import {
   BACKDROP_THEMES,
@@ -125,7 +125,7 @@ type RemoteQueueItem =
 
 const PUBLIC_MATCH_WAIT_SECONDS = 30;
 const ONLINE_TURN_TIMEOUT_SECONDS = 18;
-const SEAT_STALE_MS = 22_000;
+const SEAT_STALE_MS = 30_000;
 const ALL_TOKEN_COLORS: PlayerColor[] = ['red', 'green', 'yellow', 'blue'];
 
 function withWriteTimeout<T>(promise: Promise<T>, ms = 8000): Promise<T> {
@@ -216,6 +216,8 @@ export function MatchArena() {
     recordGameplayEvent,
     recordMatchCompletion,
     triggerRewardedAd,
+    consumeRerollToken,
+    adModal,
     doubleSummaryCoinsWithAd,
     maybeShowInterstitialAfterMatch,
     setActiveTab,
@@ -225,6 +227,8 @@ export function MatchArena() {
     saveCustomization,
     wallet,
   } = useApp();
+
+  const rerollTokensHeld = Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0));
 
   const isOnline = Boolean(activeRoom);
   const isPassAndPlay = !isOnline && Boolean(offlineMatch?.passAndPlay);
@@ -368,6 +372,7 @@ export function MatchArena() {
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [invitingUid, setInvitingUid] = useState<string | null>(null);
   const [rerollUsedThisMatch, setRerollUsedThisMatch] = useState(false);
+  const [dryRollRerollCtx, setDryRollRerollCtx] = useState<{ rolled: number } | null>(null);
   const [matchSummary, setMatchSummary] = useState<MatchSummary | null>(null);
   const [personalFinishSummary, setPersonalFinishSummary] = useState<MatchSummary | null>(null);
   const [isSpectating, setIsSpectating] = useState(false);
@@ -415,6 +420,9 @@ export function MatchArena() {
   const matchSessionRef = useRef(0);
   const turnActionLockRef = useRef(false);
   const activeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const dryRollPassTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDryRollCommitRef = useRef<(() => Promise<void>) | null>(null);
+  const prevAdModalRef = useRef(adModal);
   const prevRoomMetaRef = useRef<{ id: string | null; status: string | null }>({
     id: null,
     status: null,
@@ -470,6 +478,8 @@ export function MatchArena() {
   const clearAllTimers = useCallback(() => {
     activeTimersRef.current.forEach((id) => clearTimeout(id));
     activeTimersRef.current.clear();
+    dryRollPassTimerRef.current = null;
+    pendingDryRollCommitRef.current = null;
     if (boardAnimIdleResolversRef.current.length > 0) {
       const resolvers = boardAnimIdleResolversRef.current.splice(0);
       resolvers.forEach((resolve) => resolve());
@@ -546,6 +556,7 @@ export function MatchArena() {
       setPersonalFinishSummary(null);
       setIsSpectating(false);
       setRerollUsedThisMatch(false);
+      setDryRollRerollCtx(null);
       setRollingAnim(false);
       setBoardAnimating(false);
       setHoldPause(false);
@@ -636,6 +647,8 @@ export function MatchArena() {
     setMatchSummary(null);
     setPersonalFinishSummary(null);
     setIsSpectating(rejoinedAlreadyFinished);
+    setRerollUsedThisMatch(false);
+    setDryRollRerollCtx(null);
     setUnreadChat(0);
     setRollingAnim(false);
     boardAnimatingRef.current = false;
@@ -1051,31 +1064,101 @@ export function MatchArena() {
     !(isOnline && currentSeat.autoPlay) &&
     (isPassAndPlay || currentSeat.uid === myUid);
 
-  // Track online human turn inactivity seconds so players see a clear countdown before Auto-Play steps in
+  const tokensSig = useMemo(() => getTokensSig(tokens), [tokens]);
+  const turnIdentityKey = `${activeRoom?.id || 'offline'}|${gameStatus}|${turnCount}|${turnIndex}|${turnPhase}|${rawDiceValue}|${tokensSig}`;
+  const isTurnAnimBusy = rollingAnim || boardAnimating || holdPause || remotePlayback.active;
+  const currentSeatUid = currentSeat?.uid || '';
+  const currentSeatIsBot = Boolean(currentSeat?.isBot);
+  const currentSeatAutoPlay = Boolean(currentSeat?.autoPlay);
+  const currentSeatAway = Boolean(currentSeat?.away);
+  const currentSeatTimedOutTurn = Boolean(currentSeat?.timedOutCurrentTurn);
+  const currentSeatFinished = Boolean(currentSeat && isSeatFinished(currentSeat, tokens));
+  const currentSeatStale = Boolean(
+    isOnline &&
+      currentSeat &&
+      !currentSeat.isBot &&
+      currentSeat.uid !== myUid &&
+      currentSeat.lastSeenMs !== undefined &&
+      Date.now() - currentSeat.lastSeenMs > SEAT_STALE_MS
+  );
+
+  // Wall-clock anchor per turn state so routine seat presence heartbeats never reset the countdown or turn timeout
+  const turnClockRef = useRef<{
+    key: string;
+    startedAtMs: number;
+    pausedAtMs: number | null;
+    pausedTotalMs: number;
+  }>({
+    key: '',
+    startedAtMs: 0,
+    pausedAtMs: null,
+    pausedTotalMs: 0,
+  });
+
+  const syncTurnClockElapsedMs = useCallback((key: string, busy: boolean): number => {
+    const now = Date.now();
+    const clock = turnClockRef.current;
+    if (clock.key !== key) {
+      clock.key = key;
+      clock.startedAtMs = now;
+      clock.pausedTotalMs = 0;
+      clock.pausedAtMs = busy ? now : null;
+      return 0;
+    }
+    if (busy) {
+      if (clock.pausedAtMs === null) {
+        clock.pausedAtMs = now;
+      }
+      return Math.max(0, clock.pausedAtMs - clock.startedAtMs - clock.pausedTotalMs);
+    }
+    if (clock.pausedAtMs !== null) {
+      clock.pausedTotalMs += now - clock.pausedAtMs;
+      clock.pausedAtMs = null;
+    }
+    return Math.max(0, now - clock.startedAtMs - clock.pausedTotalMs);
+  }, []);
+
+  // Track online human turn inactivity seconds using wall-clock time so heartbeats never restart it
   useEffect(() => {
-    setTurnIdleSeconds(0);
     if (
       !isOnline ||
       gameStatus !== 'playing' ||
-      !currentSeat ||
-      isSeatFinished(currentSeat, tokens) ||
-      currentSeat.isBot ||
-      currentSeat.autoPlay
+      !currentSeatUid ||
+      currentSeatFinished ||
+      currentSeatIsBot ||
+      currentSeatAutoPlay ||
+      currentSeatTimedOutTurn
     ) {
+      if (gameStatus !== 'playing') {
+        turnClockRef.current.key = '';
+      }
+      setTurnIdleSeconds(0);
       return;
     }
+
+    const initialElapsed = syncTurnClockElapsedMs(turnIdentityKey, isTurnAnimBusy);
+    setTurnIdleSeconds(Math.floor(initialElapsed / 1000));
+
+    if (isTurnAnimBusy) {
+      return;
+    }
+
     const id = setInterval(() => {
-      setTurnIdleSeconds((s) => s + 1);
-    }, 1000);
+      const elapsed = syncTurnClockElapsedMs(turnIdentityKey, false);
+      setTurnIdleSeconds(Math.floor(elapsed / 1000));
+    }, 250);
     return () => clearInterval(id);
   }, [
     isOnline,
     gameStatus,
-    turnIndex,
-    turnPhase,
-    turnCount,
-    tokens,
-    currentSeat,
+    turnIdentityKey,
+    isTurnAnimBusy,
+    currentSeatUid,
+    currentSeatFinished,
+    currentSeatIsBot,
+    currentSeatAutoPlay,
+    currentSeatTimedOutTurn,
+    syncTurnClockElapsedMs,
   ]);
 
   // Intercept Android hardware back button during a live online match to offer graceful Auto-Play exit
@@ -1469,15 +1552,77 @@ export function MatchArena() {
       tabletopAudio.playDiceRoll();
 
       const rolled = overrideRoll ?? rollDiceWithPity(tokens, actorSeat.color, actorSeat.dryRolls || 0);
+      const isHumanAction =
+        source === 'human' && !actorSeat.isBot && (isPassAndPlay || actorSeat.uid === myUid);
+
+      // Compute grace vs persistent Auto-Play updates:
+      // - Manual turn: resets missedTurns = 0 & timedOutCurrentTurn = false
+      // - Auto-Play timeout for an active player: 1st miss is grace (autoPlay stays false, missedTurns = 1);
+      //   2nd consecutive miss (missedTurns >= 1) flips persistent autoPlay = true, away = true.
+      // - Away / stale / already autoPlay: stays autoPlay = true so opponents never wait.
+      const isSeatStaleNow =
+        isOnline &&
+        !actorSeat.isBot &&
+        actorSeat.lastSeenMs !== undefined &&
+        Date.now() - actorSeat.lastSeenMs > SEAT_STALE_MS;
+      const prevMissedTurns = actorSeat.missedTurns || 0;
+      const isFirstMissGrace =
+        isOnline &&
+        source === 'autoplay' &&
+        !actorSeat.autoPlay &&
+        !actorSeat.away &&
+        !isSeatStaleNow &&
+        !isSeatFinished(actorSeat, tokens) &&
+        prevMissedTurns < 1;
+
       const actorDisplayName =
-        source === 'autoplay' ? `${actorSeat.name} (Auto)` : actorSeat.name;
-      const autoPlaySeatsPatch: RoomSeat[] | undefined =
-        isOnline && source === 'autoplay' && !actorSeat.autoPlay && !isSeatFinished(actorSeat, tokens)
-          ? seats.map((s) =>
-              !s.isBot && s.uid === actorSeat.uid ? { ...s, autoPlay: true, away: true } : s
-            )
-          : undefined;
-      const baseRollSeats = autoPlaySeatsPatch || seats;
+        source === 'autoplay'
+          ? isFirstMissGrace
+            ? `${actorSeat.name} (Grace)`
+            : `${actorSeat.name} (Auto)`
+          : actorSeat.name;
+
+      // Defer missedTurns / timedOutCurrentTurn until we know if legal.length > 0!
+      const rollingSeatPatch = (enteringMovePhase: boolean): { seats: RoomSeat[]; changed: boolean } => {
+        if (!isOnline || actorSeat.isBot || isSeatFinished(actorSeat, tokens)) {
+          return { seats, changed: false };
+        }
+        let changed = false;
+        const mapped = seats.map((s) => {
+          if (s.isBot || s.uid !== actorSeat.uid) return s;
+          if (source === 'human') {
+            if ((s.missedTurns || 0) !== 0 || s.timedOutCurrentTurn) {
+              changed = true;
+              return { ...s, missedTurns: 0, timedOutCurrentTurn: false };
+            }
+            return s;
+          }
+          // source === 'autoplay'
+          if (isFirstMissGrace) {
+            changed = true;
+            return {
+              ...s,
+              autoPlay: false,
+              away: false,
+              missedTurns: 1,
+              timedOutCurrentTurn: enteringMovePhase,
+            };
+          }
+          const nextMissed = Math.max(2, (s.missedTurns || 0) + (s.autoPlay ? 0 : 1));
+          if (!s.autoPlay || !s.away || s.timedOutCurrentTurn || (s.missedTurns || 0) !== nextMissed) {
+            changed = true;
+            return {
+              ...s,
+              autoPlay: true,
+              away: true,
+              missedTurns: nextMissed,
+              timedOutCurrentTurn: false,
+            };
+          }
+          return s;
+        });
+        return { seats: changed ? mapped : seats, changed };
+      };
 
       // Comfortable 620ms dice tumble so players clearly feel and watch every roll
       scheduleTimer(async () => {
@@ -1486,8 +1631,7 @@ export function MatchArena() {
           return;
         }
         setRollingAnim(false);
-        const isHumanMe =
-          source === 'human' && !actorSeat.isBot && (isPassAndPlay || actorSeat.uid === myUid);
+        const isHumanMe = isHumanAction;
         if (rolled === 6) {
           tabletopAudio.playSixFanfare();
           triggerSeatBubble(actorSeat.color, 'Rolled a SIX!');
@@ -1497,11 +1641,20 @@ export function MatchArena() {
           }
         }
 
+        if (isOnline && source === 'autoplay' && actorSeat.uid === myUid) {
+          if (isFirstMissGrace) {
+            showToast('Time expired — turn auto-played (1/2 grace before Auto-Play).', 'info');
+          } else if (!actorSeat.autoPlay && !actorSeat.away) {
+            showToast('2 missed turns — Auto-Play enabled. Tap Auto beside your name to resume.', 'info');
+          }
+        }
+
         const nextSixes = rolled === 6 ? consecutiveSixes + 1 : 0;
 
         // Triple 6 rule — pause 980ms so the player sees the 6 before turn passes!
         if (nextSixes >= 3) {
-          const dryReset = updateSeatDryRolls(baseRollSeats, actorSeat, 0);
+          const seatPresenceRes = rollingSeatPatch(false);
+          const dryReset = updateSeatDryRolls(seatPresenceRes.seats, actorSeat, 0);
           const nextIdx = findNextActiveTurnIndex(dryReset.seats, tokens, turnIndex);
           const holdMsg = `${actorDisplayName} rolled three 6s — turn passes!`;
           setHoldPause(true);
@@ -1517,7 +1670,7 @@ export function MatchArena() {
             try {
               if (isOnline) {
                 const payload = {
-                  ...(autoPlaySeatsPatch || dryReset.changed ? { seats: dryReset.seats } : {}),
+                  ...(seatPresenceRes.changed || dryReset.changed ? { seats: dryReset.seats } : {}),
                   tokens,
                   turnIndex: nextIdx,
                   diceValue: 0,
@@ -1559,24 +1712,41 @@ export function MatchArena() {
 
         const legal = getMovableTokenIndices(tokens, actorSeat.color, rolled);
 
-        // No legal move — pause 950ms showing the rolled number & increment pity counter!
+        // No legal move — pause showing the rolled number & increment pity counter.
+        // If human has an eligible Re-Roll (online token or offline ad), hold 3.5s so they can tap Re-Roll!
         if (legal.length === 0) {
+          const seatPresenceRes = rollingSeatPatch(false);
           const dryInc = updateSeatDryRolls(
-            baseRollSeats,
+            seatPresenceRes.seats,
             actorSeat,
             (actorSeat.dryRolls || 0) + 1
           );
           const nextIdx = findNextActiveTurnIndex(dryInc.seats, tokens, turnIndex);
-          const holdMsg = `${actorDisplayName} rolled ${rolled} — no legal moves.`;
+          const canDryRerollHere =
+            isHumanMe &&
+            !(isOnline && actorSeat.autoPlay) &&
+            !rerollUsedThisMatch &&
+            rolled < 6 &&
+            (isOnline ? rerollTokensHeld > 0 : !isPassAndPlay && !offlineMatch?.tournamentContext);
+
+          const holdMsg = canDryRerollHere
+            ? `Rolled ${rolled} (no move) — Tap Re-Roll or pass!`
+            : `${actorDisplayName} rolled ${rolled} — no legal moves.`;
           setHoldPause(true);
           setHoldDiceOverride(rolled);
           setHoldStatusOverride(holdMsg);
+          if (canDryRerollHere) {
+            setDryRollRerollCtx({ rolled });
+          }
 
-          scheduleTimer(async () => {
+          const commitDryRollPass = async () => {
             if (sessionId !== matchSessionRef.current) {
               turnActionLockRef.current = false;
               return;
             }
+            dryRollPassTimerRef.current = null;
+            pendingDryRollCommitRef.current = null;
+            setDryRollRerollCtx(null);
             const nextName =
               !isPassAndPlay && seats[nextIdx].uid === myUid && !seats[nextIdx].isBot
                 ? 'Your turn'
@@ -1585,7 +1755,7 @@ export function MatchArena() {
             try {
               if (isOnline) {
                 const payload = {
-                  ...(autoPlaySeatsPatch || dryInc.changed ? { seats: dryInc.seats } : {}),
+                  ...(seatPresenceRes.changed || dryInc.changed ? { seats: dryInc.seats } : {}),
                   tokens,
                   turnIndex: nextIdx,
                   diceValue: 0,
@@ -1621,7 +1791,18 @@ export function MatchArena() {
               }
               turnActionLockRef.current = false;
             }
-          }, 950);
+          };
+
+          if (canDryRerollHere) {
+            pendingDryRollCommitRef.current = commitDryRollPass;
+          }
+          const holdMs = canDryRerollHere ? 3500 : 950;
+          const passTimerId = scheduleTimer(() => {
+            commitDryRollPass();
+          }, holdMs);
+          if (canDryRerollHere) {
+            dryRollPassTimerRef.current = passTimerId;
+          }
           return;
         }
 
@@ -1629,7 +1810,8 @@ export function MatchArena() {
           flashBanner('LUCKY 6!', 'six', `${actorDisplayName} gets a bonus roll!`, 1200);
         }
 
-        const dryReset = updateSeatDryRolls(baseRollSeats, actorSeat, 0);
+        const seatPresenceRes = rollingSeatPatch(true);
+        const dryReset = updateSeatDryRolls(seatPresenceRes.seats, actorSeat, 0);
         const colorTokens = tokens[actorSeat.color];
         const allSameSpot = legal.every((i) => colorTokens[i] === colorTokens[legal[0]]);
         const text =
@@ -1644,7 +1826,7 @@ export function MatchArena() {
         try {
           if (isOnline) {
             const payload = {
-              ...(autoPlaySeatsPatch || dryReset.changed ? { seats: dryReset.seats } : {}),
+              ...(seatPresenceRes.changed || dryReset.changed ? { seats: dryReset.seats } : {}),
               tokens,
               turnIndex,
               diceValue: rolled,
@@ -1699,6 +1881,9 @@ export function MatchArena() {
       flashBanner,
       scheduleTimer,
       showToast,
+      rerollUsedThisMatch,
+      rerollTokensHeld,
+      offlineMatch?.tournamentContext,
     ]
   );
 
@@ -1742,15 +1927,76 @@ export function MatchArena() {
       const legal = getMovableTokenIndices(tokens, actorSeat.color, rawDiceValue);
       if (!legal.includes(tokenIdx)) return;
 
+      const isGraceMoveTimeout = isOnline && source === 'autoplay' && Boolean(actorSeat.timedOutCurrentTurn);
+      const isSeatStaleNow =
+        isOnline &&
+        !actorSeat.isBot &&
+        actorSeat.lastSeenMs !== undefined &&
+        Date.now() - actorSeat.lastSeenMs > SEAT_STALE_MS;
+      const isSecondConsecutiveMissMove =
+        isOnline &&
+        source === 'autoplay' &&
+        !isGraceMoveTimeout &&
+        !actorSeat.autoPlay &&
+        !actorSeat.away &&
+        !isSeatStaleNow &&
+        !isSeatFinished(actorSeat, tokens) &&
+        (actorSeat.missedTurns || 0) < 1;
+
       const actorDisplayName =
-        source === 'autoplay' ? `${actorSeat.name} (Auto)` : actorSeat.name;
-      const baseSeats: RoomSeat[] =
-        isOnline && source === 'autoplay' && !actorSeat.autoPlay && !isSeatFinished(actorSeat, tokens)
-          ? seats.map((s) =>
-              !s.isBot && s.uid === actorSeat.uid ? { ...s, autoPlay: true, away: true } : s
-            )
-          : seats;
-      const autoSeatsPatched = baseSeats !== seats;
+        source === 'autoplay'
+          ? isGraceMoveTimeout || isSecondConsecutiveMissMove
+            ? `${actorSeat.name} (Grace)`
+            : `${actorSeat.name} (Auto)`
+          : actorSeat.name;
+
+      let seatAutoPlayForFinish = Boolean(actorSeat.autoPlay);
+      let baseSeats = seats;
+      let autoSeatsPatched = false;
+
+      if (isOnline && !actorSeat.isBot && !isSeatFinished(actorSeat, tokens)) {
+        baseSeats = seats.map((s) => {
+          if (s.isBot || s.uid !== actorSeat.uid) return s;
+          if (source === 'human') {
+            if ((s.missedTurns || 0) !== 0 || s.timedOutCurrentTurn) {
+              autoSeatsPatched = true;
+              return { ...s, missedTurns: 0, timedOutCurrentTurn: false };
+            }
+            return s;
+          }
+          // source === 'autoplay'
+          if (isGraceMoveTimeout || isSecondConsecutiveMissMove) {
+            const nextMissed = Math.max(1, s.missedTurns || 1);
+            if (s.timedOutCurrentTurn || (s.missedTurns || 0) !== nextMissed) {
+              autoSeatsPatched = true;
+              return { ...s, autoPlay: false, away: false, missedTurns: nextMissed, timedOutCurrentTurn: false };
+            }
+            return s;
+          }
+          const nextMissed = Math.max(2, (s.missedTurns || 0) + (s.autoPlay ? 0 : 1));
+          seatAutoPlayForFinish = true;
+          if (!s.autoPlay || !s.away || s.timedOutCurrentTurn || (s.missedTurns || 0) !== nextMissed) {
+            autoSeatsPatched = true;
+            return {
+              ...s,
+              autoPlay: true,
+              away: true,
+              missedTurns: nextMissed,
+              timedOutCurrentTurn: false,
+            };
+          }
+          return s;
+        });
+        if (!autoSeatsPatched) baseSeats = seats;
+      }
+
+      if (isOnline && source === 'autoplay' && actorSeat.uid === myUid && !isGraceMoveTimeout) {
+        if (isSecondConsecutiveMissMove) {
+          showToast('Move timed out — pawn auto-played (1/2 grace before Auto-Play).', 'info');
+        } else if (!actorSeat.autoPlay && !actorSeat.away) {
+          showToast('2 missed turns — Auto-Play enabled. Tap Auto beside your name to resume.', 'info');
+        }
+      }
 
       turnActionLockRef.current = true;
       try {
@@ -1774,7 +2020,7 @@ export function MatchArena() {
           existingWinnerColor,
           existingWinnerUid,
           existingWinnerName,
-          actorUsedAutoPlay: source === 'autoplay',
+          actorUsedAutoPlay: source === 'autoplay' && seatAutoPlayForFinish,
         });
 
         if (outcome.capturedColors.length > 0) {
@@ -1864,16 +2110,43 @@ export function MatchArena() {
     ]
   );
 
+  const driverLatestRef = useRef({
+    seats,
+    tokens,
+    currentSeat,
+    activeRoom,
+    activeColors,
+    turnIndex,
+    turnPhase,
+    turnCount,
+    rawDiceValue,
+    existingWinnerColor,
+    existingWinnerUid,
+    executeDiceRoll,
+    executeTokenMove,
+    submitMultiplayerTurn,
+  });
+  driverLatestRef.current = {
+    seats,
+    tokens,
+    currentSeat,
+    activeRoom,
+    activeColors,
+    turnIndex,
+    turnPhase,
+    turnCount,
+    rawDiceValue,
+    existingWinnerColor,
+    existingWinnerUid,
+    executeDiceRoll,
+    executeTokenMove,
+    submitMultiplayerTurn,
+  };
+
   // Bulletproof Bot & Disconnected/Away Auto-Play Driver (Offline + Online with host-disconnect & timeout handover)
+  // Uses primitive deps + wall-clock elapsed time so presence heartbeats never cancel or reset the turn timeout.
   useEffect(() => {
-    if (
-      gameStatus !== 'playing' ||
-      !currentSeat ||
-      rollingAnim ||
-      boardAnimating ||
-      holdPause ||
-      remotePlayback.active
-    ) {
+    if (gameStatus !== 'playing' || !currentSeatUid || isTurnAnimBusy) {
       return;
     }
 
@@ -1881,19 +2154,19 @@ export function MatchArena() {
       return;
     }
 
-    const currentFinished = isSeatFinished(currentSeat, tokens);
-    const isBotTurn = currentSeat.isBot;
-    const isOnlineHumanTurn = isOnline && !currentSeat.isBot;
+    const isBotTurn = currentSeatIsBot;
+    const isOnlineHumanTurn = isOnline && !currentSeatIsBot;
 
-    if (!currentFinished && !isBotTurn && !isOnlineHumanTurn) {
+    if (!currentSeatFinished && !isBotTurn && !isOnlineHumanTurn) {
       return;
     }
 
-    let source: 'bot' | 'autoplay' = isBotTurn ? 'bot' : 'autoplay';
-    let delayMs = currentFinished ? 260 : turnPhase === 'roll' ? 920 : 820;
+    const source: 'bot' | 'autoplay' = isBotTurn ? 'bot' : 'autoplay';
+    let targetDelayMs = currentSeatFinished ? 260 : turnPhase === 'roll' ? 920 : 820;
 
-    if (isOnline && activeRoom) {
-      if (!activeRoom.playerUids.includes(myUid)) {
+    if (isOnline) {
+      const roomNow = driverLatestRef.current.activeRoom;
+      if (!roomNow || !roomNow.playerUids.includes(myUid)) {
         return;
       }
 
@@ -1905,14 +2178,14 @@ export function MatchArena() {
         (s.lastSeenMs === undefined || now - s.lastSeenMs < SEAT_STALE_MS + 4000);
 
       // Build deterministic priority list of online human drivers (preferring active present humans, host first)
-      const humanCandidates = activeRoom.seats
+      const humanCandidates = roomNow.seats
         .filter((s) => !s.isBot)
         .sort((a, b) => {
           const aPresent = isSeatPresent(a) ? 0 : 1;
           const bPresent = isSeatPresent(b) ? 0 : 1;
           if (aPresent !== bPresent) return aPresent - bPresent;
-          if (a.uid === activeRoom.hostUid) return -1;
-          if (b.uid === activeRoom.hostUid) return 1;
+          if (a.uid === roomNow.hostUid) return -1;
+          if (b.uid === roomNow.hostUid) return 1;
           return a.uid.localeCompare(b.uid);
         });
 
@@ -1921,60 +2194,73 @@ export function MatchArena() {
         humanCandidates.findIndex((s) => s.uid === myUid)
       );
 
-      if (currentFinished) {
-        delayMs = myDriverRank === 0 ? 300 : 1800 + myDriverRank * 900;
+      if (currentSeatFinished) {
+        targetDelayMs = myDriverRank === 0 ? 300 : 1800 + myDriverRank * 900;
       } else if (isBotTurn) {
-        // Active highest-priority present human drives bots immediately; backups step in after 3.2s
-        delayMs = myDriverRank === 0 ? (turnPhase === 'roll' ? 920 : 820) : 3200 + myDriverRank * 1100;
+        targetDelayMs =
+          myDriverRank === 0
+            ? turnPhase === 'roll'
+              ? 920
+              : 820
+            : 3200 + myDriverRank * 1100;
+      } else if (currentSeatAutoPlay) {
+        targetDelayMs =
+          myDriverRank === 0
+            ? turnPhase === 'roll'
+              ? 1050
+              : 880
+            : 3400 + myDriverRank * 1200;
+      } else if (turnPhase === 'move' && currentSeatTimedOutTurn) {
+        // 1st missed turn rolled a legal move — finish the pawn move promptly without another 18s wait
+        targetDelayMs = myDriverRank === 0 ? 1100 : 2800 + myDriverRank * 900;
+      } else if (currentSeatAway) {
+        // Player backgrounded app -> brief 5s grace then Auto-Play steps in
+        targetDelayMs = 5000 + myDriverRank * 2400;
+      } else if (currentSeatStale) {
+        // Player's mobile network dropped without clean exit -> Auto-Play takes over after 6.5s
+        targetDelayMs = 6500 + myDriverRank * 2400;
       } else {
-        // Online human seat: check whether they are in Auto-Play, away, disconnected/stale, or idle past timeout
-        source = 'autoplay';
-        const seatStale =
-          currentSeat.lastSeenMs !== undefined && now - currentSeat.lastSeenMs > SEAT_STALE_MS;
-
-        if (currentSeat.autoPlay) {
-          // Player explicitly left or Auto-Play already active -> play smoothly at bot pace!
-          delayMs =
-            myDriverRank === 0
-              ? turnPhase === 'roll'
-                ? 1050
-                : 880
-              : 3400 + myDriverRank * 1200;
-        } else if (currentSeat.away) {
-          // Player backgrounded app -> brief 5s grace then Auto-Play steps in
-          delayMs = 5000 + myDriverRank * 2400;
-        } else if (seatStale && currentSeat.uid !== myUid) {
-          // Player's mobile network dropped without clean exit -> Auto-Play takes over after 6.5s
-          delayMs = 6500 + myDriverRank * 2400;
-        } else {
-          // Active human just idle/AFK -> Auto-Play steps in after 18s turn timer
-          delayMs = ONLINE_TURN_TIMEOUT_SECONDS * 1000 + myDriverRank * 2400;
-        }
+        // Active human just idle/AFK -> grace timer (18s) then automatic move so opponents never stall
+        targetDelayMs = ONLINE_TURN_TIMEOUT_SECONDS * 1000 + myDriverRank * 2400;
       }
     }
 
+    const elapsedMs = syncTurnClockElapsedMs(turnIdentityKey, false);
+    const remainingMs = Math.max(80, targetDelayMs - elapsedMs);
     const difficulty = offlineMatch?.difficulty || 'tactical';
 
-    const timer = setTimeout(() => {
-      if (turnActionLockRef.current) return;
-      if (currentFinished) {
-        const nextIdx = findNextActiveTurnIndex(seats, tokens, turnIndex);
-        const text = `${seats[nextIdx]?.name || 'Next player'}'s turn!`;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const runDriver = () => {
+      if (cancelled) return;
+      if (turnActionLockRef.current) {
+        timerId = setTimeout(runDriver, 500);
+        return;
+      }
+
+      const latest = driverLatestRef.current;
+      const seatNow = latest.currentSeat;
+      if (!seatNow || seatNow.uid !== currentSeatUid) return;
+
+      if (currentSeatFinished) {
+        const nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex);
+        const text = `${latest.seats[nextIdx]?.name || 'Next player'}'s turn!`;
         if (isOnline) {
           const payload = {
-            tokens,
+            tokens: latest.tokens,
             turnIndex: nextIdx,
             diceValue: 0,
             turnPhase: 'roll' as const,
             consecutiveSixes: 0,
             status: 'playing' as const,
-            winnerColor: existingWinnerColor,
-            winnerUid: existingWinnerUid,
+            winnerColor: latest.existingWinnerColor,
+            winnerUid: latest.existingWinnerUid,
             lastActionText: text,
-            turnCount: turnCount + 1,
+            turnCount: latest.turnCount + 1,
           };
           localSubmittedSigsRef.current.add(buildTurnSig(payload));
-          withWriteTimeout(submitMultiplayerTurn(payload)).catch(() => {});
+          withWriteTimeout(latest.submitMultiplayerTurn(payload)).catch(() => {});
         } else {
           setLocalGame((prev) => ({
             ...prev,
@@ -1988,39 +2274,40 @@ export function MatchArena() {
         }
         return;
       }
-      if (turnPhase === 'roll') {
-        executeDiceRoll(currentSeat, source);
-      } else if (turnPhase === 'move') {
+
+      if (latest.turnPhase === 'roll') {
+        latest.executeDiceRoll(seatNow, source);
+      } else if (latest.turnPhase === 'move') {
         const chosen = chooseAiTokenMove(
-          tokens,
-          currentSeat.color,
-          rawDiceValue,
-          activeColors,
+          latest.tokens,
+          seatNow.color,
+          latest.rawDiceValue,
+          latest.activeColors,
           difficulty
         );
         if (chosen >= 0) {
-          executeTokenMove(currentSeat, chosen, source);
+          latest.executeTokenMove(seatNow, chosen, source);
         } else {
           // Safety recovery if bot/auto-play ever enters move phase with no legal moves
-          const nextIdx = findNextActiveTurnIndex(seats, tokens, turnIndex);
+          const nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex);
           const actorLabel =
-            source === 'autoplay' ? `${currentSeat.name} (Auto)` : currentSeat.name;
-          const text = `${actorLabel} had no legal move — ${seats[nextIdx].name}'s turn.`;
+            source === 'autoplay' ? `${seatNow.name} (Auto)` : seatNow.name;
+          const text = `${actorLabel} had no legal move — ${latest.seats[nextIdx].name}'s turn.`;
           if (isOnline) {
             const payload = {
-              tokens,
+              tokens: latest.tokens,
               turnIndex: nextIdx,
               diceValue: 0,
               turnPhase: 'roll' as const,
               consecutiveSixes: 0,
               status: 'playing' as const,
-              winnerColor: existingWinnerColor,
-              winnerUid: existingWinnerUid,
+              winnerColor: latest.existingWinnerColor,
+              winnerUid: latest.existingWinnerUid,
               lastActionText: text,
-              turnCount: turnCount + 1,
+              turnCount: latest.turnCount + 1,
             };
             localSubmittedSigsRef.current.add(buildTurnSig(payload));
-            withWriteTimeout(submitMultiplayerTurn(payload)).catch(() => {});
+            withWriteTimeout(latest.submitMultiplayerTurn(payload)).catch(() => {});
           } else {
             setLocalGame((prev) => ({
               ...prev,
@@ -2034,44 +2321,84 @@ export function MatchArena() {
           }
         }
       }
-    }, delayMs);
+    };
 
-    return () => clearTimeout(timer);
+    timerId = setTimeout(runDriver, remainingMs);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) clearTimeout(timerId);
+    };
   }, [
     gameStatus,
-    currentSeat,
-    rollingAnim,
-    boardAnimating,
-    holdPause,
-    remotePlayback.active,
-    networkOnline,
     isOnline,
-    activeRoom,
+    networkOnline,
     myUid,
-    offlineMatch?.difficulty,
+    turnIdentityKey,
     turnPhase,
-    turnIndex,
-    seats,
-    turnCount,
-    tokens,
-    rawDiceValue,
-    activeColors,
-    existingWinnerColor,
-    existingWinnerUid,
-    executeDiceRoll,
-    executeTokenMove,
-    submitMultiplayerTurn,
+    isTurnAnimBusy,
+    currentSeatUid,
+    currentSeatIsBot,
+    currentSeatAutoPlay,
+    currentSeatAway,
+    currentSeatTimedOutTurn,
+    currentSeatStale,
+    currentSeatFinished,
+    offlineMatch?.difficulty,
+    syncTurnClockElapsedMs,
   ]);
 
-  // Comfortable 680ms auto-move when player has only 1 legal move (player can also tap it earlier!)
+  // If an offline tactical_reroll ad modal closes without granting a re-roll while a dry roll was paused, commit the pass cleanly
   useEffect(() => {
-    if (!shouldAutoPlayOnlyMove || movableTokenIndices.length === 0) return;
-    const onlyTokenIdx = movableTokenIndices[0];
+    const prev = prevAdModalRef.current;
+    prevAdModalRef.current = adModal;
+    if (
+      prev?.placementId === 'tactical_reroll' &&
+      !adModal &&
+      !rerollUsedThisMatch &&
+      pendingDryRollCommitRef.current
+    ) {
+      const commitFn = pendingDryRollCommitRef.current;
+      pendingDryRollCommitRef.current = null;
+      commitFn().catch(() => {});
+    }
+  }, [adModal, rerollUsedThisMatch]);
+
+  const movableTokensKey = movableTokenIndices.join(',');
+  const mySeatAutoPlayFlag = Boolean(mySeat?.autoPlay);
+  const hasAdModal = Boolean(adModal);
+
+  // Auto-move when player has only 1 legal move (extended to 2400ms when Re-Roll is eligible so players can tap Re-Roll; paused during offline Re-Roll ad!)
+  useEffect(() => {
+    if (!shouldAutoPlayOnlyMove || !movableTokensKey || hasAdModal) return;
+    const canRerollHere =
+      !rerollUsedThisMatch &&
+      rawDiceValue < 6 &&
+      !(isOnline && mySeatAutoPlayFlag) &&
+      (isOnline ? rerollTokensHeld > 0 : !isPassAndPlay && !offlineMatch?.tournamentContext);
+    const delayMs = canRerollHere ? 2400 : 680;
+    const onlyTokenIdx = Number(movableTokensKey.split(',')[0]);
     const timer = setTimeout(() => {
-      executeTokenMove(currentSeat, onlyTokenIdx, 'human');
-    }, 680);
+      const latest = driverLatestRef.current;
+      if (latest.currentSeat) {
+        latest.executeTokenMove(latest.currentSeat, onlyTokenIdx, 'human');
+      }
+    }, delayMs);
     return () => clearTimeout(timer);
-  }, [shouldAutoPlayOnlyMove, movableTokenIndices, currentSeat, executeTokenMove]);
+  }, [
+    shouldAutoPlayOnlyMove,
+    movableTokensKey,
+    turnIdentityKey,
+    hasAdModal,
+    rerollUsedThisMatch,
+    rawDiceValue,
+    isOnline,
+    mySeatAutoPlayFlag,
+    rerollTokensHeld,
+    isPassAndPlay,
+    offlineMatch?.tournamentContext,
+    currentSeatUid,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2211,10 +2538,94 @@ export function MatchArena() {
     }
   };
 
-  const handleTacticalAdReroll = () => {
-    if (isOnline || offlineMatch?.tournamentContext || rerollUsedThisMatch) return;
-    triggerRewardedAd('tactical_reroll', () => {
+  const handleReRoll = async () => {
+    if (rerollUsedThisMatch || rollingAnim || boardAnimating || remotePlayback.active) return;
+    if (isOnline && mySeat?.autoPlay) return;
+
+    const wasDryRoll = Boolean(dryRollRerollCtx);
+    const activeTurnForReroll = wasDryRoll
+      ? Boolean(holdPause && currentSeat && !currentSeat.isBot && (isPassAndPlay || currentSeat.uid === myUid))
+      : Boolean(isMyTurn && turnPhase === 'move' && rawDiceValue >= 1 && rawDiceValue < 6);
+    if (!activeTurnForReroll) return;
+
+    // Cancel any scheduled dry-roll pass timer first so it doesn't advance turns underneath us
+    if (dryRollPassTimerRef.current) {
+      clearTimeout(dryRollPassTimerRef.current);
+      activeTimersRef.current.delete(dryRollPassTimerRef.current);
+      dryRollPassTimerRef.current = null;
+    }
+
+    if (isOnline) {
+      if (rerollTokensHeld < 1) {
+        showToast('No Re-Roll Tokens left! Earn more in Rewards or Waiting Room.', 'info');
+        return;
+      }
+      if (!consumeRerollToken()) return;
+
+      pendingDryRollCommitRef.current = null;
+      setDryRollRerollCtx(null);
+      setHoldPause(false);
+      setHoldDiceOverride(null);
+      setHoldStatusOverride(null);
       setRerollUsedThisMatch(true);
+      tabletopAudio.playSafeStar();
+      if (currentSeat) {
+        triggerSeatBubble(currentSeat.color, 'RE-ROLL!');
+      }
+
+      if (wasDryRoll) {
+        // Firestore room is still in turnPhase: 'roll', diceValue: 0 — unlock immediately so player can roll right away!
+        turnActionLockRef.current = false;
+        showToast('Re-Roll Token used! Tap ROLL DICE to roll again.', 'success');
+        return;
+      }
+
+      if (!activeRoom || turnActionLockRef.current) return;
+      turnActionLockRef.current = true;
+      try {
+        const cleanSeats = seats.map((s) =>
+          !s.isBot && s.uid === myUid && ((s.missedTurns || 0) > 0 || s.timedOutCurrentTurn)
+            ? { ...s, missedTurns: 0, timedOutCurrentTurn: false }
+            : s
+        );
+        const seatsPatched = cleanSeats.some((s, idx) => s !== seats[idx]);
+        const payload = {
+          ...(seatsPatched ? { seats: cleanSeats } : {}),
+          tokens,
+          turnIndex,
+          diceValue: 0,
+          turnPhase: 'roll' as const,
+          consecutiveSixes: Math.max(0, rawDiceValue === 6 ? consecutiveSixes - 1 : consecutiveSixes),
+          status: 'playing' as const,
+          winnerColor: existingWinnerColor,
+          winnerUid: existingWinnerUid,
+          lastActionText: `${profile.displayName} used a Re-Roll Token!`,
+          turnCount,
+        };
+        localSubmittedSigsRef.current.add(buildTurnSig(payload));
+        await withWriteTimeout(submitMultiplayerTurn(payload));
+        showToast('Re-Roll Token used! Tap ROLL DICE to roll again.', 'success');
+      } catch {
+        // Snapshot reconciles state cleanly
+      } finally {
+        turnActionLockRef.current = false;
+      }
+      return;
+    }
+
+    // Offline VS Computer Live Rewarded Ad Re-Roll (1 per match)
+    if (isPassAndPlay || offlineMatch?.tournamentContext) return;
+    triggerRewardedAd('tactical_reroll', () => {
+      pendingDryRollCommitRef.current = null;
+      setDryRollRerollCtx(null);
+      setHoldPause(false);
+      setHoldDiceOverride(null);
+      setHoldStatusOverride(null);
+      turnActionLockRef.current = false;
+      setRerollUsedThisMatch(true);
+      if (currentSeat) {
+        triggerSeatBubble(currentSeat.color, 'RE-ROLL!');
+      }
       setLocalGame((prev) => ({
         ...prev,
         diceValue: 0,
@@ -2241,7 +2652,7 @@ export function MatchArena() {
 
     const isAutoSeat = !seatDone && isOnline && !seat.isBot && Boolean(seat.autoPlay || seat.away);
     const countdownLeft =
-      active && isOnline && !seat.isBot && !isAutoSeat && !isRemoteSeatRolling && turnIdleSeconds >= 8
+      active && isOnline && !seat.isBot && !isAutoSeat && !isRemoteSeatRolling && turnIdleSeconds >= 5
         ? Math.max(1, ONLINE_TURN_TIMEOUT_SECONDS - turnIdleSeconds)
         : null;
 
@@ -2295,13 +2706,41 @@ export function MatchArena() {
                 </span>
               ) : (
                 <>
-                  {isAutoSeat && (
+                  {isOnline && isMe && gameStatus === 'playing' && (
+                    <button
+                      type="button"
+                      onClick={() => setMySeatAutoPlay(!seat.autoPlay)}
+                      aria-pressed={Boolean(seat.autoPlay)}
+                      title={
+                        seat.autoPlay
+                          ? 'Auto-Play ON — tap to resume control (no rewards if finished on Auto)'
+                          : 'Toggle Auto-Play for your turns'
+                      }
+                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-display font-black leading-none cursor-pointer transition-all ${
+                        seat.autoPlay
+                          ? 'bg-[#F59E0B] border-[#111827] text-[#111827] shadow-[0_1px_0_#111827]'
+                          : 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569] hover:border-[#111827] hover:text-[#111827]'
+                      }`}
+                    >
+                      <Bot className="w-2.5 h-2.5" />
+                      <span>{seat.autoPlay ? 'AUTO' : 'Auto'}</span>
+                    </button>
+                  )}
+                  {!isMe && isAutoSeat && (
                     <span
                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FEF3C7] border border-[#D97706] text-[#B45309] text-[8px] font-display font-black leading-none"
                       title="Auto-Play Bot covering turns until player returns"
                     >
                       <Bot className="w-2.5 h-2.5" />
                       AUTO
+                    </span>
+                  )}
+                  {!isAutoSeat && isOnline && !seat.isBot && (seat.missedTurns || 0) === 1 && (
+                    <span
+                      className="inline-flex items-center px-1 py-0.5 rounded-md bg-[#FFEDD5] border border-[#EA580C] text-[#C2410C] text-[8px] font-display font-black leading-none"
+                      title="1 missed turn — 1 more missed turn enables Auto-Play"
+                    >
+                      1/2
                     </span>
                   )}
                   {active && (
@@ -2789,31 +3228,50 @@ export function MatchArena() {
               </div>
 
               {/* High-Visibility Opt-In Rewarded Boost while waiting for friends to join */}
-              <div className="rounded-2xl bg-gradient-to-r from-[#FFFCE0] via-[#FEF9C3] to-[#ECFDF5] border-2 border-[#111827] shadow-[0_3px_0_#111827] px-3 py-2.5 flex items-center justify-between gap-2.5">
+              <div className="rounded-2xl bg-gradient-to-r from-[#FFFCE0] via-[#FEF9C3] to-[#ECFDF5] border-2 border-[#111827] shadow-[0_3px_0_#111827] px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="w-8 h-8 rounded-xl bg-gradient-to-b from-[#FFF066] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shrink-0">
                     <Coins className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
                     <div className="font-display text-xs font-extrabold text-[#111827] truncate">
-                      Earn +250 Free Coins while waiting
+                      Gear up while waiting · Re-Rolls: {rerollTokensHeld}/{MAX_REROLL_TOKENS}
                     </div>
                     <div className="text-[11px] font-semibold text-[#475569] truncate">
-                      Quick optional video · Instant coin boost
+                      Watch a short opt-in ad for Re-Roll Token or Coins
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    triggerRewardedAd('daily_bonus_coins', () => {
-                      showToast('+250 Waiting Room Bonus Coins credited!', 'success');
-                    })
-                  }
-                  className="px-3 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-gold cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  Watch Ad
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={rerollTokensHeld >= MAX_REROLL_TOKENS}
+                    onClick={() =>
+                      triggerRewardedAd('reroll_token', () => {
+                        showToast('+1 Online Re-Roll Token ready for your match!', 'success');
+                      })
+                    }
+                    className={`px-2.5 py-1.5 rounded-xl font-display font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1 ${
+                      rerollTokensHeld >= MAX_REROLL_TOKENS
+                        ? 'bg-[#F1F5F9] text-[#64748B] border-2 border-[#CBD5E1] cursor-default'
+                        : 'game-btn-blue cursor-pointer'
+                    }`}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    {rerollTokensHeld >= MAX_REROLL_TOKENS ? '3/3 Full' : '+1 Re-Roll'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerRewardedAd('daily_bonus_coins', () => {
+                        showToast('+250 Waiting Room Bonus Coins credited!', 'success');
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-gold cursor-pointer whitespace-nowrap"
+                  >
+                    +250 Coins
+                  </button>
+                </div>
               </div>
 
               {/* Board Edition & Arena Backdrop Quick Selectors */}
@@ -3076,15 +3534,28 @@ export function MatchArena() {
     );
   }
 
-  const canUseAdReroll =
-    !isOnline &&
-    !isPassAndPlay &&
-    !offlineMatch?.tournamentContext &&
-    isMyTurn &&
-    turnPhase === 'move' &&
-    rawDiceValue < 6 &&
+  const isDryRollRerollWindow = Boolean(
+    dryRollRerollCtx &&
+      holdPause &&
+      !rollingAnim &&
+      !boardAnimating &&
+      !remotePlayback.active &&
+      !(isOnline && !networkOnline) &&
+      currentSeat &&
+      !currentSeat.isBot &&
+      !(isOnline && currentSeat.autoPlay) &&
+      (isPassAndPlay || currentSeat.uid === myUid)
+  );
+  const isMoveRerollWindow =
+    isMyTurn && turnPhase === 'move' && rawDiceValue >= 1 && rawDiceValue < 6;
+  const canUseReroll =
     !rerollUsedThisMatch &&
-    !shouldAutoPlayOnlyMove;
+    !rollingAnim &&
+    !boardAnimating &&
+    !remotePlayback.active &&
+    !(isOnline && mySeat?.autoPlay) &&
+    (isOnline ? rerollTokensHeld > 0 : !isPassAndPlay && !offlineMatch?.tournamentContext) &&
+    (isMoveRerollWindow || isDryRollRerollWindow);
 
   const hasNativeTopBanner = hasCapacitorAdMobPlugin();
   const mobileBoardSizeClass = hasNativeTopBanner
@@ -3213,7 +3684,7 @@ export function MatchArena() {
           <div className="flex items-center gap-2 min-w-0">
             <Bot className="w-4 h-4 text-[#B45309] shrink-0" />
             <span className="font-display font-extrabold text-[#111827] truncate">
-              Auto-Play is covering your turns
+              Auto-Play ON (no rewards if finished on Auto)
             </span>
           </div>
           <button
@@ -3357,15 +3828,19 @@ export function MatchArena() {
               />
             </div>
 
-            {canUseAdReroll && !boardAnimating && (
+            {canUseReroll && (
               <button
                 type="button"
-                onClick={handleTacticalAdReroll}
-                className="h-[60px] px-2.5 shrink-0 rounded-2xl game-btn-gold text-[10px] font-extrabold flex flex-col items-center justify-center cursor-pointer"
-                title="Watch Ad for 1x Re-Roll"
+                onClick={handleReRoll}
+                className="h-[60px] px-2.5 shrink-0 rounded-2xl game-btn-gold text-[10px] font-extrabold flex flex-col items-center justify-center cursor-pointer animate-pulse"
+                title={
+                  isOnline
+                    ? `Use 1 Re-Roll Token (${rerollTokensHeld} left, 1 per match)`
+                    : 'Watch Ad for 1x Re-Roll (1 per match)'
+                }
               >
-                <Dices className="w-4 h-4" />
-                <span>Re-Roll</span>
+                <RotateCcw className="w-4 h-4" />
+                <span>{isOnline ? `Re-Roll (${rerollTokensHeld})` : 'Re-Roll (Ad)'}</span>
               </button>
             )}
           </div>
@@ -3486,14 +3961,19 @@ export function MatchArena() {
                   />
                 </div>
 
-                {canUseAdReroll && !boardAnimating && (
+                {canUseReroll && (
                   <button
                     type="button"
-                    onClick={handleTacticalAdReroll}
-                    className="inline-flex items-center gap-1.5 px-3 py-3 rounded-2xl game-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                    onClick={handleReRoll}
+                    className="inline-flex items-center gap-1.5 px-3 py-3 rounded-2xl game-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap animate-pulse"
+                    title={
+                      isOnline
+                        ? `Use 1 Re-Roll Token (${rerollTokensHeld} left, 1 per match)`
+                        : 'Watch Ad for 1x Re-Roll (1 per match)'
+                    }
                   >
-                    <Dices className="w-4 h-4" />
-                    Re-Roll (Ad)
+                    <RotateCcw className="w-4 h-4" />
+                    {isOnline ? `Re-Roll (${rerollTokensHeld})` : 'Re-Roll (Ad)'}
                   </button>
                 )}
               </div>

@@ -52,6 +52,7 @@
         "adRewardedCountToday": { "type": "number" },
         "adDate": { "type": "string", "maxLength": 16 },
         "freeTournamentTickets": { "type": "number" },
+        "rerollTokens": { "type": "number", "description": "Pre-earned online re-roll tokens (0 to 3)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

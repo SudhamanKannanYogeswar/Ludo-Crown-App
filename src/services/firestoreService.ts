@@ -182,6 +182,7 @@ export function createDefaultWallet(uid: string): UserWallet {
     adRewardedCountToday: 0,
     adDate: today,
     freeTournamentTickets: 1,
+    rerollTokens: 1,
   };
 }
 
@@ -329,7 +330,9 @@ export async function updateProfileStats(
 
 export async function updateWalletEconomy(
   uid: string,
-  payload: Pick<UserWallet, 'coins' | 'gems' | 'unlockedCosmetics' | 'freeTournamentTickets'>
+  payload: Pick<UserWallet, 'coins' | 'gems' | 'unlockedCosmetics' | 'freeTournamentTickets'> & {
+    rerollTokens?: number;
+  }
 ) {
   const path = `userWallets/${uid}`;
   try {
@@ -338,6 +341,9 @@ export async function updateWalletEconomy(
       gems: Math.max(0, Math.min(1000000, Math.floor(payload.gems))),
       unlockedCosmetics: payload.unlockedCosmetics.slice(0, 50),
       freeTournamentTickets: Math.max(0, Math.min(20, Math.floor(payload.freeTournamentTickets))),
+      ...(typeof payload.rerollTokens === 'number'
+        ? { rerollTokens: Math.max(0, Math.min(3, Math.floor(payload.rerollTokens))) }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -381,7 +387,9 @@ export async function updateWalletRewardsAndChallenges(
 
 export async function updateWalletAdReward(
   uid: string,
-  payload: Pick<UserWallet, 'coins' | 'gems' | 'adRewardedCountToday' | 'adDate' | 'freeTournamentTickets'>
+  payload: Pick<UserWallet, 'coins' | 'gems' | 'adRewardedCountToday' | 'adDate' | 'freeTournamentTickets'> & {
+    rerollTokens?: number;
+  }
 ) {
   const path = `userWallets/${uid}`;
   try {
@@ -391,6 +399,9 @@ export async function updateWalletAdReward(
       adRewardedCountToday: Math.max(0, Math.min(50, Math.floor(payload.adRewardedCountToday))),
       adDate: clampString(payload.adDate, 16),
       freeTournamentTickets: Math.max(0, Math.min(20, Math.floor(payload.freeTournamentTickets))),
+      ...(typeof payload.rerollTokens === 'number'
+        ? { rerollTokens: Math.max(0, Math.min(3, Math.floor(payload.rerollTokens))) }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -427,6 +438,8 @@ export async function createMultiplayerRoom(
     completedWithAutoPlay: false,
     forfeited: false,
     dryRolls: 0,
+    missedTurns: 0,
+    timedOutCurrentTurn: false,
   };
 
   try {
@@ -571,6 +584,8 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
       completedWithAutoPlay: false,
       forfeited: false,
       dryRolls: 0,
+      missedTurns: 0,
+      timedOutCurrentTurn: false,
     };
 
     // Hard server-side invariant: exit any other active online match before joining this table
@@ -659,6 +674,8 @@ export async function startMultiplayerRoom(room: RoomDoc, fillEmptyWithBots: boo
     completedWithAutoPlay: false,
     forfeited: false,
     dryRolls: 0,
+    missedTurns: 0,
+    timedOutCurrentTurn: false,
   }));
 
   if (fillEmptyWithBots || seats.length < 2) {
@@ -746,7 +763,13 @@ export async function updateMultiplayerTurn(
 export async function updateRoomSeatPresence(
   roomId: string,
   targetUid: string,
-  updates: { autoPlay?: boolean; away?: boolean; lastSeenMs?: number },
+  updates: {
+    autoPlay?: boolean;
+    away?: boolean;
+    lastSeenMs?: number;
+    missedTurns?: number;
+    timedOutCurrentTurn?: boolean;
+  },
   actionText?: string
 ): Promise<boolean> {
   if (!roomId || !targetUid) return false;
@@ -765,11 +788,17 @@ export async function updateRoomSeatPresence(
         ...(updates.autoPlay !== undefined ? { autoPlay: updates.autoPlay } : {}),
         ...(updates.away !== undefined ? { away: updates.away } : {}),
         ...(updates.lastSeenMs !== undefined ? { lastSeenMs: updates.lastSeenMs } : {}),
+        ...(updates.missedTurns !== undefined ? { missedTurns: updates.missedTurns } : {}),
+        ...(updates.timedOutCurrentTurn !== undefined
+          ? { timedOutCurrentTurn: updates.timedOutCurrentTurn }
+          : {}),
       };
       if (
         nextSeat.autoPlay !== seat.autoPlay ||
         nextSeat.away !== seat.away ||
-        nextSeat.lastSeenMs !== seat.lastSeenMs
+        nextSeat.lastSeenMs !== seat.lastSeenMs ||
+        nextSeat.missedTurns !== seat.missedTurns ||
+        nextSeat.timedOutCurrentTurn !== seat.timedOutCurrentTurn
       ) {
         changed = true;
       }

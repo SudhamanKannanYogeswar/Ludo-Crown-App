@@ -60,6 +60,7 @@ export interface UserWallet {
   adRewardedCountToday: number;
   adDate: string;
   freeTournamentTickets: number;
+  rerollTokens?: number;
 }
 
 export interface RoomSeat {
@@ -77,6 +78,8 @@ export interface RoomSeat {
   completedWithAutoPlay?: boolean;
   forfeited?: boolean;
   dryRolls?: number;
+  missedTurns?: number;
+  timedOutCurrentTurn?: boolean;
 }
 
 export type TokenPositions = Record<PlayerColor, number[]>;
