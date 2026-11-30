@@ -94,6 +94,50 @@ jobs:
           echo "gs_project_matched=$REPORT_PROJECT" >> "$GITHUB_OUTPUT"
           echo "gs_app_id=$REPORT_APP_ID" >> "$GITHUB_OUTPUT"
 
+      - name: Run Android & Play Store Compliance Guard (Pinned v2.5.4)
+        id: compliance_guard
+        run: |
+          COMPLIANCE_SHA="942dddc7a380b391242469b4490902adb5391a54"
+          COMPLIANCE_DIR="/tmp/app-store-compliance"
+          REPORT_FILE="/tmp/android-compliance-report.txt"
+          rm -rf "$COMPLIANCE_DIR" "$REPORT_FILE"
+          if git init -q "$COMPLIANCE_DIR" \
+            && git -C "$COMPLIANCE_DIR" remote add origin https://github.com/mjmirza/app-store-compliance.git \
+            && git -C "$COMPLIANCE_DIR" fetch --depth 1 origin "$COMPLIANCE_SHA" \
+            && git -C "$COMPLIANCE_DIR" checkout -q FETCH_HEAD; then
+            set +e
+            bash "$COMPLIANCE_DIR/agent-os/hooks/app-store-compliance-guard.sh" "$PWD" > "$REPORT_FILE" 2>&1
+            SCAN_RC=$?
+            set -e
+            rm -rf "$COMPLIANCE_DIR"
+            cat "$REPORT_FILE"
+            SUMMARY_LINE=$(grep -E '^Summary\.' "$REPORT_FILE" | tail -n 1 || true)
+            COVERAGE_LINE=$(grep -E '^Coverage\.' "$REPORT_FILE" | tail -n 1 || true)
+            CRIT_COUNT=$(echo "$SUMMARY_LINE" | sed -nE 's/.*critical=([0-9]+).*/\1/p')
+            HIGH_COUNT=$(echo "$SUMMARY_LINE" | sed -nE 's/.*high=([0-9]+).*/\1/p')
+            MED_COUNT=$(echo "$SUMMARY_LINE" | sed -nE 's/.*medium=([0-9]+).*/\1/p')
+            ANDROID_COV=$(echo "$COVERAGE_LINE" | sed -nE 's/.*android=([0-9]+).*/\1/p')
+            echo "ran=true" >> "$GITHUB_OUTPUT"
+            echo "exit_code=$SCAN_RC" >> "$GITHUB_OUTPUT"
+            echo "critical=${CRIT_COUNT:-0}" >> "$GITHUB_OUTPUT"
+            echo "high=${HIGH_COUNT:-0}" >> "$GITHUB_OUTPUT"
+            echo "medium=${MED_COUNT:-0}" >> "$GITHUB_OUTPUT"
+            echo "android_covered=${ANDROID_COV:-0}" >> "$GITHUB_OUTPUT"
+            echo "summary_line=${SUMMARY_LINE:-Unavailable}" >> "$GITHUB_OUTPUT"
+            echo "coverage_line=${COVERAGE_LINE:-Unavailable}" >> "$GITHUB_OUTPUT"
+            if [ "${CRIT_COUNT:-0}" -gt 0 ]; then
+              echo "::warning::App Store Compliance Guard found ${CRIT_COUNT} CRITICAL finding(s). Check the Build Summary before uploading to Play Store."
+            fi
+          else
+            rm -rf "$COMPLIANCE_DIR"
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            echo "critical=0" >> "$GITHUB_OUTPUT"
+            echo "high=0" >> "$GITHUB_OUTPUT"
+            echo "medium=0" >> "$GITHUB_OUTPUT"
+            echo "android_covered=0" >> "$GITHUB_OUTPUT"
+            echo "::warning::Could not fetch pinned app-store-compliance scanner; continuing Android build."
+          fi
+
       - name: Build Android Debug APK & Signed Play Store AAB/Release APK
         id: signed_release
         working-directory: android
@@ -206,6 +250,15 @@ jobs:
               echo "| Native Google Sign-In | Missing | Add \`GOOGLE_SERVICES_JSON_BASE64\` secret to enable Sign-In / Online Play |"
               echo "| Firebase / Google Analytics | Missing | Add \`GOOGLE_SERVICES_JSON_BASE64\` secret so Android Analytics connects to GA4 |"
             fi
+            if [ "${{ steps.compliance_guard.outputs.ran }}" = "true" ]; then
+              if [ "${{ steps.compliance_guard.outputs.critical }}" = "0" ]; then
+                echo "| Play Store Compliance Guard | Passed (0 Critical) | Android native scanned=\`${{ steps.compliance_guard.outputs.android_covered }}\` · Critical=${{ steps.compliance_guard.outputs.critical }}, High=${{ steps.compliance_guard.outputs.high }}, Medium=${{ steps.compliance_guard.outputs.medium }} |"
+              else
+                echo "| Play Store Compliance Guard | Action Needed (${{ steps.compliance_guard.outputs.critical }} Critical) | Android native scanned=\`${{ steps.compliance_guard.outputs.android_covered }}\` · Critical=${{ steps.compliance_guard.outputs.critical }}, High=${{ steps.compliance_guard.outputs.high }}, Medium=${{ steps.compliance_guard.outputs.medium }} |"
+              fi
+            else
+              echo "| Play Store Compliance Guard | Skipped | Scanner could not be fetched during this run |"
+            fi
             if [ "${{ steps.signed_release.outputs.built }}" = "true" ]; then
               echo "| Play Store Bundle & APK | Signed (Debug + Release) | Download \`LudoCrown-PlayStore-Signed-Release\`: upload \`app-release.aab\` to Play Console & test \`app-release.apk\` on phone |"
               if [ -n "$KEY_SHA1" ]; then
@@ -229,6 +282,22 @@ jobs:
               fi
             else
               echo "| Play Store Bundle & APK | Debug Only | Add \`ANDROID_KEYSTORE_BASE64\` secrets to build signed \`.aab\` & \`.apk\` |"
+            fi
+
+            if [ "${{ steps.compliance_guard.outputs.ran }}" = "true" ] && [ -f "/tmp/android-compliance-report.txt" ]; then
+              echo ""
+              echo "### Android & Play Store Compliance Guard Report (v2.5.4)"
+              echo "- **${{ steps.compliance_guard.outputs.summary_line }}**"
+              echo "- **${{ steps.compliance_guard.outputs.coverage_line }}**"
+              FINDINGS=$(grep -E '^  \[(CRITICAL|HIGH|MEDIUM)\]|^      (file|fix)\.' /tmp/android-compliance-report.txt || true)
+              if [ -n "$FINDINGS" ]; then
+                echo ""
+                echo '```text'
+                printf '%s\n' "$FINDINGS"
+                echo '```'
+              else
+                echo "- No code or Android manifest findings reported!"
+              fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
