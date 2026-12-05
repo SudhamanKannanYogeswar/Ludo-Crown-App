@@ -15,6 +15,30 @@ export type ActiveTab =
   | 'rewards'
   | 'atelier';
 
+export type AtelierSection = 'profile' | 'pins_fx' | 'board_dice' | 'account';
+
+export type AdminRoleType = 'super_admin' | 'qa_tester';
+
+export type AdminPermission =
+  | 'qa_studio'
+  | 'grant_resources'
+  | 'unlock_cosmetics'
+  | 'fx_cache_tools'
+  | 'league_simulator'
+  | 'daily_reset'
+  | 'practice_dice_override'
+  | 'manage_roles';
+
+export interface AdminRoleDoc {
+  uid: string;
+  role: AdminRoleType;
+  permissions: AdminPermission[];
+  displayLabel: string;
+  grantedByUid: string;
+  isProtectedRoot: boolean;
+  updatedAtMs?: number;
+}
+
 export type PresenceStatus = 'online' | 'in_match' | 'offline';
 
 export interface PlayerProfile {
@@ -24,6 +48,9 @@ export interface PlayerProfile {
   avatarFrame: string;
   boardTheme: string;
   diceTheme: string;
+  pinSkin?: string;
+  moveFxId?: string;
+  captureFxId?: string;
   elo: number;
   gamesPlayed: number;
   wins: number;
@@ -69,6 +96,9 @@ export interface RoomSeat {
   avatarId: string;
   avatarFrame: string;
   color: PlayerColor;
+  pinSkin?: string;
+  moveFxId?: string;
+  captureFxId?: string;
   isBot: boolean;
   elo: number;
   autoPlay?: boolean;
@@ -83,6 +113,75 @@ export interface RoomSeat {
 }
 
 export type TokenPositions = Record<PlayerColor, number[]>;
+
+export type NoMercyVariant =
+  | 'classic_chaos'
+  | 'custom_draft'
+  | 'battle_royale'
+  | 'chase_leader';
+
+export type NoMercyPowerCategory = 'attack' | 'defense' | 'control' | 'utility';
+
+export type NoMercyPowerId =
+  | 'instant_kill'
+  | 'cluster_grenade'
+  | 'knockback_5'
+  | 'lightning_strike'
+  | 'iron_shield'
+  | 'dodge_evade'
+  | 'blocker_wall'
+  | 'cleanse_purge'
+  | 'freeze_all'
+  | 'reverse_turn'
+  | 'pin_swap'
+  | 'nitro_boost';
+
+export type NoMercyTargetType = 'enemy_pin' | 'swap_pair' | 'track_tile' | 'instant';
+
+export interface NoMercyConfig {
+  enabled: true;
+  variant: NoMercyVariant;
+  enabledPowers: NoMercyPowerId[];
+  chaseDurationMs: number;
+}
+
+export interface NoMercyWall {
+  id: string;
+  trackIdx: number;
+  ownerColor: PlayerColor;
+  turnsRemaining: number;
+}
+
+export interface NoMercyFxEvent {
+  id: number;
+  powerId: NoMercyPowerId | 'mystery_pickup' | 'leader_crown' | 'storm_strike' | 'defense_block';
+  actorColor: PlayerColor;
+  targetColor?: PlayerColor;
+  targetTokenIdx?: number;
+  secondaryTokenIdx?: number;
+  trackIndices: number[];
+  outcomeTag?: string;
+}
+
+export interface NoMercyRoomState {
+  variant: NoMercyVariant;
+  turnDirection: 1 | -1;
+  mysteryTiles: number[];
+  walls: NoMercyWall[];
+  heldPowers: Record<PlayerColor, NoMercyPowerId[]>;
+  shields: Record<PlayerColor, number>;
+  dodges: Record<PlayerColor, number>;
+  frozenTurns: Record<PlayerColor, number>;
+  scores: Record<PlayerColor, number>;
+  lives: Record<PlayerColor, number>;
+  eliminated: Record<PlayerColor, boolean>;
+  nitroBonus: Record<PlayerColor, number>;
+  startedAtMs: number;
+  chaseDurationMs: number;
+  leaderPhaseActive: boolean;
+  leaderColor: PlayerColor | '';
+  lastFx?: NoMercyFxEvent;
+}
 
 export interface RoomDoc {
   id: string;
@@ -106,6 +205,8 @@ export interface RoomDoc {
   lastActionText: string;
   turnCount: number;
   updatedAtMs?: number;
+  noMercy?: NoMercyConfig;
+  noMercyState?: NoMercyRoomState;
 }
 
 export interface ChatMessageDoc {
@@ -217,6 +318,156 @@ export interface AvatarFrameSpec {
   swatchHex: string;
 }
 
+export type FxPackKind = 'move' | 'capture';
+export type AddonPackKind = FxPackKind | 'pin';
+export type FxFallbackCategory = 'classic' | 'energy' | 'warp' | 'impact' | 'shield';
+
+export type VectorShapeLayer =
+  | {
+      type: 'circle';
+      cx: number;
+      cy: number;
+      r: number;
+      fill?: string;
+      stroke?: string;
+      strokeWidth?: number;
+      opacity?: number;
+    }
+  | {
+      type: 'rect';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      rx?: number;
+      fill?: string;
+      stroke?: string;
+      strokeWidth?: number;
+      opacity?: number;
+    }
+  | {
+      type: 'polygon';
+      points: string;
+      fill?: string;
+      stroke?: string;
+      strokeWidth?: number;
+      opacity?: number;
+    }
+  | {
+      type: 'path';
+      d: string;
+      fill?: string;
+      stroke?: string;
+      strokeWidth?: number;
+      opacity?: number;
+    };
+
+export interface PinSkinSpec {
+  id: string;
+  name: string;
+  description: string;
+  priceCoins: number;
+  currency: 'coins' | 'gems';
+  emblem:
+    | 'classic'
+    | 'aegis'
+    | 'arc'
+    | 'chrono'
+    | 'striker'
+    | 'chibi_titan'
+    | 'chibi_aegis'
+    | 'chibi_pulse'
+    | 'chibi_mystic'
+    | 'remote_vector';
+  accentPrimary: string;
+  accentSecondary: string;
+  seasonTag?: string;
+  isRemote?: boolean;
+  estimatedBytes?: number;
+  remoteLayers?: VectorShapeLayer[];
+}
+
+export interface RemotePinSpec {
+  packId: string;
+  kind: 'pin';
+  version: number;
+  name: string;
+  description?: string;
+  seasonTag?: string;
+  accentPrimary: string;
+  accentSecondary: string;
+  layers: VectorShapeLayer[];
+}
+
+export interface FxPackCatalogItem {
+  id: string;
+  kind: FxPackKind;
+  name: string;
+  description: string;
+  priceCoins: number;
+  currency: 'coins' | 'gems';
+  isRemote: boolean;
+  estimatedBytes: number;
+  fallbackCategory: FxFallbackCategory;
+  swatchPrimary: string;
+  swatchSecondary: string;
+  iconKind: 'classic' | 'flame' | 'portal' | 'bolt' | 'grenade' | 'laser' | 'shield';
+  seasonTag?: string;
+}
+
+export interface RemoteAddonManifestEntry {
+  packId: string;
+  kind: AddonPackKind;
+  version: number;
+  sizeBytes: number;
+  file: string;
+  name?: string;
+  description?: string;
+  priceCoins?: number;
+  currency?: 'coins' | 'gems';
+  seasonTag?: string;
+  fallbackCategory?: FxFallbackCategory;
+  swatchPrimary?: string;
+  swatchSecondary?: string;
+  iconKind?: FxPackCatalogItem['iconKind'];
+  accentPrimary?: string;
+  accentSecondary?: string;
+}
+
+export interface FxPackSpec {
+  packId: string;
+  kind: FxPackKind;
+  version: number;
+  name: string;
+  durationMs: number;
+  fallbackCategory: FxFallbackCategory;
+  palette: {
+    primary: string;
+    secondary: string;
+    glow: string;
+    core: string;
+  };
+  moveFx?: {
+    trailStyle: 'flame' | 'portal' | 'bolt';
+    ringStyle: 'pulse' | 'runes' | 'spark';
+    particleCount: number;
+    strokeWidth: number;
+    afterburnerScale?: number;
+    smokePuffs?: boolean;
+    smokeColor?: string;
+  };
+  captureFx?: {
+    delivery: 'projectile' | 'beam' | 'shield_ricochet';
+    arcHeight: number;
+    showReticle: boolean;
+    rayCount: number;
+    shockwaveRadius: number;
+    smokePlume?: boolean;
+    boardShakePx?: number;
+    shrapnelCount?: number;
+  };
+}
+
 export interface DailyChallengeDef {
   id: string;
   title: string;
@@ -257,6 +508,7 @@ export interface MatchSummary {
   isFinalResults?: boolean;
   standings?: FinalStandingEntry[];
   autoPlayForfeitedRewards?: boolean;
+  noMercy?: NoMercyConfig;
 }
 
 export interface FriendshipDoc {
@@ -285,5 +537,6 @@ export interface RoomInviteDoc {
   seatsCount: number;
   status: 'pending' | 'accepted' | 'declined';
   createdAtMs: number;
+  noMercy?: NoMercyConfig;
 }
 

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -22,11 +23,17 @@ import {
   LEAGUE_META,
 } from '../data/catalog';
 import { computeSeatProgressScore, createInitialTokens, isSeatFinished } from '../game/ludoEngine';
+import { createInitialNoMercyState } from '../game/noMercyEngine';
 import {
+  AdminPermission,
+  AdminRoleDoc,
+  AdminRoleType,
   ChallengeProgressMap,
   ChatMessageDoc,
   GameMode,
   LeagueTier,
+  NoMercyConfig,
+  NoMercyRoomState,
   PlayerColor,
   PlayerProfile,
   PresenceStatus,
@@ -66,6 +73,9 @@ export function createDefaultProfile(uid: string, rawName: string): PlayerProfil
     avatarFrame: 'frame_brass',
     boardTheme: 'board_emerald',
     diceTheme: 'dice_ivory',
+    pinSkin: 'pin_classic',
+    moveFxId: 'move_classic',
+    captureFxId: 'capture_classic',
     elo: 1050,
     gamesPlayed: 0,
     wins: 0,
@@ -279,19 +289,38 @@ export function subscribePublicProfiles(
   );
 }
 
+function sanitizeCosmeticId(val: unknown, fallback: string): string {
+  if (typeof val === 'string') {
+    const clean = val.trim().slice(0, 64);
+    if (clean.length >= 1 && /^[a-zA-Z0-9_-]+$/.test(clean)) {
+      return clean;
+    }
+  }
+  return fallback;
+}
+
 export async function updateProfileCustomization(
   uid: string,
-  updates: Pick<PlayerProfile, 'displayName' | 'avatarId' | 'avatarFrame' | 'boardTheme' | 'diceTheme'>
+  updates: Pick<PlayerProfile, 'displayName' | 'avatarId' | 'avatarFrame' | 'boardTheme' | 'diceTheme'> & {
+    pinSkin?: string;
+    moveFxId?: string;
+    captureFxId?: string;
+  }
 ) {
   const path = `profiles/${uid}`;
   const cleanName = clampString(updates.displayName, 32);
   try {
     await updateDoc(doc(db, 'profiles', uid), {
       displayName: cleanName.length >= 2 ? cleanName : 'Club Player',
-      avatarId: clampString(updates.avatarId, 64),
-      avatarFrame: clampString(updates.avatarFrame, 64),
-      boardTheme: clampString(updates.boardTheme, 64),
-      diceTheme: clampString(updates.diceTheme, 64),
+      avatarId: sanitizeCosmeticId(updates.avatarId, 'maharaja'),
+      avatarFrame: sanitizeCosmeticId(updates.avatarFrame, 'frame_brass'),
+      boardTheme: sanitizeCosmeticId(updates.boardTheme, 'board_emerald'),
+      diceTheme: sanitizeCosmeticId(updates.diceTheme, 'dice_ivory'),
+      ...(updates.pinSkin !== undefined ? { pinSkin: sanitizeCosmeticId(updates.pinSkin, 'pin_classic') } : {}),
+      ...(updates.moveFxId !== undefined ? { moveFxId: sanitizeCosmeticId(updates.moveFxId, 'move_classic') } : {}),
+      ...(updates.captureFxId !== undefined
+        ? { captureFxId: sanitizeCosmeticId(updates.captureFxId, 'capture_classic') }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -339,7 +368,7 @@ export async function updateWalletEconomy(
     await updateDoc(doc(db, 'userWallets', uid), {
       coins: Math.max(0, Math.min(10000000, Math.floor(payload.coins))),
       gems: Math.max(0, Math.min(1000000, Math.floor(payload.gems))),
-      unlockedCosmetics: payload.unlockedCosmetics.slice(0, 50),
+      unlockedCosmetics: payload.unlockedCosmetics.slice(0, 100),
       freeTournamentTickets: Math.max(0, Math.min(20, Math.floor(payload.freeTournamentTickets))),
       ...(typeof payload.rerollTokens === 'number'
         ? { rerollTokens: Math.max(0, Math.min(3, Math.floor(payload.rerollTokens))) }
@@ -376,7 +405,7 @@ export async function updateWalletRewardsAndChallenges(
     updatedAt: serverTimestamp(),
   };
   if (Array.isArray(payload.unlockedCosmetics)) {
-    updateBody.unlockedCosmetics = payload.unlockedCosmetics.slice(0, 50);
+    updateBody.unlockedCosmetics = payload.unlockedCosmetics.slice(0, 100);
   }
   try {
     await updateDoc(doc(db, 'userWallets', uid), updateBody);
@@ -419,7 +448,13 @@ function seatColorsForMax(maxPlayers: 2 | 4): PlayerColor[] {
 
 export async function createMultiplayerRoom(
   profile: PlayerProfile,
-  options: { visibility: 'public' | 'private'; mode: GameMode; maxPlayers: 2 | 4; entryStake: number }
+  options: {
+    visibility: 'public' | 'private';
+    mode: GameMode;
+    maxPlayers: 2 | 4;
+    entryStake: number;
+    noMercy?: NoMercyConfig;
+  }
 ): Promise<string> {
   const roomCode = generateRoomCode();
   const roomPath = `rooms/${roomCode}`;
@@ -430,6 +465,9 @@ export async function createMultiplayerRoom(
     avatarId: profile.avatarId,
     avatarFrame: profile.avatarFrame,
     color: activeColors[0],
+    pinSkin: sanitizeCosmeticId(profile.pinSkin, 'pin_classic'),
+    moveFxId: sanitizeCosmeticId(profile.moveFxId, 'move_classic'),
+    captureFxId: sanitizeCosmeticId(profile.captureFxId, 'capture_classic'),
     isBot: false,
     elo: profile.elo,
     autoPlay: false,
@@ -445,6 +483,15 @@ export async function createMultiplayerRoom(
   try {
     // Hard server-side invariant: exit any lingering active online match before opening a new table
     await forfeitAllOtherActiveRoomsForUser(profile.uid, profile.displayName, roomCode);
+
+    const noMercyClean = options.noMercy?.enabled
+      ? {
+          enabled: true as const,
+          variant: options.noMercy.variant,
+          enabledPowers: options.noMercy.enabledPowers.slice(0, 16),
+          chaseDurationMs: Math.max(180_000, Math.min(300_000, options.noMercy.chaseDurationMs || 240_000)),
+        }
+      : undefined;
 
     await setDoc(doc(db, 'rooms', roomCode), {
       roomCode,
@@ -464,8 +511,9 @@ export async function createMultiplayerRoom(
       consecutiveSixes: 0,
       winnerColor: '',
       winnerUid: '',
-      lastActionText: clampString(`${profile.displayName} opened table ${roomCode}.`, 120),
+      lastActionText: clampString(`${profile.displayName} opened table ${roomCode}.`, 100),
       turnCount: 0,
+      ...(noMercyClean ? { noMercy: noMercyClean } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -576,6 +624,9 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
       avatarId: profile.avatarId,
       avatarFrame: profile.avatarFrame,
       color: nextColor,
+      pinSkin: sanitizeCosmeticId(profile.pinSkin, 'pin_classic'),
+      moveFxId: sanitizeCosmeticId(profile.moveFxId, 'move_classic'),
+      captureFxId: sanitizeCosmeticId(profile.captureFxId, 'capture_classic'),
       isBot: false,
       elo: profile.elo,
       autoPlay: false,
@@ -591,17 +642,37 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
     // Hard server-side invariant: exit any other active online match before joining this table
     await forfeitAllOtherActiveRoomsForUser(profile.uid, profile.displayName, roomCode);
 
-    const nextPlayerUids = [...room.playerUids, profile.uid];
-    const nextSeats = [...room.seats, newSeat];
+    // Re-read fresh snapshot in case another player filled a seat while forfeiting older tables
+    const freshSnap = await getDoc(ref);
+    if (!freshSnap.exists()) {
+      throw new Error(`Table ${roomCode} was closed.`);
+    }
+    const freshRoom = { ...(freshSnap.data() as Omit<RoomDoc, 'id'>), id: freshSnap.id };
+    if (freshRoom.playerUids.includes(profile.uid)) {
+      return freshRoom;
+    }
+    if (freshRoom.status !== 'waiting') {
+      throw new Error('This table has already started playing.');
+    }
+    if (freshRoom.seats.length >= freshRoom.maxPlayers) {
+      throw new Error('This table is full.');
+    }
+    const freshPalette = seatColorsForMax(freshRoom.maxPlayers);
+    const freshTaken = new Set(freshRoom.seats.map((s) => s.color));
+    const freshColor = freshPalette.find((c) => !freshTaken.has(c)) || nextColor;
+    const seatToInsert: RoomSeat = { ...newSeat, color: freshColor };
+
+    const nextPlayerUids = [...freshRoom.playerUids, profile.uid];
+    const nextSeats = [...freshRoom.seats, seatToInsert];
 
     await updateDoc(ref, {
       playerUids: nextPlayerUids,
       seats: nextSeats,
-      lastActionText: clampString(`${profile.displayName} joined the table.`, 120),
+      lastActionText: clampString(`${profile.displayName} joined the table.`, 110),
       updatedAt: serverTimestamp(),
     });
 
-    return { ...room, playerUids: nextPlayerUids, seats: nextSeats };
+    return { ...freshRoom, playerUids: nextPlayerUids, seats: nextSeats };
   } catch (error) {
     if (error instanceof Error && (error.message.includes('Table ') || error.message.includes('This table'))) {
       throw error;
@@ -612,11 +683,12 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
 
 export async function findOrCreateQuickMatch(
   profile: PlayerProfile,
-  options: { mode: GameMode; maxPlayers: 2 | 4; entryStake: number }
+  options: { mode: GameMode; maxPlayers: 2 | 4; entryStake: number; noMercy?: NoMercyConfig }
 ): Promise<string> {
   // Clean up any abandoned waiting rooms left behind by this user first
   await cleanupOwnStaleWaitingRooms(profile.uid);
 
+  const wantNoMercy = Boolean(options.noMercy?.enabled);
   // Only match into actively heartbeating public waiting rooms (updated within the last 45s)
   const openRooms = await listOpenPublicRooms();
   const candidates = openRooms.filter(
@@ -624,6 +696,8 @@ export async function findOrCreateQuickMatch(
       r.status === 'waiting' &&
       r.mode === options.mode &&
       r.maxPlayers === options.maxPlayers &&
+      Boolean(r.noMercy?.enabled) === wantNoMercy &&
+      (!wantNoMercy || r.noMercy?.variant === options.noMercy?.variant) &&
       r.seats.length < r.maxPlayers &&
       !r.playerUids.includes(profile.uid) &&
       r.hostUid !== profile.uid
@@ -643,7 +717,133 @@ export async function findOrCreateQuickMatch(
     mode: options.mode,
     maxPlayers: options.maxPlayers,
     entryStake: options.entryStake,
+    noMercy: options.noMercy,
   });
+}
+
+export async function addBotToWaitingRoom(
+  room: RoomDoc,
+  preferredColor?: PlayerColor
+): Promise<void> {
+  if (!room || room.status !== 'waiting') return;
+  const path = `rooms/${room.id}`;
+  const ref = doc(db, 'rooms', room.id);
+
+  let latestRoom = room;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const fresh = snap.data() as Omit<RoomDoc, 'id'>;
+    if (fresh.status !== 'waiting') return;
+    latestRoom = { ...fresh, id: snap.id };
+  } catch {
+    // Fall back to provided snapshot
+  }
+
+  const palette = seatColorsForMax(latestRoom.maxPlayers);
+  const takenColors = new Set(latestRoom.seats.map((s) => s.color));
+  if (latestRoom.seats.length >= latestRoom.maxPlayers) return;
+
+  const targetColor =
+    preferredColor && !takenColors.has(preferredColor)
+      ? preferredColor
+      : palette.find((c) => !takenColors.has(c));
+  if (!targetColor) return;
+
+  const usedBotUids = new Set(latestRoom.seats.map((s) => s.uid));
+  const nextBot =
+    BOT_ROSTER.find(
+      (b) => !usedBotUids.has(`bot_${b.uid}_${targetColor}`) && !latestRoom.seats.some((s) => s.name === b.name)
+    ) || BOT_ROSTER[latestRoom.seats.length % BOT_ROSTER.length];
+
+  const botSeat: RoomSeat = {
+    uid: `bot_${nextBot.uid}_${targetColor}`,
+    name: nextBot.name,
+    avatarId: nextBot.avatarId,
+    avatarFrame: nextBot.avatarFrame,
+    color: targetColor,
+    isBot: true,
+    elo: nextBot.elo,
+    dryRolls: 0,
+  };
+
+  try {
+    await updateDoc(ref, {
+      seats: [...latestRoom.seats, botSeat],
+      lastActionText: clampString(`${nextBot.name} joined the waiting seat.`, 110),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeBotFromWaitingRoom(
+  room: RoomDoc,
+  botUid: string
+): Promise<void> {
+  if (!room || room.status !== 'waiting') return;
+  const path = `rooms/${room.id}`;
+  const ref = doc(db, 'rooms', room.id);
+
+  let latestRoom = room;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const fresh = snap.data() as Omit<RoomDoc, 'id'>;
+    if (fresh.status !== 'waiting') return;
+    latestRoom = { ...fresh, id: snap.id };
+  } catch {
+    // Fall back to provided snapshot
+  }
+
+  const target = latestRoom.seats.find((s) => s.uid === botUid && s.isBot);
+  if (!target) return;
+  const nextSeats = latestRoom.seats.filter((s) => s.uid !== botUid);
+  if (nextSeats.length < latestRoom.playerUids.length) return;
+  try {
+    await updateDoc(ref, {
+      seats: nextSeats,
+      lastActionText: clampString(`${target.name} vacated the seat.`, 110),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateWaitingRoomNoMercy(
+  room: RoomDoc,
+  nextNoMercy: NoMercyConfig
+): Promise<void> {
+  if (!room || room.status !== 'waiting' || !nextNoMercy.enabled) return;
+  const path = `rooms/${room.id}`;
+  const ref = doc(db, 'rooms', room.id);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const fresh = snap.data() as Omit<RoomDoc, 'id'>;
+    if (fresh.status !== 'waiting') return;
+  } catch {
+    // Proceed with update attempt if read failed transiently
+  }
+
+  const noMercyClean = {
+    enabled: true as const,
+    variant: nextNoMercy.variant,
+    enabledPowers: nextNoMercy.enabledPowers.slice(0, 16),
+    chaseDurationMs: Math.max(180_000, Math.min(300_000, nextNoMercy.chaseDurationMs || 240_000)),
+  };
+  try {
+    await updateDoc(ref, {
+      noMercy: noMercyClean,
+      lastActionText: clampString('Updated No Mercy power deck.', 110),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function startMultiplayerRoom(room: RoomDoc, fillEmptyWithBots: boolean) {
@@ -653,11 +853,10 @@ export async function startMultiplayerRoom(room: RoomDoc, fillEmptyWithBots: boo
   let latestRoom = room;
   try {
     const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const fresh = snap.data() as Omit<RoomDoc, 'id'>;
-      if (fresh.status !== 'waiting') return;
-      latestRoom = { ...fresh, id: snap.id };
-    }
+    if (!snap.exists()) return;
+    const fresh = snap.data() as Omit<RoomDoc, 'id'>;
+    if (fresh.status !== 'waiting') return;
+    latestRoom = { ...fresh, id: snap.id };
   } catch {
     // Fall back to provided snapshot
   }
@@ -700,17 +899,28 @@ export async function startMultiplayerRoom(room: RoomDoc, fillEmptyWithBots: boo
     }
   }
 
-  const activeColors = seats.map((s) => s.color);
+  const boundedSeats = seats.slice(0, latestRoom.maxPlayers);
+  const activeColors = boundedSeats.map((s) => s.color);
+  const initialTokens = createInitialTokens(latestRoom.mode, activeColors);
+  const initialNoMercyState = latestRoom.noMercy?.enabled
+    ? createInitialNoMercyState(latestRoom.noMercy, boundedSeats, initialTokens, nowMs)
+    : undefined;
   try {
     await updateDoc(ref, {
       status: 'playing',
       openPublic: false,
-      seats,
-      tokens: createInitialTokens(latestRoom.mode, activeColors),
+      seats: boundedSeats,
+      tokens: initialTokens,
       turnIndex: 0,
       diceValue: 0,
       turnPhase: 'roll',
-      lastActionText: clampString(`Match started! ${seats[0].name} rolls first.`, 120),
+      ...(initialNoMercyState ? { noMercyState: sanitizeNoMercyStateForFirestore(initialNoMercyState) } : {}),
+      lastActionText: clampString(
+        latestRoom.noMercy?.enabled
+          ? `NO MERCY! ${boundedSeats[0]?.name || 'Host'} rolls first.`
+          : `Match started! ${boundedSeats[0]?.name || 'Host'} rolls first.`,
+        100
+      ),
       updatedAt: serverTimestamp(),
     });
     // Expire any pending outgoing invites sent for this waiting room now that the match started
@@ -718,6 +928,89 @@ export async function startMultiplayerRoom(room: RoomDoc, fillEmptyWithBots: boo
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+function sanitizeColorNumberMap(
+  raw: Partial<Record<PlayerColor, number>> | undefined
+): Record<PlayerColor, number> {
+  return {
+    red: Math.max(0, Math.floor(Number(raw?.red ?? 0) || 0)),
+    green: Math.max(0, Math.floor(Number(raw?.green ?? 0) || 0)),
+    yellow: Math.max(0, Math.floor(Number(raw?.yellow ?? 0) || 0)),
+    blue: Math.max(0, Math.floor(Number(raw?.blue ?? 0) || 0)),
+  };
+}
+
+function sanitizeColorBoolMap(
+  raw: Partial<Record<PlayerColor, boolean>> | undefined
+): Record<PlayerColor, boolean> {
+  return {
+    red: Boolean(raw?.red),
+    green: Boolean(raw?.green),
+    yellow: Boolean(raw?.yellow),
+    blue: Boolean(raw?.blue),
+  };
+}
+
+function sanitizeNoMercyStateForFirestore(state: NoMercyRoomState): Record<string, unknown> {
+  const validVariant =
+    state.variant === 'classic_chaos' ||
+    state.variant === 'custom_draft' ||
+    state.variant === 'battle_royale' ||
+    state.variant === 'chase_leader'
+      ? state.variant
+      : 'classic_chaos';
+  const leaderColor: PlayerColor | '' =
+    state.leaderColor === 'red' ||
+    state.leaderColor === 'green' ||
+    state.leaderColor === 'yellow' ||
+    state.leaderColor === 'blue'
+      ? state.leaderColor
+      : '';
+  const out: Record<string, unknown> = {
+    variant: validVariant,
+    turnDirection: state.turnDirection === -1 ? -1 : 1,
+    mysteryTiles: (state.mysteryTiles || [])
+      .slice(0, 10)
+      .map((idx) => Math.max(0, Math.min(51, Math.floor(Number(idx) || 0)))),
+    walls: (state.walls || []).slice(0, 8).map((w) => ({
+      id: String(w.id || ''),
+      trackIdx: Math.max(0, Math.min(51, Math.floor(Number(w.trackIdx) || 0))),
+      ownerColor: w.ownerColor,
+      turnsRemaining: Math.max(0, Math.min(20, Math.floor(Number(w.turnsRemaining) || 0))),
+    })),
+    heldPowers: {
+      red: (state.heldPowers?.red || []).slice(0, 4),
+      green: (state.heldPowers?.green || []).slice(0, 4),
+      yellow: (state.heldPowers?.yellow || []).slice(0, 4),
+      blue: (state.heldPowers?.blue || []).slice(0, 4),
+    },
+    shields: sanitizeColorNumberMap(state.shields),
+    dodges: sanitizeColorNumberMap(state.dodges),
+    frozenTurns: sanitizeColorNumberMap(state.frozenTurns),
+    scores: sanitizeColorNumberMap(state.scores),
+    lives: sanitizeColorNumberMap(state.lives),
+    eliminated: sanitizeColorBoolMap(state.eliminated),
+    nitroBonus: sanitizeColorNumberMap(state.nitroBonus),
+    startedAtMs: Math.max(0, Math.min(9_999_999_999_999, Math.floor(Number(state.startedAtMs || 0)))),
+    chaseDurationMs: Math.max(180_000, Math.min(300_000, Math.floor(Number(state.chaseDurationMs || 240_000)))),
+    leaderPhaseActive: Boolean(state.leaderPhaseActive),
+    leaderColor,
+  };
+  if (state.lastFx) {
+    const cleanFx: Record<string, unknown> = {
+      id: state.lastFx.id,
+      powerId: state.lastFx.powerId,
+      actorColor: state.lastFx.actorColor,
+      trackIndices: (state.lastFx.trackIndices || []).slice(0, 8),
+    };
+    if (state.lastFx.targetColor) cleanFx.targetColor = state.lastFx.targetColor;
+    if (state.lastFx.targetTokenIdx !== undefined) cleanFx.targetTokenIdx = state.lastFx.targetTokenIdx;
+    if (state.lastFx.secondaryTokenIdx !== undefined) cleanFx.secondaryTokenIdx = state.lastFx.secondaryTokenIdx;
+    if (state.lastFx.outcomeTag) cleanFx.outcomeTag = clampString(state.lastFx.outcomeTag, 40);
+    out.lastFx = cleanFx;
+  }
+  return out;
 }
 
 export async function updateMultiplayerTurn(
@@ -734,25 +1027,29 @@ export async function updateMultiplayerTurn(
     winnerUid: string;
     lastActionText: string;
     turnCount: number;
+    noMercyState?: NoMercyRoomState;
   }
 ) {
   const path = `rooms/${roomId}`;
   try {
     const updateBody: Record<string, unknown> = {
       tokens: payload.tokens,
-      turnIndex: payload.turnIndex,
-      diceValue: payload.diceValue,
+      turnIndex: Math.max(0, Math.min(3, Math.floor(payload.turnIndex || 0))),
+      diceValue: Math.max(0, Math.min(6, Math.floor(payload.diceValue || 0))),
       turnPhase: payload.turnPhase,
-      consecutiveSixes: payload.consecutiveSixes,
+      consecutiveSixes: Math.max(0, Math.min(3, Math.floor(payload.consecutiveSixes || 0))),
       status: payload.status,
       winnerColor: clampString(payload.winnerColor, 16),
       winnerUid: clampString(payload.winnerUid, 128),
-      lastActionText: clampString(payload.lastActionText, 120),
-      turnCount: payload.turnCount,
+      lastActionText: clampString(payload.lastActionText, 100),
+      turnCount: Math.max(0, Math.min(10000, Math.floor(payload.turnCount || 0))),
       updatedAt: serverTimestamp(),
     };
     if (Array.isArray(payload.seats) && payload.seats.length > 0) {
       updateBody.seats = payload.seats;
+    }
+    if (payload.noMercyState) {
+      updateBody.noMercyState = sanitizeNoMercyStateForFirestore(payload.noMercyState);
     }
     await updateDoc(doc(db, 'rooms', roomId), updateBody);
   } catch (error) {
@@ -812,7 +1109,7 @@ export async function updateRoomSeatPresence(
       updatedAt: serverTimestamp(),
     };
     if (actionText) {
-      updateBody.lastActionText = clampString(actionText, 120);
+      updateBody.lastActionText = clampString(actionText, 100);
     }
     await updateDoc(ref, updateBody);
     return true;
@@ -976,20 +1273,33 @@ export async function forfeitAllOtherActiveRoomsForUser(
 
 export async function leaveWaitingRoom(room: RoomDoc, uid: string, playerName: string) {
   const path = `rooms/${room.id}`;
+  const ref = doc(db, 'rooms', room.id);
   try {
-    if (room.hostUid === uid && room.status === 'waiting') {
-      await deleteDoc(doc(db, 'rooms', room.id));
-      expireOutgoingInvitesForRoom(uid, room.roomCode).catch(() => {});
-    } else if (room.status === 'waiting' && room.playerUids.includes(uid)) {
-      const nextUids = room.playerUids.filter((id) => id !== uid);
-      const nextSeats = room.seats.filter((s) => s.uid !== uid);
-      await updateDoc(doc(db, 'rooms', room.id), {
+    let latestRoom = room;
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const fresh = snap.data() as Omit<RoomDoc, 'id'>;
+      if (fresh.status !== 'waiting') return;
+      latestRoom = { ...fresh, id: snap.id };
+    } catch {
+      // Proceed with passed snapshot if read fails transiently
+    }
+
+    if (latestRoom.hostUid === uid && latestRoom.status === 'waiting') {
+      await deleteDoc(ref);
+      expireOutgoingInvitesForRoom(uid, latestRoom.roomCode).catch(() => {});
+    } else if (latestRoom.status === 'waiting' && latestRoom.playerUids.includes(uid)) {
+      const nextUids = latestRoom.playerUids.filter((id) => id !== uid);
+      const nextSeats = latestRoom.seats.filter((s) => s.uid !== uid);
+      if (nextUids.length === 0) return;
+      await updateDoc(ref, {
         playerUids: nextUids,
         seats: nextSeats,
-        lastActionText: clampString(`${playerName} left the table.`, 120),
+        lastActionText: clampString(`${playerName} left the table.`, 110),
         updatedAt: serverTimestamp(),
       });
-      expireOutgoingInvitesForRoom(uid, room.roomCode).catch(() => {});
+      expireOutgoingInvitesForRoom(uid, latestRoom.roomCode).catch(() => {});
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1088,7 +1398,7 @@ export async function forfeitActiveRoomDoc(
       status: 'finished',
       winnerColor: latestRoom.winnerColor || champion?.color || '',
       winnerUid: latestRoom.winnerUid || champion?.uid || '',
-      lastActionText: clampString(`${playerName} exited — match ended.`, 120),
+      lastActionText: clampString(`${playerName} exited — match ended.`, 100),
       turnCount: safeTurnCount,
     });
     return;
@@ -1099,7 +1409,7 @@ export async function forfeitActiveRoomDoc(
   try {
     await updateDoc(ref, {
       seats: updatedSeats,
-      lastActionText: clampString(`${playerName} exited the match — Auto-Play taking over.`, 120),
+      lastActionText: clampString(`${playerName} exited the match — Auto-Play taking over.`, 100),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1130,6 +1440,22 @@ export function subscribeRoom(
       console.warn(`Room subscription warning (${path}):`, error?.message || error);
     }
   );
+}
+
+export async function verifyRoomExistsOnServer(roomId: string): Promise<boolean> {
+  if (!roomId) return false;
+  try {
+    const snap = await getDocFromServer(doc(db, 'rooms', roomId));
+    return snap.exists();
+  } catch {
+    try {
+      const cacheSnap = await getDoc(doc(db, 'rooms', roomId));
+      return cacheSnap.exists();
+    } catch {
+      // On transient offline/unavailable errors, assume the room still exists so active rooms aren't dropped
+      return true;
+    }
+  }
 }
 
 // ============================================================================
@@ -1509,6 +1835,7 @@ export function subscribeIncomingRoomInvites(
           seatsCount: data.seatsCount,
           status: data.status,
           createdAtMs: data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : now,
+          ...(data.noMercy ? { noMercy: data.noMercy as NoMercyConfig } : {}),
         };
       });
 
@@ -1571,6 +1898,7 @@ export async function sendRoomInviteDoc(
       maxPlayers: room.maxPlayers,
       seatsCount: Math.max(1, Math.min(4, room.seats.length)),
       status: 'pending',
+      ...(room.noMercy?.enabled ? { noMercy: room.noMercy } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1663,5 +1991,280 @@ export async function deleteUserAccountDocs(uid: string): Promise<void> {
     deleteDoc(doc(db, 'profiles', uid)),
   ]);
 }
+
+// ============================================================================
+// SUPER USER ROLE VERIFICATION & QA ADMIN HELPERS (ZERO PLAINTEXT CREDENTIALS)
+// ============================================================================
+
+const SUPER_ADMIN_EMAIL_SHA256 =
+  '0595cbfd5b9e01e5b4ec5aafccd700542b8b590d1040544222fa5d97c9300193';
+
+async function sha256HexLower(input: string): Promise<string | null> {
+  if (typeof crypto === 'undefined' || !crypto.subtle || typeof TextEncoder === 'undefined') {
+    return null;
+  }
+  try {
+    const encoded = new TextEncoder().encode(input.trim().toLowerCase());
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
+export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
+  'qa_studio',
+  'grant_resources',
+  'unlock_cosmetics',
+  'fx_cache_tools',
+  'league_simulator',
+  'daily_reset',
+  'practice_dice_override',
+  'manage_roles',
+];
+
+export interface SuperUserSyncResult {
+  isSuperUser: boolean;
+  role: AdminRoleType | null;
+  permissions: AdminPermission[];
+  isProtectedRoot: boolean;
+}
+
+const EMPTY_SYNC_RESULT: SuperUserSyncResult = {
+  isSuperUser: false,
+  role: null,
+  permissions: [],
+  isProtectedRoot: false,
+};
+
+function normalizePermissions(raw: unknown, role: AdminRoleType): AdminPermission[] {
+  if (role === 'super_admin') return [...ALL_ADMIN_PERMISSIONS];
+  if (!Array.isArray(raw)) return [];
+  const valid = new Set<AdminPermission>(ALL_ADMIN_PERMISSIONS.filter((p) => p !== 'manage_roles'));
+  return Array.from(
+    new Set(raw.filter((item): item is AdminPermission => typeof item === 'string' && valid.has(item as AdminPermission)))
+  );
+}
+
+/**
+ * Non-blocking check & server-validated /admins/{uid} sync.
+ * Always fails closed cleanly on errors so regular sign-in/out never breaks.
+ */
+export async function syncSuperUserAdminDoc(
+  uid: string,
+  email: string | null | undefined,
+  emailVerified: boolean
+): Promise<SuperUserSyncResult> {
+  if (!uid) return EMPTY_SYNC_RESULT;
+  try {
+    const adminRef = doc(db, 'admins', uid);
+    const snap = await getDoc(adminRef);
+    const digest = emailVerified && email ? await sha256HexLower(email) : null;
+    const isPrimaryEmail = digest === SUPER_ADMIN_EMAIL_SHA256;
+
+    if (snap.exists()) {
+      const data = snap.data();
+      const rawRole = data?.role === 'super_admin' ? 'super_admin' : data?.role === 'qa_tester' ? 'qa_tester' : null;
+      if (rawRole) {
+        const permissions = normalizePermissions(data?.permissions, rawRole);
+        // Upgrade legacy root super_admin doc cleanly if missing RBAC fields
+        if (isPrimaryEmail && (!Array.isArray(data?.permissions) || !data?.isProtectedRoot)) {
+          await updateDoc(adminRef, {
+            role: 'super_admin',
+            permissions: ALL_ADMIN_PERMISSIONS,
+            displayLabel: clampString(String(data?.displayLabel || 'Primary Super Admin'), 40),
+            grantedByUid: uid,
+            isProtectedRoot: true,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        return {
+          isSuperUser: rawRole === 'super_admin' || permissions.length > 0,
+          role: rawRole,
+          permissions,
+          isProtectedRoot: Boolean(data?.isProtectedRoot || isPrimaryEmail),
+        };
+      }
+    }
+
+    if (!isPrimaryEmail) {
+      return EMPTY_SYNC_RESULT;
+    }
+
+    await setDoc(adminRef, {
+      uid,
+      role: 'super_admin',
+      permissions: ALL_ADMIN_PERMISSIONS,
+      displayLabel: 'Primary Super Admin',
+      grantedByUid: uid,
+      isProtectedRoot: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      isSuperUser: true,
+      role: 'super_admin',
+      permissions: [...ALL_ADMIN_PERMISSIONS],
+      isProtectedRoot: true,
+    };
+  } catch {
+    // Non-blocking fail-closed: never throw into auth lifecycle
+    return EMPTY_SYNC_RESULT;
+  }
+}
+
+export async function listAdminRoles(): Promise<AdminRoleDoc[]> {
+  const snap = await getDocs(query(collection(db, 'admins'), limit(50)));
+  return snap.docs.map((d) => {
+    const data = d.data();
+    const role: AdminRoleType = data.role === 'super_admin' ? 'super_admin' : 'qa_tester';
+    return {
+      uid: String(data.uid || d.id),
+      role,
+      permissions: normalizePermissions(data.permissions, role),
+      displayLabel: String(data.displayLabel || 'Team Member'),
+      grantedByUid: String(data.grantedByUid || ''),
+      isProtectedRoot: Boolean(data.isProtectedRoot),
+      updatedAtMs: data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : 0,
+    };
+  });
+}
+
+export async function upsertAdminRole(params: {
+  targetUid: string;
+  role: AdminRoleType;
+  permissions: AdminPermission[];
+  displayLabel: string;
+  grantedByUid: string;
+}): Promise<void> {
+  const cleanTargetUid = params.targetUid.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanTargetUid) throw new Error('Valid Player UID is required.');
+  const path = `admins/${cleanTargetUid}`;
+  const cleanRole: AdminRoleType = params.role === 'super_admin' ? 'super_admin' : 'qa_tester';
+  const cleanPerms = normalizePermissions(
+    cleanRole === 'super_admin' ? ALL_ADMIN_PERMISSIONS : Array.from(new Set(['qa_studio', ...params.permissions])),
+    cleanRole
+  );
+  const cleanLabel = clampString(params.displayLabel || 'QA Tester', 40) || 'QA Tester';
+  const ref = doc(db, 'admins', cleanTargetUid);
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      if (existingSnap.data()?.isProtectedRoot) {
+        throw new Error('Primary Super Admin role cannot be modified here.');
+      }
+      await updateDoc(ref, {
+        role: cleanRole,
+        permissions: cleanPerms,
+        displayLabel: cleanLabel,
+        grantedByUid: params.grantedByUid,
+        isProtectedRoot: false,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid: cleanTargetUid,
+        role: cleanRole,
+        permissions: cleanPerms,
+        displayLabel: cleanLabel,
+        grantedByUid: params.grantedByUid,
+        isProtectedRoot: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function revokeAdminRole(targetUid: string): Promise<void> {
+  const cleanTargetUid = targetUid.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanTargetUid) return;
+  const path = `admins/${cleanTargetUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', cleanTargetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function updateProfilePublicVisibility(uid: string, isPublic: boolean): Promise<void> {
+  const path = `profiles/${uid}`;
+  try {
+    await updateDoc(doc(db, 'profiles', uid), {
+      isPublic: Boolean(isPublic),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateWalletAdminSnapshot(
+  uid: string,
+  wallet: UserWallet
+): Promise<void> {
+  const path = `userWallets/${uid}`;
+  const cleanProgress: ChallengeProgressMap = {
+    rollSixes: Math.max(0, Math.floor(wallet.challengeProgress.rollSixes)),
+    captures: Math.max(0, Math.floor(wallet.challengeProgress.captures)),
+    matchesPlayed: Math.max(0, Math.floor(wallet.challengeProgress.matchesPlayed)),
+    matchesWon: Math.max(0, Math.floor(wallet.challengeProgress.matchesWon)),
+  };
+  try {
+    await updateDoc(doc(db, 'userWallets', uid), {
+      coins: Math.max(0, Math.min(10000000, Math.floor(wallet.coins))),
+      gems: Math.max(0, Math.min(1000000, Math.floor(wallet.gems))),
+      unlockedCosmetics: wallet.unlockedCosmetics.slice(0, 100),
+      dailyStreak: Math.max(0, Math.min(365, Math.floor(wallet.dailyStreak))),
+      lastDailyClaimDate: clampString(wallet.lastDailyClaimDate, 16),
+      dailyChallengesDate: clampString(wallet.dailyChallengesDate, 16),
+      challengeProgress: cleanProgress,
+      claimedChallenges: wallet.claimedChallenges.slice(0, 10),
+      adRewardedCountToday: Math.max(0, Math.min(50, Math.floor(wallet.adRewardedCountToday))),
+      adDate: clampString(wallet.adDate, 16),
+      freeTournamentTickets: Math.max(0, Math.min(20, Math.floor(wallet.freeTournamentTickets))),
+      rerollTokens: Math.max(0, Math.min(3, Math.floor(wallet.rerollTokens ?? 0))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateProfileAdminStatsPreset(
+  uid: string,
+  preset: {
+    elo: number;
+    level: number;
+    xp: number;
+    wins: number;
+    gamesPlayed: number;
+    trophies: number;
+  }
+): Promise<void> {
+  const path = `profiles/${uid}`;
+  const clampedElo = Math.max(100, Math.min(5000, Math.round(preset.elo)));
+  const gamesPlayed = Math.max(0, Math.floor(preset.gamesPlayed));
+  const wins = Math.max(0, Math.min(gamesPlayed, Math.floor(preset.wins)));
+  try {
+    await updateDoc(doc(db, 'profiles', uid), {
+      elo: clampedElo,
+      league: computeLeagueFromElo(clampedElo),
+      level: Math.max(1, Math.min(500, Math.floor(preset.level))),
+      xp: Math.max(0, Math.floor(preset.xp)),
+      gamesPlayed,
+      wins,
+      trophies: Math.max(0, Math.floor(preset.trophies)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 
 

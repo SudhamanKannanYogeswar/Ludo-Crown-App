@@ -7,6 +7,8 @@ import {
   getAdConsentMode,
   getNativeBannerMetrics,
   hasCapacitorAdMobPlugin,
+  isUmpConsentFormAvailable,
+  openUmpPrivacyOptionsForm,
   setAdConsentMode,
   subscribeNativeBannerMetrics,
   syncNativeBannerVisibility,
@@ -198,6 +200,15 @@ const PRIVACY_HIGHLIGHTS = [
 export function AdPolicyModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [consentMode, setConsentModeState] = useState<AdConsentMode>(() => getAdConsentMode());
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleConsentChange = (next: AdConsentMode) => {
@@ -273,6 +284,17 @@ export function AdPolicyModal({ open, onClose }: { open: boolean; onClose: () =>
               Personalized Ads
             </button>
           </div>
+          {isUmpConsentFormAvailable() && (
+            <button
+              type="button"
+              onClick={() => {
+                void openUmpPrivacyOptionsForm();
+              }}
+              className="mt-2.5 w-full py-2 px-3 rounded-xl text-xs font-extrabold border-2 border-[#111827] bg-white hover:bg-[#EFF6FF] text-[#1D4ED8] cursor-pointer transition-colors"
+            >
+              Manage EU / UK Consent Options (Google UMP)
+            </button>
+          )}
         </div>
 
         <div className="mt-4 space-y-2">

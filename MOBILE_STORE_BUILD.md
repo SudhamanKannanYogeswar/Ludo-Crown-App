@@ -52,9 +52,11 @@ Add your AdMob Android App ID in **GitHub Settings → Secrets and variables →
 - **`ADMOB_ANDROID_APP_ID`**: your AdMob Android App ID (`ca-app-pub-7279678697929131~XXXXXXXXXX`, found in Google AdMob → App settings).
 - *(Optional for iOS)* **`ADMOB_IOS_APP_ID`**: your AdMob iOS App ID.
 
-> Your live Android Ad Units are already wired in `src/services/adMobService.ts`:
-> - **Adaptive Banner**: `ca-app-pub-7279678697929131/9701826584` (Home, Cups, Rank, Rewards, Shop, and Online Waiting Rooms — auto-hidden during active gameplay)
-> - **Rewarded Video**: `ca-app-pub-7279678697929131/9754631621` (+250 Coins, +5 Gems, Free Cup Ticket, 2x Post-Match Coins, Bonus Lucky Wheel Spin, Practice Dice Re-Roll)
+> Your live Android Ad Units are wired in `src/services/adMobService.ts`:
+> - **Adaptive Banner**: `ca-app-pub-7279678697929131/9701826584` (dedicated top safe zone on Home, Friends, Ranks, Cups, Rewards, Profile, Waiting Rooms & Active Matches — zero gameplay overlap)
+> - **Rewarded Video**: `ca-app-pub-7279678697929131/9754631621` (+250 Free Coins, +5 Gems, Free Cup Ticket, 2x Post-Match Coins, +150 Post-Match Comeback Coins, Bonus Lucky Wheel Spin, +1 Online Re-Roll Token, Practice Dice Re-Roll, +300 Low Coin Rescue)
+> - **Interstitial**: `ca-app-pub-7279678697929131/6274263600` (natural post-match breaks only, capped at 1 per 2 completed matches + 90s minimum cooldown)
+> - **`public/app-ads.txt`**: Pre-configured with `google.com, pub-7279678697929131, DIRECT, f08c47fec0942fa0`
 
 ---
 
@@ -66,10 +68,29 @@ Add your AdMob Android App ID in **GitHub Settings → Secrets and variables →
 
 ---
 
-## 4. Built-In Google AdMob, Play Store & App Store Policy Safeguards
+## 4. Google Play Store Submission Kit (Copy-Paste Ready)
 
-- **No Gameplay Overlap**: Adaptive Banner (`ca-app-pub-7279678697929131/9701826584`) sits inside a dedicated 64px non-interactive safe zone on menus & waiting rooms, and automatically unmounts whenever the Ludo board (`play`) is active to prevent accidental clicks.
-- **Explicit Attribution**: Every banner, interstitial, and rewarded placement carries a visible `AD` label.
-- **Opt-In Rewarded Video**: Rewarded Video (`ca-app-pub-7279678697929131/9754631621`) discloses exact rewards before watching; exiting early cancels safely without penalty.
-- **Natural-Break Interstitials + Cooldown**: Interstitials never fire on app launch, app exit, or mid-turn. Strictly capped at 1 per 3 completed matches with a minimum 90-second cooldown.
-- **Privacy & Consent (UMP / Apple ATT)**: Non-personalized ads (`npa: true`) are requested by default until the player opts into personalized ads in the Ad Privacy toggle.
+### A. Hosted Compliance URLs (Built into `dist/` from `public/`)
+Deploy `dist/` to Firebase Hosting (`https://gen-lang-client-0829075952.web.app` or your custom domain) and enter these exact URLs in Play Console:
+- **Privacy Policy URL**: `https://<your-domain>/privacy.html`
+- **Delete Account URL**: `https://<your-domain>/privacy.html#account-deletion`
+- **AdMob Seller Verification**: `https://<your-domain>/app-ads.txt` (matches `pub-7279678697929131`)
+- **Android Deep Links (`/join/`)**: `https://<your-domain>/.well-known/assetlinks.json`
+  - Add GitHub Secret **`PLAY_SIGNING_SHA256`** (from Play Console → **App integrity → App signing → SHA-256 certificate fingerprint**) so CI automatically appends your Play App Signing SHA-256 into `assetlinks.json` alongside your Upload Key SHA-256.
+
+### B. Google Play Data Safety Form Answers
+- **Collects or shares user data?**: **Yes** (all data encrypted in transit via HTTPS/TLS; users can request deletion in-app & via web).
+- **Personal info — Name & User IDs**: Collected (optional, only if signed in with Google) → Purpose: **App functionality, Account management**.
+- **Device or other IDs (`AD_ID`, FCM token)**: Collected & shared with AdMob → Purpose: **Advertising or marketing** (`AD_ID`), **App functionality** (opt-in FCM notifications).
+- **App activity & Diagnostics**: Collected via Firebase Analytics → Purpose: **Analytics**.
+- **Advertising ID Declaration**: Select **Yes** → Check **Advertising or marketing** and **Analytics**.
+
+### C. Content Rating (IARC) & Target Audience
+- **Target Age Group**: **13+ / General Audience** (do **NOT** select "Designed for Families / Under 13").
+- **Simulated Gambling / Real-Money Gambling**: Select **No** (100% virtual Coins/Gems with zero cash-out value; board game dice mechanic only).
+- **User Interaction**: Check **Users interact** (in-match quick chat/emotes & friend invites) and **Shares location**: **No**.
+
+### D. EU / UK GDPR Consent (Google UMP) & Closed Testing
+- **Google UMP SDK is wired in-app**: `adMobService.ts` calls `AdMob.requestConsentInfo()` and `AdMob.showConsentForm()` automatically on startup, with a **Manage EU / UK Consent Options (Google UMP)** button inside *Profile → Privacy & Ad Preferences*. To activate for EEA/UK users, create and publish a **European regulations (GDPR)** message inside **AdMob Console → Privacy & messaging**.
+- **Closed Testing (Personal Play Accounts)**: Create a **Closed testing** track in Play Console, invite **12+ testers** (email list/Google Group), and keep them opted in for **14 continuous days** before clicking **Apply for production**.
+

@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import {
   AdMob,
+  AdmobConsentStatus,
   BannerAdPluginEvents,
   BannerAdPosition,
   BannerAdSize,
@@ -9,6 +10,7 @@ import {
 
 export type RewardedPlacementId =
   | 'double_match_reward'
+  | 'match_consolation'
   | 'daily_bonus_coins'
   | 'bonus_gems'
   | 'bonus_wheel_spin'
@@ -113,13 +115,19 @@ export function setAdConsentMode(mode: AdConsentMode): void {
  * - Optional override via VITE_ADMOB_ANDROID_INTERSTITIAL_ID is still supported if you ever rotate the unit.
  */
 const GOOGLE_TEST_PUB_PREFIX = 'ca-app-pub-3940256099942544/';
+const ENV_ANDROID_APP_ID = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_ADMOB_ANDROID_APP_ID || ''
+).trim();
 const ENV_ANDROID_INTERSTITIAL = (
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env
     ?.VITE_ADMOB_ANDROID_INTERSTITIAL_ID || ''
 ).trim();
 
 const ANDROID_UNIT_IDS = {
-  appId: 'ca-app-pub-3940256099942544~3347511713',
+  // Set VITE_ADMOB_ANDROID_APP_ID (and ADMOB_ANDROID_APP_ID for native AndroidManifest.xml)
+  // to your live ca-app-pub-7279678697929131~XXXXXXXXXX App ID before Play Store release.
+  appId: ENV_ANDROID_APP_ID || 'ca-app-pub-3940256099942544~3347511713',
   banner: 'ca-app-pub-7279678697929131/9701826584',
   interstitial: ENV_ANDROID_INTERSTITIAL || 'ca-app-pub-7279678697929131/6274263600',
   rewarded: 'ca-app-pub-7279678697929131/9754631621',
@@ -163,6 +171,11 @@ export const REWARDED_PLACEMENTS: Record<
   double_match_reward: {
     title: 'Double Match Payout',
     rewardLabel: '2x Match Coins',
+    durationSeconds: 5,
+  },
+  match_consolation: {
+    title: 'Match Comeback Bonus',
+    rewardLabel: '+150 Recovery Coins',
     durationSeconds: 5,
   },
   daily_bonus_coins: {
@@ -325,6 +338,47 @@ function registerBannerListenersOnce() {
   }).catch(() => {});
 }
 
+let umpConsentChecked = false;
+let umpConsentFormAvailable = false;
+
+export function isUmpConsentFormAvailable(): boolean {
+  return hasCapacitorAdMobPlugin() && umpConsentFormAvailable;
+}
+
+/**
+ * Runs Google User Messaging Platform (UMP) consent check for EEA/UK users before initializing ads.
+ * Falls back silently to Non-Personalized Ads if offline or if no UMP message is configured yet.
+ */
+async function ensureUmpConsentChecked(): Promise<void> {
+  if (!hasCapacitorAdMobPlugin() || umpConsentChecked) return;
+  umpConsentChecked = true;
+  try {
+    const info = await AdMob.requestConsentInfo({});
+    umpConsentFormAvailable = Boolean(info?.isConsentFormAvailable);
+    if (info?.status === AdmobConsentStatus.REQUIRED && info.isConsentFormAvailable) {
+      await AdMob.showConsentForm();
+    }
+  } catch {
+    // Non-blocking: NPA default protects privacy even if UMP network check fails
+  }
+}
+
+export async function openUmpPrivacyOptionsForm(): Promise<boolean> {
+  if (!hasCapacitorAdMobPlugin()) return false;
+  try {
+    const info = await AdMob.requestConsentInfo({});
+    umpConsentFormAvailable = Boolean(info?.isConsentFormAvailable);
+    if (info?.isConsentFormAvailable) {
+      await AdMob.showConsentForm();
+      syncNativeBannerVisibility(true, { position: desiredBannerPosition, marginPx: desiredBannerMargin, forceReload: true });
+      return true;
+    }
+  } catch {
+    // ignore UMP form error
+  }
+  return false;
+}
+
 /**
  * Awaits a single shared AdMob.initialize() promise so early startup calls
  * (e.g. initial Home banner) NEVER race SDK initialization and silently fail.
@@ -333,7 +387,8 @@ async function ensureCapacitorAdMobInitialized(): Promise<void> {
   if (!hasCapacitorAdMobPlugin()) return;
   if (capacitorInitialized) return;
   if (!capacitorInitPromise) {
-    capacitorInitPromise = AdMob.initialize({})
+    capacitorInitPromise = ensureUmpConsentChecked()
+      .then(() => AdMob.initialize({}))
       .then(() => {
         capacitorInitialized = true;
         registerBannerListenersOnce();
@@ -351,6 +406,16 @@ export function initNativeAdMob(): void {
   if (hasCapacitorAdMobPlugin()) {
     ensureCapacitorAdMobInitialized().catch(() => {});
   }
+}
+
+export function refreshNativeAdsOnResume(): void {
+  if (!hasCapacitorAdMobPlugin()) return;
+  syncNativeBannerVisibility(true, {
+    position: desiredBannerPosition,
+    marginPx: desiredBannerMargin,
+  });
+  preloadNativeRewardedAd();
+  preloadNativeInterstitialAd();
 }
 
 export function preloadNativeRewardedAd(): void {

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "updatedAt": "2026-11-30T08:00:00Z",
+  "packs": [
+    {
+      "packId": "move_jet_dash",
+      "kind": "move",
+      "version": 2,
+      "sizeBytes": 920,
+      "file": "move_jet_dash.json"
+    },
+    {
+      "packId": "move_chrono_portal",
+      "kind": "move",
+      "version": 2,
+      "sizeBytes": 940,
+      "file": "move_chrono_portal.json"
+    },
+    {
+      "packId": "move_bolt_zip",
+      "kind": "move",
+      "version": 2,
+      "sizeBytes": 910,
+      "file": "move_bolt_zip.json"
+    },
+    {
+      "packId": "capture_plasma_grenade",
+      "kind": "capture",
+      "version": 2,
+      "sizeBytes": 1120,
+      "file": "capture_plasma_grenade.json"
+    },
+    {
+      "packId": "capture_arc_laser",
+      "kind": "capture",
+      "version": 2,
+      "sizeBytes": 1080,
+      "file": "capture_arc_laser.json"
+    },
+    {
+      "packId": "capture_shield_bounce",
+      "kind": "capture",
+      "version": 2,
+      "sizeBytes": 1140,
+      "file": "capture_shield_bounce.json"
+    }
+  ]
+}

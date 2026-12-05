@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   Home,
   LogOut,
   Play,
+  ShieldCheck,
   Trophy,
   Users,
   Volume2,
@@ -25,8 +26,9 @@ import { LobbyView } from './components/LobbyView';
 import { LuckySpinModal } from './components/LuckySpinModal';
 import { MatchArena } from './components/MatchArena';
 import { PlayerAvatar } from './components/PlayerAvatar';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
+import { OfflineIndicator } from './components/PWAControls';
 import { RewardsView } from './components/RewardsView';
+import { SuperUserPanel } from './components/SuperUserPanel';
 import { TournamentsView } from './components/TournamentsView';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { ActiveTab } from './types';
@@ -42,6 +44,8 @@ const MENU_TABS: { id: ActiveTab; label: string; icon: typeof Home }[] = [
 function LudoCrownShell() {
   const {
     isSignedIn,
+    isSuperUser,
+    hasAdminPermission,
     profile,
     wallet,
     activeTab,
@@ -56,9 +60,10 @@ function LudoCrownShell() {
     confirmExitAndStartNewMatch,
     rejoinActiveRoom,
     offlineMatch,
+    pausedOfflineSnapshot,
+    resumeOfflineMatch,
     signingIn,
     signInWithGoogle,
-    signOutUser,
     toast,
     friendships,
     incomingInvites,
@@ -66,13 +71,30 @@ function LudoCrownShell() {
 
   const [wheelOpen, setWheelOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
+  const [qaOpen, setQaOpen] = useState(false);
   const [conflictBusy, setConflictBusy] = useState(false);
 
   const isPlaying = activeTab === 'play';
+
+  useEffect(() => {
+    if (!activeMatchConflict) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !conflictBusy) {
+        dismissActiveMatchConflict();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeMatchConflict, conflictBusy, dismissActiveMatchConflict]);
+
   const primaryRunningRoom = activeRoom || myActiveRooms[0] || null;
+  const hasPausedOffline = Boolean(
+    pausedOfflineSnapshot && pausedOfflineSnapshot.status === 'playing'
+  );
   const showGlobalResumeStrip =
     !isPlaying &&
-    (Boolean(offlineMatch) || (Boolean(primaryRunningRoom) && activeTab !== 'lobby'));
+    (Boolean(offlineMatch) ||
+      ((hasPausedOffline || Boolean(primaryRunningRoom)) && activeTab !== 'lobby'));
 
   const pendingFriendRequests = friendships.filter(
     (f) => f.status === 'pending' && f.recipientUid === profile.uid
@@ -80,7 +102,7 @@ function LudoCrownShell() {
   const friendsBadgeCount = incomingInvites.length + pendingFriendRequests;
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col text-[#111827] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-[#111827] transition-colors duration-300">
       <AnimatedGameBackdrop backdropThemeId={backdropThemeId} />
 
       {!isPlaying && (
@@ -94,13 +116,13 @@ function LudoCrownShell() {
       )}
 
       {!isPlaying && (
-        <header className="shrink-0 z-30 bg-white/95 backdrop-blur-md border-b-2 border-[#BAE6FD] shadow-[0_2px_10px_rgba(37,99,235,0.08)]">
-          <div className="max-w-[1160px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
+        <header className="shrink-0 z-30 backdrop-blur-md bg-white/95 border-b-2 border-[#BAE6FD] shadow-[0_2px_10px_rgba(37,99,235,0.08)] text-[#111827]">
+          <div className="max-w-[1160px] mx-auto px-3 sm:px-6 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
             <button
               type="button"
               onClick={() => setActiveTab('atelier')}
-              className="flex items-center gap-2 min-w-0 cursor-pointer group"
-              title="Customize Profile, Board & Dice Shop"
+              className="flex items-center gap-2 min-w-0 cursor-pointer group min-h-[42px]"
+              title="Customize Profile, Board & Account"
             >
               <PlayerAvatar
                 avatarId={profile.avatarId}
@@ -109,10 +131,10 @@ function LudoCrownShell() {
                 alt={profile.displayName}
               />
               <div className="text-left min-w-0">
-                <div className="font-display text-xs sm:text-sm font-extrabold text-[#111827] truncate max-w-[96px] sm:max-w-[140px] group-hover:text-[#2563EB] transition-colors leading-tight">
+                <div className="font-display text-xs sm:text-sm font-extrabold truncate max-w-[96px] sm:max-w-[140px] text-[#111827] group-hover:text-[#2563EB] transition-colors leading-tight">
                   {profile.displayName}
                 </div>
-                <div className="text-[10px] font-mono font-bold tabular-nums text-[#2563EB] leading-none mt-0.5">
+                <div className="text-[10px] font-mono font-bold tabular-nums leading-none mt-0.5 text-[#2563EB]">
                   LV.{profile.level} · {profile.elo} pts
                 </div>
               </div>
@@ -120,7 +142,7 @@ function LudoCrownShell() {
 
             <nav
               aria-label="Game menu"
-              className="hidden md:flex items-center gap-1 p-1 rounded-2xl bg-[#E0F2FE] border-2 border-[#111827] shadow-[0_2px_0_#111827]"
+              className="hidden md:flex items-center gap-1 p-1 rounded-2xl border-2 bg-[#E0F2FE] border-[#111827] shadow-[0_2px_0_#111827]"
             >
               {MENU_TABS.map((item) => {
                 const Icon = item.icon;
@@ -170,33 +192,36 @@ function LudoCrownShell() {
                 <span>{wallet.gems}</span>
               </button>
 
-              <PWAInstallButton />
+              {isSignedIn &&
+                isSuperUser &&
+                (hasAdminPermission('qa_studio') || hasAdminPermission('manage_roles')) && (
+                <button
+                  type="button"
+                  onClick={() => setQaOpen(true)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#DCFCE7] to-[#6EE7B7] border-2 border-[#111827] shadow-[0_2px_0_#111827] text-[11px] font-display font-extrabold text-[#065F46] cursor-pointer hover:brightness-105 transition-all"
+                  title="Open Super User QA Studio"
+                  aria-label="Open Super User QA Studio"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>QA</span>
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={toggleSoundMuted}
-                className="p-1.5 sm:p-2 rounded-xl bg-white hover:bg-[#F1F5F9] border-2 border-[#CBD5E1] hover:border-[#111827] text-[#111827] cursor-pointer"
+                className="min-h-[38px] min-w-[38px] p-1.5 sm:p-2 rounded-xl border-2 bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] hover:border-[#111827] text-[#111827] cursor-pointer flex items-center justify-center transition-colors"
                 aria-label={soundMuted ? 'Unmute game audio' : 'Mute game audio'}
               >
                 {soundMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
               </button>
 
-              {isSignedIn ? (
-                <button
-                  type="button"
-                  onClick={signOutUser}
-                  className="p-1.5 sm:p-2 rounded-xl bg-white hover:bg-[#FEE2E2] border-2 border-[#CBD5E1] hover:border-[#111827] text-[#111827] cursor-pointer"
-                  title="Sign out"
-                  aria-label="Sign out"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              ) : (
+              {!isSignedIn && (
                 <button
                   type="button"
                   disabled={signingIn}
                   onClick={signInWithGoogle}
-                  className="px-2.5 sm:px-3 py-1.5 rounded-xl font-display font-extrabold text-[11px] sm:text-xs game-btn-blue whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl font-display font-extrabold text-[11px] sm:text-xs whitespace-nowrap cursor-pointer disabled:opacity-60 game-btn-blue"
                 >
                   {signingIn ? 'Signing in...' : 'Sign In'}
                 </button>
@@ -207,27 +232,33 @@ function LudoCrownShell() {
       )}
 
       {showGlobalResumeStrip && (
-        <div className="relative shrink-0 z-20 bg-[#FEF9C3] border-b-2 border-[#111827] px-3 py-1.5">
+        <div className="relative shrink-0 z-20 px-3 py-1.5 bg-[#FEF9C3] border-b-2 border-[#111827] text-[#111827]">
           <div className="max-w-[1160px] mx-auto flex items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-[#111827] truncate">
+            <span className="font-bold truncate text-[#111827]">
               {primaryRunningRoom
                 ? `Live table ${primaryRunningRoom.roomCode} is ${
                     primaryRunningRoom.status === 'playing'
                       ? 'running (Auto-Play active).'
                       : 'waiting for players.'
                   }`
-                : 'Match paused on the board.'}
+                : hasPausedOffline && pausedOfflineSnapshot
+                  ? `Paused ${pausedOfflineSnapshot.noMercy?.enabled ? 'No Mercy ' : ''}match · Turn ${
+                      pausedOfflineSnapshot.turnCount + 1
+                    }.`
+                  : 'Match paused on the board.'}
             </span>
             <button
               type="button"
               onClick={() => {
                 if (primaryRunningRoom && !activeRoom) {
                   rejoinActiveRoom(primaryRunningRoom.id);
+                } else if (!offlineMatch && hasPausedOffline) {
+                  resumeOfflineMatch();
                 } else {
                   setActiveTab('play');
                 }
               }}
-              className="px-3 py-1 rounded-lg font-display font-extrabold text-[11px] game-btn-blue whitespace-nowrap cursor-pointer"
+              className="px-3 py-1.5 min-h-[36px] rounded-lg font-display font-extrabold text-[11px] whitespace-nowrap cursor-pointer game-btn-blue"
             >
               {primaryRunningRoom ? 'Rejoin' : 'Resume'}
             </button>
@@ -253,7 +284,7 @@ function LudoCrownShell() {
       {!isPlaying && (
         <nav
           aria-label="Mobile game navigation"
-          className="md:hidden shrink-0 z-30 h-15 bg-white/98 backdrop-blur-md border-t-2 border-[#BAE6FD] grid grid-cols-5"
+          className="md:hidden shrink-0 z-30 h-14 backdrop-blur-md grid grid-cols-5 bg-white/98 border-t-2 border-[#BAE6FD] text-[#64748B]"
         >
           {MENU_TABS.map((item) => {
             const Icon = item.icon;
@@ -307,11 +338,16 @@ function LudoCrownShell() {
       <LuckySpinModal open={wheelOpen} onClose={() => setWheelOpen(false)} />
       <AdPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} />
       <AdMobModalHost />
+      {isSignedIn &&
+        isSuperUser &&
+        (hasAdminPermission('qa_studio') || hasAdminPermission('manage_roles')) && (
+          <SuperUserPanel open={qaOpen} onClose={() => setQaOpen(false)} />
+        )}
 
       {activeMatchConflict &&
         createPortal(
           <div
-            className="fixed inset-0 z-[80] bg-[#0F172A]/60 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-[80] bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             aria-label="Active match already running"
@@ -321,14 +357,14 @@ function LudoCrownShell() {
               }
             }}
           >
-            <div className="w-full max-w-sm rounded-3xl bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] p-5 space-y-4 animate-pop-in">
+            <div className="w-full max-w-sm rounded-3xl p-5 space-y-4 animate-pop-in bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] text-[#111827]">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-2xl bg-[#FEF3C7] border-2 border-[#111827] flex items-center justify-center text-[#D97706] shrink-0">
                     <AlertTriangle className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="font-display text-lg font-extrabold text-[#111827] leading-tight">
+                    <h2 className="font-display text-lg font-extrabold leading-tight text-[#111827]">
                       Active Match Running
                     </h2>
                     <p className="text-[11px] font-mono font-bold text-[#1D4ED8]">
@@ -341,14 +377,14 @@ function LudoCrownShell() {
                   type="button"
                   disabled={conflictBusy}
                   onClick={dismissActiveMatchConflict}
-                  className="p-1.5 rounded-xl bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155] cursor-pointer disabled:opacity-50"
+                  className="min-h-[38px] min-w-[38px] p-1.5 rounded-xl border bg-[#F1F5F9] border-[#CBD5E1] text-[#334155] cursor-pointer disabled:opacity-50 flex items-center justify-center"
                   aria-label="Close"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="rounded-2xl bg-[#FEF9C3] border border-[#FACC15] p-3 text-xs text-[#713F12] leading-relaxed">
+              <div className="rounded-2xl p-3 text-xs leading-relaxed border bg-[#FEF9C3] border-[#FACC15] text-[#713F12]">
                 You can only play <strong>one match at a time</strong>. Rejoin your current table,
                 or permanently exit it to start a new game.{' '}
                 {activeMatchConflict.room.status === 'playing' && (
@@ -365,7 +401,7 @@ function LudoCrownShell() {
                     dismissActiveMatchConflict();
                     await rejoinActiveRoom(roomId);
                   }}
-                  className="w-full py-2.5 px-4 rounded-2xl game-btn-blue btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 game-btn-blue"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>Rejoin Table {activeMatchConflict.room.roomCode}</span>
@@ -381,7 +417,7 @@ function LudoCrownShell() {
                       setConflictBusy(false);
                     }
                   }}
-                  className="w-full py-2.5 px-4 rounded-2xl bg-[#FEE2E2] hover:bg-[#FECACA] text-[#B91C1C] border-2 border-[#111827] shadow-[0_3px_0_#111827] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl border-2 font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 bg-[#FEE2E2] hover:bg-[#FECACA] text-[#B91C1C] border-[#111827] shadow-[0_3px_0_#111827]"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>

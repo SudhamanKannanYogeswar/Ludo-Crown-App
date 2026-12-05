@@ -1,0 +1,22 @@
+{
+  "packId": "move_chrono_portal",
+  "kind": "move",
+  "version": 2,
+  "name": "Chrono Warp Rings",
+  "durationMs": 240,
+  "fallbackCategory": "warp",
+  "palette": {
+    "primary": "#10B981",
+    "secondary": "#F59E0B",
+    "glow": "#6EE7B7",
+    "core": "#ECFDF5"
+  },
+  "moveFx": {
+    "trailStyle": "portal",
+    "ringStyle": "runes",
+    "particleCount": 8,
+    "strokeWidth": 4,
+    "afterburnerScale": 1.25,
+    "smokePuffs": false
+  }
+}

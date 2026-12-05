@@ -12,6 +12,7 @@ interface DiceControlProps {
   label?: string;
   statusSubtext?: string;
   fullWidth?: boolean;
+  noMercyMode?: boolean;
 }
 
 const PIP_POSITIONS: Record<number, [number, number][]> = {
@@ -58,6 +59,7 @@ export function DiceControl({
   label = 'ROLL DICE',
   statusSubtext,
   fullWidth = false,
+  noMercyMode = false,
 }: DiceControlProps) {
   const theme = getDiceThemeById(diceThemeId);
   const [tumbleFace, setTumbleFace] = useState(6);
@@ -74,19 +76,19 @@ export function DiceControl({
   const pips = PIP_POSITIONS[displayFace];
   const accentHex = activeColor ? PLAYER_COLOR_META[activeColor].fill : '#FACC15';
 
+  const activeButtonClass = 'game-btn-blue';
+  const idleButtonClass =
+    'bg-white border-2 border-[#CBD5E1] text-[#111827] cursor-not-allowed shadow-xs';
+
   return (
     <button
       type="button"
       onClick={onRoll}
       disabled={!canRoll || rolling}
       aria-label={canRoll ? label : `Dice showing ${displayFace}`}
-      className={`group relative flex items-center justify-center sm:justify-start gap-3 px-4 py-2 rounded-2xl transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] min-h-[60px] ${
+      className={`group relative flex items-center justify-center sm:justify-start gap-2.5 px-3.5 py-1.5 rounded-2xl transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#facc15] min-h-[52px] ${
         fullWidth ? 'w-full' : ''
-      } ${
-        canRoll && !rolling
-          ? 'game-btn-blue cursor-pointer'
-          : 'bg-white border-2 border-[#CBD5E1] text-[#111827] cursor-not-allowed shadow-xs'
-      }`}
+      } ${canRoll && !rolling ? `${activeButtonClass} cursor-pointer` : idleButtonClass}`}
     >
       {/* Animated Turn Arrow pointing directly at the Dice when it's your turn to roll */}
       {canRoll && !rolling && (
@@ -102,7 +104,7 @@ export function DiceControl({
 
       {/* Tactile Die */}
       <div
-        className={`relative w-11 h-11 rounded-xl border-2 flex items-center justify-center shrink-0 shadow-xs ${
+        className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border-2 flex items-center justify-center shrink-0 shadow-xs ${
           rolling ? 'animate-dice-tumble' : ''
         }`}
         style={{
@@ -110,7 +112,7 @@ export function DiceControl({
           borderColor: '#111827',
         }}
       >
-        <svg viewBox="0 0 100 100" className="w-8 h-8" aria-hidden="true">
+        <svg viewBox="0 0 100 100" className="w-6 h-6 sm:w-7 sm:h-7" aria-hidden="true">
           {pips.map(([cx, cy], idx) => (
             <circle key={idx} cx={cx} cy={cy} r="10.2" fill={theme.pipColor} />
           ))}
@@ -141,7 +143,11 @@ export function DiceControl({
         </div>
         <div
           className={`text-[11px] font-bold truncate mt-0.5 ${
-            canRoll && !rolling ? 'text-[#DBEAFE]' : 'text-[#64748B]'
+            canRoll && !rolling
+              ? noMercyMode
+                ? 'text-rose-50'
+                : 'text-[#DBEAFE]'
+              : 'text-[#64748B]'
           }`}
         >
           {statusSubtext ||

@@ -2,6 +2,7 @@ import { getBackdropThemeById } from '../data/catalog';
 
 interface AnimatedGameBackdropProps {
   backdropThemeId?: string;
+  noMercyMode?: boolean;
 }
 
 /**
@@ -9,25 +10,28 @@ interface AnimatedGameBackdropProps {
  * Supports 5 subtle multi-color atmosphere variations while preserving the
  * slow-spinning radial sunburst rays, halftone dot texture, soft 4-color
  * corner glows, and floating animated dice, Ludo pawns, and twinkling stars.
+ * In No Mercy mode, cross-fades cleanly to a dark obsidian/crimson storm arena with lightning strikes.
  */
 export function AnimatedGameBackdrop({
   backdropThemeId = 'backdrop_sky',
 }: AnimatedGameBackdropProps) {
   const theme = getBackdropThemeById(backdropThemeId);
   const isDark = Boolean(theme.isDark);
+  const canvasBg = theme.canvasGradient;
+  const bloomColors = theme.bloomColors;
 
   return (
     <div
       aria-hidden="true"
       className="fixed inset-0 z-0 pointer-events-none overflow-hidden select-none transition-all duration-500"
       style={{
-        background: theme.canvasGradient,
+        background: canvasBg,
       }}
     >
-      {/* Slow-spinning sunlit radial burst rays */}
+      {/* Slow-spinning radial burst rays */}
       <div
-        className={`absolute -top-[42vmax] left-1/2 -translate-x-1/2 w-[135vmax] h-[135vmax] animate-sun-spin ${
-          isDark ? 'opacity-[0.22]' : 'opacity-[0.28]'
+        className={`absolute -top-[42vmax] left-1/2 -translate-x-1/2 w-[135vmax] h-[135vmax] animate-sun-spin transition-opacity duration-500 ${
+          isDark ? 'opacity-[0.20]' : 'opacity-[0.28]'
         }`}
         style={{
           background: `repeating-conic-gradient(from 0deg, ${theme.rayColor} 0deg 12deg, transparent 12deg 24deg)`,
@@ -36,7 +40,7 @@ export function AnimatedGameBackdrop({
 
       {/* Crisp comic halftone tabletop dot grid */}
       <div
-        className={`absolute inset-0 ${isDark ? 'opacity-20' : 'opacity-45'}`}
+        className={`absolute inset-0 transition-opacity duration-500 ${isDark ? 'opacity-25' : 'opacity-45'}`}
         style={{
           backgroundImage: `radial-gradient(${theme.dotColor} 1.15px, transparent 1.15px)`,
           backgroundSize: '22px 22px',
@@ -46,18 +50,18 @@ export function AnimatedGameBackdrop({
       {/* Subtle 4-color ambient corner blooms */}
       <div
         className={`absolute -top-24 -left-24 w-96 h-96 rounded-full blur-3xl transition-all duration-500 ${
-          isDark ? 'opacity-35' : 'opacity-55'
+          isDark ? 'opacity-40' : 'opacity-55'
         }`}
         style={{
-          background: `radial-gradient(circle, ${theme.bloomColors[0]} 0%, transparent 70%)`,
+          background: `radial-gradient(circle, ${bloomColors[0]} 0%, transparent 70%)`,
         }}
       />
       <div
         className={`absolute -top-20 -right-24 w-96 h-96 rounded-full blur-3xl transition-all duration-500 ${
-          isDark ? 'opacity-30' : 'opacity-55'
+          isDark ? 'opacity-35' : 'opacity-55'
         }`}
         style={{
-          background: `radial-gradient(circle, ${theme.bloomColors[1]} 0%, transparent 70%)`,
+          background: `radial-gradient(circle, ${bloomColors[1]} 0%, transparent 70%)`,
         }}
       />
       <div
@@ -65,15 +69,15 @@ export function AnimatedGameBackdrop({
           isDark ? 'opacity-30' : 'opacity-42'
         }`}
         style={{
-          background: `radial-gradient(circle, ${theme.bloomColors[2]} 0%, transparent 70%)`,
+          background: `radial-gradient(circle, ${bloomColors[2]} 0%, transparent 70%)`,
         }}
       />
       <div
         className={`absolute -bottom-24 -right-20 w-96 h-96 rounded-full blur-3xl transition-all duration-500 ${
-          isDark ? 'opacity-30' : 'opacity-45'
+          isDark ? 'opacity-35' : 'opacity-45'
         }`}
         style={{
-          background: `radial-gradient(circle, ${theme.bloomColors[3]} 0%, transparent 70%)`,
+          background: `radial-gradient(circle, ${bloomColors[3]} 0%, transparent 70%)`,
         }}
       />
 

@@ -5,7 +5,9 @@ import {
   BoardThemeSpec,
   DailyChallengeDef,
   DiceThemeSpec,
+  FxPackCatalogItem,
   LeagueTier,
+  PinSkinSpec,
   PlayerColor,
 } from '../types';
 
@@ -336,6 +338,246 @@ export const AVATAR_FRAMES: AvatarFrameSpec[] = [
   },
 ];
 
+export const PIN_SKINS: PinSkinSpec[] = [
+  {
+    id: 'pin_classic',
+    name: 'Classic Pearl',
+    description: 'Iconic pearl-metallic pin shell with glossy color jewel.',
+    priceCoins: 0,
+    currency: 'coins',
+    emblem: 'classic',
+    accentPrimary: '#FFFFFF',
+    accentSecondary: '#111827',
+  },
+  {
+    id: 'pin_aegis',
+    name: 'Aegis Star Crest',
+    description: 'Alloy defense ring topped with a crisp white Vanguard star emblem.',
+    priceCoins: 350,
+    currency: 'coins',
+    emblem: 'aegis',
+    accentPrimary: '#2563EB',
+    accentSecondary: '#E2E8F0',
+  },
+  {
+    id: 'pin_arc',
+    name: 'Arc Pulse Core',
+    description: 'Titanium bevel housing a glowing cyan triangulated reactor.',
+    priceCoins: 650,
+    currency: 'coins',
+    emblem: 'arc',
+    accentPrimary: '#06B6D4',
+    accentSecondary: '#ECFEFF',
+  },
+  {
+    id: 'pin_chrono',
+    name: 'Chrono Rune Seal',
+    description: 'Antique bronze crest etched with a luminous emerald geometric rune.',
+    priceCoins: 900,
+    currency: 'coins',
+    emblem: 'chrono',
+    accentPrimary: '#10B981',
+    accentSecondary: '#F59E0B',
+  },
+  {
+    id: 'pin_striker',
+    name: 'Vanguard Striker',
+    description: 'Elite crimson-gold tactical visor crest for high-stakes tables.',
+    priceCoins: 15,
+    currency: 'gems',
+    emblem: 'striker',
+    accentPrimary: '#E11D48',
+    accentSecondary: '#FACC15',
+  },
+];
+
+export const SEASONAL_EVENT_INFO = {
+  seasonId: 'season_1_eclipse_reckoning',
+  title: 'Vanguard: Eclipse Reckoning',
+  subtitle: '6-Week Hero Pin Showcase · Collect limited-edition Chibi Wardens before the season closes.',
+  totalWeeks: 6,
+  anchorEndIso: '2027-01-12T23:59:59Z',
+} as const;
+
+export function getSeasonalCountdownLabel(now: Date = new Date()): string {
+  const endMs = Date.parse(SEASONAL_EVENT_INFO.anchorEndIso);
+  const diffMs = Math.max(0, endMs - now.getTime());
+  const days = Math.floor(diffMs / 86_400_000);
+  const hours = Math.floor((diffMs % 86_400_000) / 3_600_000);
+  if (days > 0) return `${days}d ${hours}h left in Season 1`;
+  return `${Math.max(1, hours)}h left in Season 1`;
+}
+
+export const SEASONAL_CHIBI_PIN_SKINS: PinSkinSpec[] = [
+  {
+    id: 'pin_chibi_titan',
+    name: 'Chibi Iron Warden',
+    description: 'Cute armored emerald-bronze helmet crest with glowing reactor visor.',
+    priceCoins: 600,
+    currency: 'coins',
+    emblem: 'chibi_titan',
+    accentPrimary: '#059669',
+    accentSecondary: '#F59E0B',
+    seasonTag: 'Season 1',
+  },
+  {
+    id: 'pin_chibi_aegis',
+    name: 'Chibi Captain Vanguard',
+    description: 'Mini cobalt winged helm paired with a crisp white star emblem.',
+    priceCoins: 850,
+    currency: 'coins',
+    emblem: 'chibi_aegis',
+    accentPrimary: '#2563EB',
+    accentSecondary: '#E2E8F0',
+    seasonTag: 'Season 1',
+  },
+  {
+    id: 'pin_chibi_pulse',
+    name: 'Chibi Arc Sentinel',
+    description: 'Crimson-gold mini mech faceplate with glowing twin cyan optic eyes.',
+    priceCoins: 1100,
+    currency: 'coins',
+    emblem: 'chibi_pulse',
+    accentPrimary: '#DC2626',
+    accentSecondary: '#FACC15',
+    seasonTag: 'Season 1',
+  },
+  {
+    id: 'pin_chibi_mystic',
+    name: 'Chibi Sorcerer Sovereign',
+    description: 'Grandmaster astral crown collar with twin gold rune horns & emerald seal.',
+    priceCoins: 18,
+    currency: 'gems',
+    emblem: 'chibi_mystic',
+    accentPrimary: '#7C3AED',
+    accentSecondary: '#10B981',
+    seasonTag: 'Season 1',
+  },
+];
+
+export const MOVE_FX_PACKS: FxPackCatalogItem[] = [
+  {
+    id: 'move_classic',
+    kind: 'move',
+    name: 'Classic Hop',
+    description: 'Built-in clean bounce and tile landing ripple.',
+    priceCoins: 0,
+    currency: 'coins',
+    isRemote: false,
+    estimatedBytes: 0,
+    fallbackCategory: 'classic',
+    swatchPrimary: '#94A3B8',
+    swatchSecondary: '#E2E8F0',
+    iconKind: 'classic',
+  },
+  {
+    id: 'move_jet_dash',
+    kind: 'move',
+    name: 'Thruster Dash',
+    description: 'Rocket flame trail and amber ember sparks behind every hop.',
+    priceCoins: 300,
+    currency: 'coins',
+    isRemote: true,
+    estimatedBytes: 1450,
+    fallbackCategory: 'energy',
+    swatchPrimary: '#F97316',
+    swatchSecondary: '#FACC15',
+    iconKind: 'flame',
+  },
+  {
+    id: 'move_chrono_portal',
+    kind: 'move',
+    name: 'Chrono Warp Rings',
+    description: 'Glowing emerald rune rings pulse at takeoff and landing tiles.',
+    priceCoins: 550,
+    currency: 'coins',
+    isRemote: true,
+    estimatedBytes: 1520,
+    fallbackCategory: 'warp',
+    swatchPrimary: '#10B981',
+    swatchSecondary: '#6EE7B7',
+    iconKind: 'portal',
+  },
+  {
+    id: 'move_bolt_zip',
+    kind: 'move',
+    name: 'Arc Bolt Zip',
+    description: 'Crackling cyan-electric surge arc along every step.',
+    priceCoins: 12,
+    currency: 'gems',
+    isRemote: true,
+    estimatedBytes: 1420,
+    fallbackCategory: 'energy',
+    swatchPrimary: '#0EA5E9',
+    swatchSecondary: '#7DD3FC',
+    iconKind: 'bolt',
+  },
+];
+
+export const CAPTURE_FX_PACKS: FxPackCatalogItem[] = [
+  {
+    id: 'capture_classic',
+    kind: 'capture',
+    name: 'Classic Burst',
+    description: 'Built-in golden starburst shockwave on pawn capture.',
+    priceCoins: 0,
+    currency: 'coins',
+    isRemote: false,
+    estimatedBytes: 0,
+    fallbackCategory: 'classic',
+    swatchPrimary: '#FACC15',
+    swatchSecondary: '#FFE44D',
+    iconKind: 'classic',
+  },
+  {
+    id: 'capture_plasma_grenade',
+    kind: 'capture',
+    name: 'Pulse Grenade Toss',
+    description: 'Lobs a glowing plasma canister onto the target pin before detonation.',
+    priceCoins: 450,
+    currency: 'coins',
+    isRemote: true,
+    estimatedBytes: 1780,
+    fallbackCategory: 'impact',
+    swatchPrimary: '#EF4444',
+    swatchSecondary: '#F59E0B',
+    iconKind: 'grenade',
+  },
+  {
+    id: 'capture_arc_laser',
+    kind: 'capture',
+    name: 'Arc Laser Zap',
+    description: 'Locks a tactical reticle and fires a cyan-violet energy beam.',
+    priceCoins: 750,
+    currency: 'coins',
+    isRemote: true,
+    estimatedBytes: 1720,
+    fallbackCategory: 'energy',
+    swatchPrimary: '#06B6D4',
+    swatchSecondary: '#8B5CF6',
+    iconKind: 'laser',
+  },
+  {
+    id: 'capture_shield_bounce',
+    kind: 'capture',
+    name: 'Aegis Shield Ricochet',
+    description: 'Spins a star-crest alloy shield through the target and bounces back.',
+    priceCoins: 16,
+    currency: 'gems',
+    isRemote: true,
+    estimatedBytes: 1840,
+    fallbackCategory: 'shield',
+    swatchPrimary: '#2563EB',
+    swatchSecondary: '#E11D48',
+    iconKind: 'shield',
+  },
+];
+
+export const ALL_REMOTE_FX_PACKS: FxPackCatalogItem[] = [
+  ...MOVE_FX_PACKS.filter((p) => p.isRemote),
+  ...CAPTURE_FX_PACKS.filter((p) => p.isRemote),
+];
+
 export const DAILY_STREAK_REWARDS: {
   day: number;
   coins: number;
@@ -520,6 +762,31 @@ export function getDiceThemeById(id: string): DiceThemeSpec {
 
 export function getAvatarFrameById(id: string): AvatarFrameSpec {
   return AVATAR_FRAMES.find((f) => f.id === id) || AVATAR_FRAMES[0];
+}
+
+export function getPinSkinById(id?: string): PinSkinSpec {
+  return (
+    PIN_SKINS.find((p) => p.id === id) ||
+    SEASONAL_CHIBI_PIN_SKINS.find((p) => p.id === id) ||
+    PIN_SKINS[0]
+  );
+}
+
+export function getMoveFxPackById(id?: string): FxPackCatalogItem {
+  return MOVE_FX_PACKS.find((p) => p.id === id) || MOVE_FX_PACKS[0];
+}
+
+export function getCaptureFxPackById(id?: string): FxPackCatalogItem {
+  return CAPTURE_FX_PACKS.find((p) => p.id === id) || CAPTURE_FX_PACKS[0];
+}
+
+export function getAnyFxPackCatalogItem(id?: string): FxPackCatalogItem | undefined {
+  if (!id) return undefined;
+  return MOVE_FX_PACKS.find((p) => p.id === id) || CAPTURE_FX_PACKS.find((p) => p.id === id);
+}
+
+export function isValidCosmeticIdFormat(id: unknown): id is string {
+  return typeof id === 'string' && id.length >= 1 && id.length <= 64 && /^[a-zA-Z0-9_-]+$/.test(id);
 }
 
 export function getTodayDateString(): string {

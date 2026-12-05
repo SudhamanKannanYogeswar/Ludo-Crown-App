@@ -1,0 +1,24 @@
+{
+  "packId": "capture_arc_laser",
+  "kind": "capture",
+  "version": 2,
+  "name": "Arc Laser Zap",
+  "durationMs": 500,
+  "fallbackCategory": "energy",
+  "palette": {
+    "primary": "#06B6D4",
+    "secondary": "#8B5CF6",
+    "glow": "#67E8F9",
+    "core": "#FFFFFF"
+  },
+  "captureFx": {
+    "delivery": "beam",
+    "arcHeight": 0,
+    "showReticle": true,
+    "rayCount": 10,
+    "shockwaveRadius": 40,
+    "smokePlume": false,
+    "boardShakePx": 3,
+    "shrapnelCount": 8
+  }
+}

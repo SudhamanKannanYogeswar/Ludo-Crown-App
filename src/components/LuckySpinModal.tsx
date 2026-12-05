@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Play, Sparkles, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { getTodayDateString } from '../data/catalog';
@@ -37,6 +37,15 @@ export function LuckySpinModal({ open, onClose }: { open: boolean; onClose: () =
       return false;
     }
   });
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !spinning) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, spinning, onClose]);
 
   if (!open) return null;
 

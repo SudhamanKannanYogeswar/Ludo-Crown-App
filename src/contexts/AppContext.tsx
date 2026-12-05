@@ -6,6 +6,7 @@ import {
   deleteCurrentAuthUser,
   formatGoogleSignInError,
   isCapacitorNativeApp,
+  reconnectFirestore,
   recoverPendingNativeSignIn,
   signInWithGoogleAuto,
   signOutGoogleAuto,
@@ -22,6 +23,17 @@ import {
   updateSeatDryRolls,
 } from '../game/ludoEngine';
 import {
+  activateNoMercyPower,
+  chooseNoMercyBotAction,
+  cloneNoMercyState,
+  decrementWallsOnTurnEnd,
+  findNextNoMercyTurnIndex,
+  getNoMercyMovableTokenIndices,
+  maybeTriggerChaseLeaderPhase,
+  maybeTriggerSuddenDeathStorm,
+  resolveNoMercyTokenMove,
+} from '../game/noMercyEngine';
+import {
   ActiveAdModalState,
   ADMOB_CONFIG,
   hasNativeAndroidAdBridge,
@@ -29,6 +41,7 @@ import {
   isTestAdUnitId,
   preloadNativeInterstitialAd,
   preloadNativeRewardedAd,
+  refreshNativeAdsOnResume,
   REWARDED_PLACEMENTS,
   RewardedPlacementId,
   showNativeInterstitialAd,
@@ -42,6 +55,7 @@ import {
   trackAnalyticsEvent,
   trackScreenView,
 } from '../services/analyticsService';
+import { getAllDownloadableRemotePackIds } from '../services/fxPackService';
 import {
   getNotificationPermissionState,
   getStoredFcmToken,
@@ -58,6 +72,7 @@ import {
 import { listenForIncomingDeepLinks } from '../services/shareService';
 import {
   acceptFriendRequestDoc,
+  addBotToWaitingRoom,
   cleanupOwnStaleWaitingRooms,
   completeTournamentDoc,
   createDefaultProfile,
@@ -79,10 +94,13 @@ import {
   joinRoomByCode,
   joinTournamentDoc,
   leaveWaitingRoom,
+  listAdminRoles,
   listOpenPublicRooms,
+  removeBotFromWaitingRoom,
   removeFriendshipDoc,
   resolvePlayerPresence,
   respondToRoomInviteDoc,
+  revokeAdminRole,
   savePushSubscriptionDoc,
   sendFriendRequestDoc,
   sendRoomInviteDoc,
@@ -96,32 +114,52 @@ import {
   subscribeRoomMessages,
   subscribeUserActiveRooms,
   subscribeWallet,
+  syncSuperUserAdminDoc,
   touchWaitingRoomHeartbeat,
   updateMultiplayerTurn,
+  updateProfileAdminStatsPreset,
   updateProfileCustomization,
+  updateProfilePublicVisibility,
   updateProfileStats,
   updateRoomSeatPresence,
   updateUserPresence,
+  updateWaitingRoomNoMercy,
   updateWalletAdReward,
+  updateWalletAdminSnapshot,
   updateWalletEconomy,
   updateWalletRewardsAndChallenges,
+  upsertAdminRole,
+  verifyRoomExistsOnServer,
 } from '../services/firestoreService';
 import {
+  AVATAR_FRAMES,
   BACKDROP_THEMES,
+  BOARD_THEMES,
+  CAPTURE_FX_PACKS,
   computeLeagueFromElo,
   DAILY_CHALLENGES,
   DAILY_STREAK_REWARDS,
+  DICE_THEMES,
   getTodayDateString,
+  MOVE_FX_PACKS,
+  PIN_SKINS,
+  SEASONAL_CHIBI_PIN_SKINS,
 } from '../data/catalog';
 import { tabletopAudio } from '../game/sound';
 import {
   ActiveTab,
+  AdminPermission,
+  AdminRoleDoc,
+  AdminRoleType,
   AiDifficulty,
+  AtelierSection,
   ChatMessageDoc,
   FriendshipDoc,
   GameMode,
   LeagueTier,
   MatchSummary,
+  NoMercyConfig,
+  NoMercyRoomState,
   PlayerColor,
   PlayerProfile,
   RoomDoc,
@@ -136,12 +174,16 @@ const GUEST_PROFILE_KEY = 'ludo_crown_guest_profile_v1';
 const GUEST_WALLET_KEY = 'ludo_crown_guest_wallet_v1';
 const BACKDROP_THEME_KEY = 'ludo_crown_backdrop_theme_v1';
 const LAST_ACTIVE_ROOM_KEY = 'ludo_crown_last_active_room_v1';
+const OFFLINE_MATCH_STORAGE_KEY = 'ludo_crown_offline_match_v1';
+const PAUSED_OFFLINE_STORAGE_KEY = 'ludo_crown_paused_offline_v1';
+const ARENA_TAB_STORAGE_KEY = 'ludo_crown_arena_tab_v1';
 export const MAX_REROLL_TOKENS = 3;
 
 export interface OfflineMatchConfig {
   mode: GameMode;
   playerCount: 2 | 4;
   difficulty: AiDifficulty;
+  noMercy?: NoMercyConfig;
   passAndPlay?: {
     playerCount: 2 | 3 | 4;
     playerNames: string[];
@@ -154,6 +196,60 @@ export interface OfflineMatchConfig {
     prizePool: number;
     opponentName: string;
   };
+}
+
+export interface PausedOfflineSnapshot {
+  config: OfflineMatchConfig;
+  seats: RoomSeat[];
+  tokens: TokenPositions;
+  turnIndex: number;
+  diceValue: number;
+  turnPhase: 'roll' | 'move';
+  consecutiveSixes: number;
+  status: 'playing' | 'finished';
+  winnerColor: PlayerColor | '';
+  winnerName: string;
+  lastActionText: string;
+  turnCount: number;
+  noMercy?: NoMercyConfig;
+  noMercyState?: NoMercyRoomState;
+  capturesByPlayer: number;
+  sixesByPlayer: number;
+  savedAtMs: number;
+}
+
+function loadStoredOfflineMatch(): OfflineMatchConfig | null {
+  try {
+    const raw = sessionStorage.getItem(OFFLINE_MATCH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as OfflineMatchConfig;
+    if (parsed && (parsed.mode === 'classic' || parsed.mode === 'quick')) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function loadStoredPausedOfflineSnapshot(): PausedOfflineSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(PAUSED_OFFLINE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PausedOfflineSnapshot;
+    if (
+      parsed &&
+      parsed.status === 'playing' &&
+      parsed.config &&
+      Array.isArray(parsed.seats) &&
+      parsed.tokens
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
 }
 
 interface ToastMessage {
@@ -173,11 +269,19 @@ interface AppContextValue {
   authReady: boolean;
   signingIn: boolean;
   isSignedIn: boolean;
+  isSuperUser: boolean;
+  adminRole: AdminRoleType | null;
+  adminPermissions: AdminPermission[];
+  hasAdminPermission: (perm: AdminPermission) => boolean;
   presenceNowMs: number;
   profile: PlayerProfile;
   wallet: UserWallet;
   activeTab: ActiveTab;
   setActiveTab: (tab: ActiveTab) => void;
+  arenaMode: 'classic' | 'no_mercy';
+  setArenaMode: (mode: 'classic' | 'no_mercy') => void;
+  atelierSection: AtelierSection;
+  setAtelierSection: (section: AtelierSection) => void;
   soundMuted: boolean;
   toggleSoundMuted: () => void;
   backdropThemeId: string;
@@ -189,7 +293,11 @@ interface AppContextValue {
   resetGuestLocalData: () => void;
   // Profile & Cosmetics
   saveCustomization: (
-    updates: Pick<PlayerProfile, 'displayName' | 'avatarId' | 'avatarFrame' | 'boardTheme' | 'diceTheme'>
+    updates: Pick<PlayerProfile, 'displayName' | 'avatarId' | 'avatarFrame' | 'boardTheme' | 'diceTheme'> & {
+      pinSkin?: string;
+      moveFxId?: string;
+      captureFxId?: string;
+    }
   ) => Promise<void>;
   purchaseCosmetic: (itemId: string, price: number, currency: 'coins' | 'gems') => Promise<boolean>;
   // Rewards & Daily Challenges
@@ -211,12 +319,25 @@ interface AppContextValue {
   roomMessages: ChatMessageDoc[];
   openRooms: RoomDoc[];
   refreshOpenRooms: () => Promise<void>;
-  startQuickMatchmaking: (opts: { mode: GameMode; maxPlayers: 2 | 4; entryStake: number }) => Promise<void>;
-  createPrivateRoom: (opts: { mode: GameMode; maxPlayers: 2 | 4; entryStake: number }) => Promise<void>;
+  startQuickMatchmaking: (opts: {
+    mode: GameMode;
+    maxPlayers: 2 | 4;
+    entryStake: number;
+    noMercy?: NoMercyConfig;
+  }) => Promise<void>;
+  createPrivateRoom: (opts: {
+    mode: GameMode;
+    maxPlayers: 2 | 4;
+    entryStake: number;
+    noMercy?: NoMercyConfig;
+  }) => Promise<void>;
   joinRoom: (code: string) => Promise<void>;
   rejoinActiveRoom: (roomId: string) => Promise<void>;
   setMySeatAutoPlay: (enabled: boolean) => Promise<void>;
   hostStartRoom: (fillBots: boolean) => Promise<void>;
+  addWaitingRoomBot: (preferredColor?: PlayerColor) => Promise<void>;
+  removeWaitingRoomBot: (botUid: string) => Promise<void>;
+  updateWaitingRoomNoMercyConfig: (cfg: NoMercyConfig) => Promise<void>;
   submitMultiplayerTurn: (payload: {
     seats?: RoomSeat[];
     tokens: TokenPositions;
@@ -229,17 +350,24 @@ interface AppContextValue {
     winnerUid: string;
     lastActionText: string;
     turnCount: number;
+    noMercyState?: NoMercyRoomState;
   }) => Promise<void>;
   sendChat: (text: string, kind: 'chat' | 'emote') => Promise<void>;
   exitActiveRoom: () => Promise<void>;
+  cancelRoomConnection: () => void;
   forfeitActiveRoom: (roomId?: string) => Promise<void>;
   rematchOnlineRoom: (finishedRoom: RoomDoc) => Promise<void>;
   pendingDeepLinkRoomCode: string | null;
   clearPendingDeepLinkRoom: () => void;
-  // Offline Practice & Tournament Matches
+  // Offline Practice & Tournament Matches (with Pause/Save/Resume)
   offlineMatch: OfflineMatchConfig | null;
+  pausedOfflineSnapshot: PausedOfflineSnapshot | null;
   launchOfflinePractice: (config: OfflineMatchConfig) => void;
   closeOfflineMatch: () => void;
+  saveOfflineGameSnapshot: (snapshot: PausedOfflineSnapshot) => void;
+  pauseOfflineMatchToHome: (snapshot: PausedOfflineSnapshot) => void;
+  clearOfflineGameSnapshot: () => void;
+  resumeOfflineMatch: () => void;
   // Leaderboard & Tournaments
   leaderboard: PlayerProfile[];
   refreshLeaderboard: () => Promise<void>;
@@ -273,12 +401,72 @@ interface AppContextValue {
   maybeShowInterstitialAfterMatch: () => void;
   doubleSummaryCoinsWithAd: (summary: MatchSummary, onDoubled: () => void) => void;
   matchesSinceLastInterstitial: number;
+  // Super User QA Controls (server-verified /admins/{uid} only)
+  superUserGrantResources: (opts: {
+    coinsDelta?: number;
+    gemsDelta?: number;
+    ticketsDelta?: number;
+    setRerollTokens?: number;
+  }) => Promise<void>;
+  superUserUnlockAllCosmetics: () => Promise<void>;
+  superUserResetDailyState: (opts: { streakDay: number }) => Promise<void>;
+  superUserSetLeaguePreset: (preset: {
+    elo: number;
+    level: number;
+    xp: number;
+    wins: number;
+    gamesPlayed: number;
+    trophies: number;
+  }) => Promise<void>;
+  superUserTogglePublicVisibility: (isPublic: boolean) => Promise<void>;
+  superUserListRoles: () => Promise<AdminRoleDoc[]>;
+  superUserGrantAccess: (params: {
+    targetUid: string;
+    role: AdminRoleType;
+    permissions: AdminPermission[];
+    displayLabel: string;
+  }) => Promise<void>;
+  superUserRevokeAccess: (targetUid: string) => Promise<void>;
   // Toasts
   toast: ToastMessage | null;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
+
+function formatFirestoreActionError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  let innerError = raw;
+  let emailVerified: boolean | undefined;
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        authInfo?: { emailVerified?: boolean | null };
+      };
+      if (parsed?.error) innerError = String(parsed.error);
+      if (typeof parsed?.authInfo?.emailVerified === 'boolean') {
+        emailVerified = parsed.authInfo.emailVerified;
+      }
+    } catch {
+      // Keep raw string
+    }
+  }
+  const lower = innerError.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    if (emailVerified === false) {
+      return 'Your Google account email must be verified to start online tables. You can play Offline vs Bot anytime.';
+    }
+    return 'Server permission check blocked this action. Please try again or play Offline vs Bot.';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'Daily cloud database quota reached. Play Offline vs Bot or try again later.';
+  }
+  if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
+    return 'Network connection interrupted while reaching the table. Check your signal and retry.';
+  }
+  return innerError && innerError !== '[object Object]' ? innerError : fallback;
+}
 
 function loadGuestProfile(): PlayerProfile {
   try {
@@ -326,10 +514,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [isSuperUser, setIsSuperUser] = useState(false);
+  const [adminRole, setAdminRole] = useState<AdminRoleType | null>(null);
+  const [adminPermissions, setAdminPermissions] = useState<AdminPermission[]>([]);
   const [userDocsReadyUid, setUserDocsReadyUid] = useState<string | null>(null);
   const [profile, setProfile] = useState<PlayerProfile>(() => loadGuestProfile());
   const [wallet, setWallet] = useState<UserWallet>(() => loadGuestWallet());
   const [activeTab, setActiveTab] = useState<ActiveTab>('lobby');
+  const [arenaMode, setArenaModeState] = useState<'classic' | 'no_mercy'>(() => {
+    try {
+      return sessionStorage.getItem(ARENA_TAB_STORAGE_KEY) === 'no_mercy' ? 'no_mercy' : 'classic';
+    } catch {
+      return 'classic';
+    }
+  });
+  const setArenaMode = useCallback((mode: 'classic' | 'no_mercy') => {
+    setArenaModeState(mode);
+    try {
+      sessionStorage.setItem(ARENA_TAB_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [atelierSection, setAtelierSection] = useState<AtelierSection>('profile');
   const [soundMuted, setSoundMuted] = useState(false);
   const [backdropThemeId, setBackdropThemeIdState] = useState<string>(() => {
     try {
@@ -378,7 +585,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeMatchConflict, setActiveMatchConflict] = useState<ActiveMatchConflict | null>(null);
   const [roomMessages, setRoomMessages] = useState<ChatMessageDoc[]>([]);
   const [openRooms, setOpenRooms] = useState<RoomDoc[]>([]);
-  const [offlineMatch, setOfflineMatch] = useState<OfflineMatchConfig | null>(null);
+  const [offlineMatch, setOfflineMatchState] = useState<OfflineMatchConfig | null>(() =>
+    loadStoredOfflineMatch()
+  );
+  const [pausedOfflineSnapshot, setPausedOfflineSnapshot] = useState<PausedOfflineSnapshot | null>(
+    () => loadStoredPausedOfflineSnapshot()
+  );
+  const pausedOfflineSnapshotRef = React.useRef<PausedOfflineSnapshot | null>(pausedOfflineSnapshot);
+  pausedOfflineSnapshotRef.current = pausedOfflineSnapshot;
+
+  const setOfflineMatch = useCallback((next: OfflineMatchConfig | null) => {
+    setOfflineMatchState(next);
+    try {
+      if (next) {
+        sessionStorage.setItem(OFFLINE_MATCH_STORAGE_KEY, JSON.stringify(next));
+      } else {
+        sessionStorage.removeItem(OFFLINE_MATCH_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const bypassActiveMatchGuardRef = React.useRef<boolean>(false);
   const blockingActiveRoomRef = React.useRef<RoomDoc | null>(null);
   const forfeitingRoomIdsRef = React.useRef<Set<string>>(new Set());
@@ -541,11 +768,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Reset all in-memory account state cleanly back to the local Guest/Offline profile & wallet
   const resetToGuestSession = useCallback((clearOfflineMatch = false) => {
     setUser(null);
+    setIsSuperUser(false);
+    setAdminRole(null);
+    setAdminPermissions([]);
     setUserDocsReadyUid(null);
     setProfile(loadGuestProfile());
     setWallet(loadGuestWallet());
     if (clearOfflineMatch) {
       setOfflineMatch(null);
+      setPausedOfflineSnapshot(null);
+      try {
+        sessionStorage.removeItem(PAUSED_OFFLINE_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
     }
     setActiveRoomId(null);
     setActiveRoom(null);
@@ -651,6 +887,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setUserDocsReadyUid(firebaseUser.uid);
           showToast('Signed in — finishing cloud profile sync...', 'info');
         }
+
+        // Non-blocking Super User & Delegated QA role sync (always fails closed cleanly, never affects login)
+        syncSuperUserAdminDoc(
+          firebaseUser.uid,
+          firebaseUser.email,
+          Boolean(firebaseUser.emailVerified)
+        )
+          .then((res) => {
+            if (!cancelled && auth.currentUser?.uid === firebaseUser.uid) {
+              setIsSuperUser(res.isSuperUser);
+              setAdminRole(res.role);
+              setAdminPermissions(res.permissions);
+            }
+          })
+          .catch(() => {
+            if (!cancelled && auth.currentUser?.uid === firebaseUser.uid) {
+              setIsSuperUser(false);
+              setAdminRole(null);
+              setAdminPermissions([]);
+            }
+          });
       } else {
         resetToGuestSession(false);
       }
@@ -879,6 +1136,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     // Recovered from network drop
     setReconnecting(true);
+    reconnectFirestore()
+      .then(() => testConnection())
+      .catch(() => {});
     const clearTimer = setTimeout(() => setReconnecting(false), 1800);
     const currentRoom = activeRoomRef.current;
     if (user && currentRoom && currentRoom.status === 'playing' && activeTabRef.current === 'play') {
@@ -924,9 +1184,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Direct per-room real-time listeners for pinned active rooms (100% immune to historical match count)
   useEffect(() => {
     if (!user || pinnedRoomIds.length === 0) return;
+    let cancelled = false;
     const unsubs = pinnedRoomIds.map((roomId) =>
       subscribeRoom(roomId, (room) => {
-        if (forfeitingRoomIdsRef.current.has(roomId) || !room || !isRoomActiveForUser(room, user.uid)) {
+        if (forfeitingRoomIdsRef.current.has(roomId)) {
+          unpinActiveRoomId(user.uid, roomId);
+          return;
+        }
+        if (!room) {
+          verifyRoomExistsOnServer(roomId)
+            .then((exists) => {
+              if (!cancelled && !exists) {
+                unpinActiveRoomId(user.uid, roomId);
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+        if (!isRoomActiveForUser(room, user.uid)) {
           unpinActiveRoomId(user.uid, roomId);
           return;
         }
@@ -946,6 +1221,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       })
     );
     return () => {
+      cancelled = true;
       unsubs.forEach((u) => u());
     };
   }, [user, pinnedRoomIds, unpinActiveRoomId, showToast]);
@@ -992,21 +1268,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, activeRoomId, activeRoom, pinActiveRoomId, unpinActiveRoomId]);
 
-  // Real-time Active Room subscription
+  // Real-time Active Room subscription (with server-existence verification before dropping)
   useEffect(() => {
     if (!user || !activeRoomId) {
       setActiveRoom(null);
       setRoomMessages([]);
       return;
     }
+    let cancelled = false;
     const unsub = subscribeRoom(activeRoomId, (room) => {
-      setActiveRoom(room);
-      if (!room) {
-        setActiveRoomId(null);
-        unpinActiveRoomId(user.uid, activeRoomId);
+      if (room) {
+        setActiveRoom(room);
+        return;
       }
+      verifyRoomExistsOnServer(activeRoomId)
+        .then((exists) => {
+          if (cancelled || exists) return;
+          setActiveRoom(null);
+          setActiveRoomId(null);
+          unpinActiveRoomId(user.uid, activeRoomId);
+        })
+        .catch(() => {});
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [user, activeRoomId, unpinActiveRoomId]);
 
   // Waiting-room host heartbeat (every 15s) so live public lobbies stay fresh & abandoned ones auto-expire
@@ -1022,16 +1309,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }, 15_000);
 
-    const handlePageHide = () => {
+    const handleBeforeUnload = () => {
       leaveWaitingRoom(activeRoom, user.uid, profile.displayName).catch(() => {});
     };
-    window.addEventListener('pagehide', handlePageHide);
-    window.addEventListener('beforeunload', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener('pagehide', handlePageHide);
-      window.removeEventListener('beforeunload', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
     };
   }, [user, activeRoom?.id, activeRoom?.status, activeRoom?.hostUid, profile.displayName]);
 
@@ -1241,9 +1526,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const activeColors = room.seats.map((s) => s.color);
           const preservedWinnerColor = room.winnerColor || '';
           const preservedWinnerUid = room.winnerUid || '';
+          const isNoMercy = Boolean(room.noMercy?.enabled && room.noMercyState);
+          const nmState = room.noMercyState;
 
-          if (currentAlreadyFinished) {
-            const nextIdx = findNextActiveTurnIndex(room.seats, room.tokens, room.turnIndex);
+          const pickNextIndex = (seatsArg: RoomSeat[], tokensArg: TokenPositions, stateArg?: NoMercyRoomState) =>
+            isNoMercy
+              ? findNextNoMercyTurnIndex(seatsArg, tokensArg, stateArg || nmState, room.turnIndex)
+              : findNextActiveTurnIndex(seatsArg, tokensArg, room.turnIndex);
+
+          if (currentAlreadyFinished || (isNoMercy && nmState?.eliminated?.[currentSeat.color])) {
+            const nextIdx = pickNextIndex(room.seats, room.tokens);
             await updateMultiplayerTurn(room.id, {
               tokens: room.tokens,
               turnIndex: nextIdx,
@@ -1255,6 +1547,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               winnerUid: preservedWinnerUid,
               lastActionText: `${room.seats[nextIdx]?.name || 'Next player'}'s turn!`,
               turnCount: room.turnCount + 1,
+              ...(nmState ? { noMercyState: nmState } : {}),
             });
             return;
           }
@@ -1276,15 +1569,132 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : `${currentSeat.name} (Auto)`;
 
           if (room.turnPhase === 'roll') {
-            const rolled = rollDiceWithPity(room.tokens, currentSeat.color, currentSeat.dryRolls || 0);
+            let workingTokens = room.tokens;
+            let workingNm = nmState ? cloneNoMercyState(nmState) : undefined;
+
+            if (isNoMercy && room.noMercy && workingNm) {
+              const storm = maybeTriggerSuddenDeathStorm(
+                updatedSeatsForAuto,
+                workingTokens,
+                workingNm,
+                room.turnCount
+              );
+              if (storm.triggered) {
+                workingTokens = storm.nextTokens;
+                workingNm = storm.nextNoMercy;
+                if (storm.survivorWinner) {
+                  await updateMultiplayerTurn(room.id, {
+                    ...(autoSeatsChanged ? { seats: updatedSeatsForAuto } : {}),
+                    tokens: workingTokens,
+                    turnIndex: room.turnIndex,
+                    diceValue: 0,
+                    turnPhase: 'roll',
+                    consecutiveSixes: 0,
+                    status: 'finished',
+                    winnerColor: storm.survivorWinner.color,
+                    winnerUid: storm.survivorWinner.uid,
+                    lastActionText: `${storm.survivorWinner.name} survived the Storm!`,
+                    turnCount: room.turnCount + 1,
+                    noMercyState: workingNm,
+                  });
+                  return;
+                }
+              }
+
+              maybeTriggerChaseLeaderPhase(updatedSeatsForAuto, workingTokens, workingNm);
+
+              if ((workingNm.frozenTurns[currentSeat.color] || 0) > 0) {
+                workingNm.frozenTurns[currentSeat.color] = Math.max(
+                  0,
+                  workingNm.frozenTurns[currentSeat.color] - 1
+                );
+                decrementWallsOnTurnEnd(workingNm);
+                const nextIdx = pickNextIndex(updatedSeatsForAuto, workingTokens, workingNm);
+                await updateMultiplayerTurn(room.id, {
+                  ...(autoSeatsChanged ? { seats: updatedSeatsForAuto } : {}),
+                  tokens: workingTokens,
+                  turnIndex: nextIdx,
+                  diceValue: 0,
+                  turnPhase: 'roll',
+                  consecutiveSixes: 0,
+                  status: 'playing',
+                  winnerColor: preservedWinnerColor,
+                  winnerUid: preservedWinnerUid,
+                  lastActionText: `${actorLabel} is FROZEN — thawed out!`,
+                  turnCount: room.turnCount + 1,
+                  noMercyState: workingNm,
+                });
+                return;
+              }
+
+              const botPower = chooseNoMercyBotAction(
+                workingTokens,
+                updatedSeatsForAuto,
+                workingNm,
+                currentSeat.color
+              );
+              if (botPower) {
+                const powerRes = activateNoMercyPower({
+                  tokens: workingTokens,
+                  seats: updatedSeatsForAuto,
+                  config: room.noMercy,
+                  noMercyState: workingNm,
+                  actorColor: currentSeat.color,
+                  actorName: actorLabel,
+                  ...botPower,
+                });
+                if (powerRes.applied) {
+                  if (powerRes.survivorWinner) {
+                    await updateMultiplayerTurn(room.id, {
+                      ...(autoSeatsChanged ? { seats: updatedSeatsForAuto } : {}),
+                      tokens: powerRes.nextTokens,
+                      turnIndex: room.turnIndex,
+                      diceValue: 0,
+                      turnPhase: 'roll',
+                      consecutiveSixes: 0,
+                      status: 'finished',
+                      winnerColor: powerRes.survivorWinner.color,
+                      winnerUid: powerRes.survivorWinner.uid,
+                      lastActionText: `${powerRes.survivorWinner.name} is the LAST SURVIVOR!`,
+                      turnCount: room.turnCount + 1,
+                      noMercyState: powerRes.nextNoMercy,
+                    });
+                    return;
+                  }
+                  await updateMultiplayerTurn(room.id, {
+                    ...(autoSeatsChanged ? { seats: updatedSeatsForAuto } : {}),
+                    tokens: powerRes.nextTokens,
+                    turnIndex: room.turnIndex,
+                    diceValue: 0,
+                    turnPhase: 'roll',
+                    consecutiveSixes: room.consecutiveSixes,
+                    status: 'playing',
+                    winnerColor: preservedWinnerColor,
+                    winnerUid: preservedWinnerUid,
+                    lastActionText: powerRes.message,
+                    turnCount: room.turnCount,
+                    noMercyState: powerRes.nextNoMercy,
+                  });
+                  return;
+                }
+              }
+            }
+
+            const rolled = rollDiceWithPity(workingTokens, currentSeat.color, currentSeat.dryRolls || 0);
             const nextSixes = rolled === 6 ? room.consecutiveSixes + 1 : 0;
+            const nitro = isNoMercy && workingNm ? workingNm.nitroBonus[currentSeat.color] || 0 : 0;
+            const effectiveSteps = rolled + nitro;
 
             if (nextSixes >= 3) {
               const dryReset = updateSeatDryRolls(updatedSeatsForAuto, currentSeat, 0);
-              const nextIdx = findNextActiveTurnIndex(dryReset.seats, room.tokens, room.turnIndex);
+              if (workingNm) {
+                workingNm.nitroBonus[currentSeat.color] = 0;
+                decrementWallsOnTurnEnd(workingNm);
+              }
+              const nextIdx = pickNextIndex(dryReset.seats, workingTokens, workingNm);
               await updateMultiplayerTurn(room.id, {
                 ...(autoSeatsChanged || dryReset.changed ? { seats: dryReset.seats } : {}),
-                tokens: room.tokens,
+                tokens: workingTokens,
                 turnIndex: nextIdx,
                 diceValue: 0,
                 turnPhase: 'roll',
@@ -1294,21 +1704,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 winnerUid: preservedWinnerUid,
                 lastActionText: `${actorLabel} rolled three 6s — ${room.seats[nextIdx].name}'s turn.`,
                 turnCount: room.turnCount + 1,
+                ...(workingNm ? { noMercyState: workingNm } : {}),
               });
               return;
             }
 
-            const legal = getMovableTokenIndices(room.tokens, currentSeat.color, rolled);
+            const legal = isNoMercy && workingNm
+              ? getNoMercyMovableTokenIndices(workingTokens, currentSeat.color, effectiveSteps, workingNm.walls)
+              : getMovableTokenIndices(workingTokens, currentSeat.color, rolled);
             if (legal.length === 0) {
               const dryInc = updateSeatDryRolls(
                 updatedSeatsForAuto,
                 currentSeat,
                 (currentSeat.dryRolls || 0) + 1
               );
-              const nextIdx = findNextActiveTurnIndex(dryInc.seats, room.tokens, room.turnIndex);
+              if (workingNm) {
+                workingNm.nitroBonus[currentSeat.color] = 0;
+                decrementWallsOnTurnEnd(workingNm);
+              }
+              const nextIdx = pickNextIndex(dryInc.seats, workingTokens, workingNm);
               await updateMultiplayerTurn(room.id, {
                 ...(autoSeatsChanged || dryInc.changed ? { seats: dryInc.seats } : {}),
-                tokens: room.tokens,
+                tokens: workingTokens,
                 turnIndex: nextIdx,
                 diceValue: 0,
                 turnPhase: 'roll',
@@ -1318,6 +1735,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 winnerUid: preservedWinnerUid,
                 lastActionText: `${actorLabel} rolled ${rolled} (no move). ${room.seats[nextIdx].name}'s turn!`,
                 turnCount: room.turnCount + 1,
+                ...(workingNm ? { noMercyState: workingNm } : {}),
               });
               return;
             }
@@ -1325,7 +1743,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             const dryReset = updateSeatDryRolls(updatedSeatsForAuto, currentSeat, 0);
             await updateMultiplayerTurn(room.id, {
               ...(autoSeatsChanged || dryReset.changed ? { seats: dryReset.seats } : {}),
-              tokens: room.tokens,
+              tokens: workingTokens,
               turnIndex: room.turnIndex,
               diceValue: rolled,
               turnPhase: 'move',
@@ -1335,17 +1753,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               winnerUid: preservedWinnerUid,
               lastActionText: `${actorLabel} rolled ${rolled} — moving pawn...`,
               turnCount: room.turnCount,
+              ...(workingNm ? { noMercyState: workingNm } : {}),
             });
           } else {
-            const chosen = chooseAiTokenMove(
-              room.tokens,
-              currentSeat.color,
-              room.diceValue,
-              activeColors,
-              'tactical'
-            );
+            const nitro = isNoMercy && nmState ? nmState.nitroBonus[currentSeat.color] || 0 : 0;
+            const effectiveSteps = room.diceValue + nitro;
+            const legalNow =
+              isNoMercy && nmState
+                ? getNoMercyMovableTokenIndices(room.tokens, currentSeat.color, effectiveSteps, nmState.walls)
+                : getMovableTokenIndices(room.tokens, currentSeat.color, room.diceValue);
+            let chosen =
+              legalNow.length > 0
+                ? chooseAiTokenMove(
+                    room.tokens,
+                    currentSeat.color,
+                    isNoMercy ? effectiveSteps : room.diceValue,
+                    activeColors,
+                    'tactical'
+                  )
+                : -1;
+            if (legalNow.length > 0 && !legalNow.includes(chosen)) {
+              chosen = legalNow[0];
+            }
             if (chosen < 0) {
-              const nextIdx = findNextActiveTurnIndex(updatedSeatsForAuto, room.tokens, room.turnIndex);
+              const nextNm = nmState ? cloneNoMercyState(nmState) : undefined;
+              if (nextNm) {
+                nextNm.nitroBonus[currentSeat.color] = 0;
+                decrementWallsOnTurnEnd(nextNm);
+              }
+              const nextIdx = pickNextIndex(updatedSeatsForAuto, room.tokens, nextNm);
               await updateMultiplayerTurn(room.id, {
                 ...(autoSeatsChanged ? { seats: updatedSeatsForAuto } : {}),
                 tokens: room.tokens,
@@ -1358,6 +1794,81 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 winnerUid: preservedWinnerUid,
                 lastActionText: `${actorLabel} had no legal move — ${room.seats[nextIdx].name}'s turn.`,
                 turnCount: room.turnCount + 1,
+                ...(nextNm ? { noMercyState: nextNm } : {}),
+              });
+              return;
+            }
+
+            if (isNoMercy && room.noMercy && nmState) {
+              const nmOutcome = resolveNoMercyTokenMove({
+                tokens: room.tokens,
+                seats: updatedSeatsForAuto,
+                config: room.noMercy,
+                noMercyState: nmState,
+                actorColor: currentSeat.color,
+                actorName: actorLabel,
+                tokenIndex: chosen,
+                effectiveSteps,
+                diceRolled: room.diceValue,
+              });
+              decrementWallsOnTurnEnd(nmOutcome.nextNoMercy);
+
+              if (nmOutcome.survivorWinner) {
+                await updateMultiplayerTurn(room.id, {
+                  ...(autoSeatsChanged ? { seats: updatedSeatsForAuto } : {}),
+                  tokens: nmOutcome.nextTokens,
+                  turnIndex: room.turnIndex,
+                  diceValue: 0,
+                  turnPhase: 'roll',
+                  consecutiveSixes: 0,
+                  status: 'finished',
+                  winnerColor: nmOutcome.survivorWinner.color,
+                  winnerUid: nmOutcome.survivorWinner.uid,
+                  lastActionText: `${nmOutcome.survivorWinner.name} is the LAST SURVIVOR!`,
+                  turnCount: room.turnCount + 1,
+                  noMercyState: nmOutcome.nextNoMercy,
+                });
+                return;
+              }
+
+              const resolved = resolveSeatFinishState({
+                seats: updatedSeatsForAuto,
+                nextTokens: nmOutcome.nextTokens,
+                actorSeat: currentSeat,
+                actorDisplayName: actorLabel,
+                turnIndex: room.turnIndex,
+                bonusTurn: nmOutcome.earnedBonusTurn,
+                baseActionText: nmOutcome.message,
+                existingWinnerColor: preservedWinnerColor,
+                existingWinnerUid: preservedWinnerUid,
+                actorUsedAutoPlay: !currentSeat.isBot,
+              });
+              maybeTriggerChaseLeaderPhase(
+                resolved.updatedSeats,
+                nmOutcome.nextTokens,
+                nmOutcome.nextNoMercy
+              );
+              const nextTurnIdx =
+                nmOutcome.earnedBonusTurn && !resolved.actorJustFinished && !resolved.matchCompleted
+                  ? room.turnIndex
+                  : findNextNoMercyTurnIndex(resolved.updatedSeats, nmOutcome.nextTokens, nmOutcome.nextNoMercy, room.turnIndex);
+
+              await updateMultiplayerTurn(room.id, {
+                ...(autoSeatsChanged || resolved.seatsChanged ? { seats: resolved.updatedSeats } : {}),
+                tokens: nmOutcome.nextTokens,
+                turnIndex: nextTurnIdx,
+                diceValue: 0,
+                turnPhase: 'roll',
+                consecutiveSixes:
+                  nmOutcome.earnedBonusTurn && !resolved.actorJustFinished && !resolved.matchCompleted
+                    ? room.consecutiveSixes
+                    : 0,
+                status: resolved.matchCompleted ? 'finished' : 'playing',
+                winnerColor: resolved.winnerColor,
+                winnerUid: resolved.winnerUid,
+                lastActionText: resolved.actionText,
+                turnCount: room.turnCount + 1,
+                noMercyState: nmOutcome.nextNoMercy,
               });
               return;
             }
@@ -1439,6 +1950,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     getNotificationPermissionState()
       .then((perm) => setNotificationPermission(perm))
       .catch(() => {});
+
+    let resumeListener: { remove: () => Promise<void> } | null = null;
+    if (isCapacitorNativeApp()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          refreshNativeAdsOnResume();
+        }
+      })
+        .then((handle) => {
+          resumeListener = handle;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      if (resumeListener) {
+        resumeListener.remove().catch(() => {});
+      }
+    };
   }, []);
 
   // Track active tab screen views in Google / Firebase Analytics
@@ -1575,6 +2104,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return { ok: true, message: 'Local guest data cleared.' };
     }
     const uid = user.uid;
+    // Guard against half-deleted accounts: Firebase Auth deleteUser() rejects stale sessions
+    // (~5 min window) with auth/requires-recent-login, so verify session recency BEFORE wiping Firestore docs.
+    const lastSignInRaw = user.metadata?.lastSignInTime;
+    const lastSignInMs = lastSignInRaw ? Date.parse(lastSignInRaw) : NaN;
+    if (!Number.isFinite(lastSignInMs) || Date.now() - lastSignInMs > 4 * 60 * 1000) {
+      showToast(
+        'For security, please sign out and sign right back in with Google before deleting your account.',
+        'error'
+      );
+      return {
+        ok: false,
+        requiresRecentLogin: true,
+        message:
+          'For security, Google requires a fresh sign-in (within the last 4 minutes) before deleting an account. Please sign out, sign back in, and tap Delete Account again.',
+      };
+    }
     try {
       // Forfeit or leave any active rooms first so other players aren't blocked
       for (const room of myActiveRooms) {
@@ -1630,10 +2175,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const saveCustomization = useCallback(
     async (
-      updates: Pick<PlayerProfile, 'displayName' | 'avatarId' | 'avatarFrame' | 'boardTheme' | 'diceTheme'>
+      updates: Pick<PlayerProfile, 'displayName' | 'avatarId' | 'avatarFrame' | 'boardTheme' | 'diceTheme'> & {
+        pinSkin?: string;
+        moveFxId?: string;
+        captureFxId?: string;
+      }
     ) => {
       const cleanName = updates.displayName.trim().slice(0, 32);
-      const next = { ...profile, ...updates, displayName: cleanName.length >= 2 ? cleanName : profile.displayName };
+      const next: PlayerProfile = {
+        ...profile,
+        ...updates,
+        displayName: cleanName.length >= 2 ? cleanName : profile.displayName,
+        pinSkin: updates.pinSkin ?? profile.pinSkin ?? 'pin_classic',
+        moveFxId: updates.moveFxId ?? profile.moveFxId ?? 'move_classic',
+        captureFxId: updates.captureFxId ?? profile.captureFxId ?? 'capture_classic',
+      };
       setProfile(next);
       if (user) {
         await updateProfileCustomization(user.uid, {
@@ -1642,6 +2198,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           avatarFrame: next.avatarFrame,
           boardTheme: next.boardTheme,
           diceTheme: next.diceTheme,
+          pinSkin: next.pinSkin,
+          moveFxId: next.moveFxId,
+          captureFxId: next.captureFxId,
         });
       }
       showToast('Player profile and loadout saved.', 'success');
@@ -1649,21 +2208,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [profile, user, showToast]
   );
 
+  const hasAdminPermission = useCallback(
+    (perm: AdminPermission): boolean =>
+      Boolean(user) &&
+      isSuperUser &&
+      (adminRole === 'super_admin' || adminPermissions.includes(perm)),
+    [user, isSuperUser, adminRole, adminPermissions]
+  );
+
+  const canQaUnlockCosmetics = hasAdminPermission('unlock_cosmetics');
+
   const purchaseCosmetic = useCallback(
     async (itemId: string, price: number, currency: 'coins' | 'gems'): Promise<boolean> => {
       if (wallet.unlockedCosmetics.includes(itemId)) return true;
-      if (currency === 'coins' && wallet.coins < price) {
-        showToast('Not enough coins. Complete daily challenges or watch a bonus video.', 'error');
-        return false;
-      }
-      if (currency === 'gems' && wallet.gems < price) {
-        showToast('Not enough gems. Earn gems from daily streaks and challenges.', 'error');
+      const canAfford =
+        currency === 'coins' ? wallet.coins >= price : wallet.gems >= price;
+      if (!canAfford && !canQaUnlockCosmetics) {
+        showToast(
+          currency === 'coins'
+            ? 'Not enough coins. Complete daily challenges or watch a bonus video.'
+            : 'Not enough gems. Earn gems from daily streaks and challenges.',
+          'error'
+        );
         return false;
       }
       const nextWallet: UserWallet = {
         ...wallet,
-        coins: currency === 'coins' ? wallet.coins - price : wallet.coins,
-        gems: currency === 'gems' ? wallet.gems - price : wallet.gems,
+        coins: currency === 'coins' && canAfford ? wallet.coins - price : wallet.coins,
+        gems: currency === 'gems' && canAfford ? wallet.gems - price : wallet.gems,
         unlockedCosmetics: [...wallet.unlockedCosmetics, itemId],
       };
       setWallet(nextWallet);
@@ -1677,10 +2249,170 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
       }
       trackAnalyticsEvent('cosmetic_unlock', { item_id: itemId, currency, price });
-      showToast('Cosmetic unlocked and added to your atelier!', 'success');
+      showToast(
+        !canAfford && canQaUnlockCosmetics
+          ? 'Cosmetic unlocked via QA override!'
+          : 'Cosmetic unlocked and added to your atelier!',
+        'success'
+      );
       return true;
     },
-    [wallet, user, showToast]
+    [wallet, user, canQaUnlockCosmetics, showToast]
+  );
+
+  const superUserGrantResources = useCallback(
+    async (opts: {
+      coinsDelta?: number;
+      gemsDelta?: number;
+      ticketsDelta?: number;
+      setRerollTokens?: number;
+    }) => {
+      if (!user || !hasAdminPermission('grant_resources')) return;
+      const nextWallet: UserWallet = {
+        ...wallet,
+        coins: Math.max(0, Math.min(10000000, wallet.coins + (opts.coinsDelta || 0))),
+        gems: Math.max(0, Math.min(1000000, wallet.gems + (opts.gemsDelta || 0))),
+        freeTournamentTickets: Math.max(
+          0,
+          Math.min(20, wallet.freeTournamentTickets + (opts.ticketsDelta || 0))
+        ),
+        rerollTokens:
+          opts.setRerollTokens !== undefined
+            ? Math.max(0, Math.min(MAX_REROLL_TOKENS, opts.setRerollTokens))
+            : Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0)),
+      };
+      setWallet(nextWallet);
+      await updateWalletAdminSnapshot(user.uid, nextWallet);
+      tabletopAudio.playCoinReward();
+      showToast('QA resources credited to your account.', 'success');
+    },
+    [user, hasAdminPermission, wallet, showToast]
+  );
+
+  const superUserUnlockAllCosmetics = useCallback(async () => {
+    if (!user || !hasAdminPermission('unlock_cosmetics')) return;
+    const allIds = Array.from(
+      new Set([
+        ...wallet.unlockedCosmetics,
+        ...BOARD_THEMES.map((b) => b.id),
+        ...DICE_THEMES.map((d) => d.id),
+        ...AVATAR_FRAMES.map((f) => f.id),
+        ...PIN_SKINS.map((p) => p.id),
+        ...SEASONAL_CHIBI_PIN_SKINS.map((s) => s.id),
+        ...MOVE_FX_PACKS.map((m) => m.id),
+        ...CAPTURE_FX_PACKS.map((c) => c.id),
+        ...getAllDownloadableRemotePackIds(),
+      ])
+    ).slice(0, 100);
+    const nextWallet: UserWallet = {
+      ...wallet,
+      unlockedCosmetics: allIds,
+    };
+    setWallet(nextWallet);
+    await updateWalletAdminSnapshot(user.uid, nextWallet);
+    tabletopAudio.playCoinReward();
+    showToast(`Unlocked all ${allIds.length} cosmetics & seasonal pins!`, 'success');
+  }, [user, hasAdminPermission, wallet, showToast]);
+
+  const superUserResetDailyState = useCallback(
+    async (opts: { streakDay: number }) => {
+      if (!user || !hasAdminPermission('daily_reset')) return;
+      const today = getTodayDateString();
+      const nextWallet: UserWallet = {
+        ...wallet,
+        dailyStreak: Math.max(0, Math.min(365, Math.floor(opts.streakDay))),
+        lastDailyClaimDate: '',
+        dailyChallengesDate: today,
+        challengeProgress: { rollSixes: 0, captures: 0, matchesPlayed: 0, matchesWon: 0 },
+        claimedChallenges: [],
+        adRewardedCountToday: 0,
+        adDate: today,
+      };
+      setWallet(nextWallet);
+      await updateWalletAdminSnapshot(user.uid, nextWallet);
+      showToast(
+        opts.streakDay === 6
+          ? 'Primed Day-7 Grand Reward & reset daily challenges!'
+          : 'Daily streak, challenges, and ad quota reset for QA.',
+        'success'
+      );
+    },
+    [user, hasAdminPermission, wallet, showToast]
+  );
+
+  const superUserSetLeaguePreset = useCallback(
+    async (preset: {
+      elo: number;
+      level: number;
+      xp: number;
+      wins: number;
+      gamesPlayed: number;
+      trophies: number;
+    }) => {
+      if (!user || !hasAdminPermission('league_simulator')) return;
+      const nextProfile: PlayerProfile = {
+        ...profile,
+        elo: preset.elo,
+        league: computeLeagueFromElo(preset.elo),
+        level: preset.level,
+        xp: preset.xp,
+        wins: preset.wins,
+        gamesPlayed: preset.gamesPlayed,
+        trophies: preset.trophies,
+      };
+      setProfile(nextProfile);
+      await updateProfileAdminStatsPreset(user.uid, preset);
+      showToast(`Simulated ${nextProfile.league.toUpperCase()} tier (${preset.elo} pts).`, 'success');
+    },
+    [user, hasAdminPermission, profile, showToast]
+  );
+
+  const superUserTogglePublicVisibility = useCallback(
+    async (isPublic: boolean) => {
+      if (!user || !isSuperUser) return;
+      const nextProfile: PlayerProfile = { ...profile, isPublic };
+      setProfile(nextProfile);
+      await updateProfilePublicVisibility(user.uid, isPublic);
+      showToast(
+        isPublic
+          ? 'Profile visible on public Leaderboard.'
+          : 'Stealth QA enabled — hidden from public Leaderboard.',
+        'info'
+      );
+    },
+    [user, isSuperUser, profile, showToast]
+  );
+
+  const superUserListRoles = useCallback(async (): Promise<AdminRoleDoc[]> => {
+    if (!user || !hasAdminPermission('manage_roles')) return [];
+    return listAdminRoles();
+  }, [user, hasAdminPermission]);
+
+  const superUserGrantAccess = useCallback(
+    async (params: {
+      targetUid: string;
+      role: AdminRoleType;
+      permissions: AdminPermission[];
+      displayLabel: string;
+    }) => {
+      if (!user || !hasAdminPermission('manage_roles')) {
+        throw new Error('Only Super Admins can manage team access.');
+      }
+      await upsertAdminRole({ ...params, grantedByUid: user.uid });
+      showToast(`Saved ${params.role === 'super_admin' ? 'Super Admin' : 'QA Tester'} access for ${params.displayLabel || params.targetUid}.`, 'success');
+    },
+    [user, hasAdminPermission, showToast]
+  );
+
+  const superUserRevokeAccess = useCallback(
+    async (targetUid: string) => {
+      if (!user || !hasAdminPermission('manage_roles')) {
+        throw new Error('Only Super Admins can revoke access.');
+      }
+      await revokeAdminRole(targetUid);
+      showToast('Team QA access revoked.', 'info');
+    },
+    [user, hasAdminPermission, showToast]
   );
 
   const claimDailyStreak = useCallback(async (): Promise<boolean> => {
@@ -2114,7 +2846,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [user, activeRoomId]);
 
   const startQuickMatchmaking = useCallback(
-    async (opts: { mode: GameMode; maxPlayers: 2 | 4; entryStake: number }) => {
+    async (opts: {
+      mode: GameMode;
+      maxPlayers: 2 | 4;
+      entryStake: number;
+      noMercy?: NoMercyConfig;
+    }) => {
       if (!user) {
         showToast('Sign in with Google to join real-time multiplayer tables.', 'info');
         return;
@@ -2135,6 +2872,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         await run();
+      } catch (err) {
+        const msg = formatFirestoreActionError(err, 'Unable to open quick online match.');
+        showToast(msg, 'error');
+        throw new Error(msg);
       } finally {
         matchEntryLockRef.current = false;
       }
@@ -2143,7 +2884,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const createPrivateRoom = useCallback(
-    async (opts: { mode: GameMode; maxPlayers: 2 | 4; entryStake: number }) => {
+    async (opts: {
+      mode: GameMode;
+      maxPlayers: 2 | 4;
+      entryStake: number;
+      noMercy?: NoMercyConfig;
+    }) => {
       if (!user) {
         showToast('Sign in with Google to host a private table for friends.', 'info');
         return;
@@ -2164,6 +2910,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         await run();
+      } catch (err) {
+        const msg = formatFirestoreActionError(err, 'Unable to create private table.');
+        showToast(msg, 'error');
+        throw new Error(msg);
       } finally {
         matchEntryLockRef.current = false;
       }
@@ -2305,10 +3055,61 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const hostStartRoom = useCallback(
     async (fillBots: boolean) => {
-      if (!activeRoom || !user) return;
-      await startMultiplayerRoom(activeRoom, fillBots);
+      if (!activeRoom || !user || activeRoom.status !== 'waiting') return;
+      try {
+        await startMultiplayerRoom(activeRoom, fillBots);
+      } catch (err) {
+        const msg = formatFirestoreActionError(
+          err,
+          'Could not start this online match yet. Please tap Retry Start.'
+        );
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
     },
-    [activeRoom, user]
+    [activeRoom, user, showToast]
+  );
+
+  const addWaitingRoomBot = useCallback(
+    async (preferredColor?: PlayerColor) => {
+      if (!activeRoom || !user || activeRoom.status !== 'waiting' || activeRoom.hostUid !== user.uid) {
+        return;
+      }
+      try {
+        await addBotToWaitingRoom(activeRoom, preferredColor);
+      } catch (err) {
+        showToast(formatFirestoreActionError(err, 'Could not add bot seat right now.'), 'error');
+      }
+    },
+    [activeRoom, user, showToast]
+  );
+
+  const removeWaitingRoomBot = useCallback(
+    async (botUid: string) => {
+      if (!activeRoom || !user || activeRoom.status !== 'waiting' || activeRoom.hostUid !== user.uid) {
+        return;
+      }
+      try {
+        await removeBotFromWaitingRoom(activeRoom, botUid);
+      } catch (err) {
+        showToast(formatFirestoreActionError(err, 'Could not remove bot seat right now.'), 'error');
+      }
+    },
+    [activeRoom, user, showToast]
+  );
+
+  const updateWaitingRoomNoMercyConfig = useCallback(
+    async (nextNoMercy: NoMercyConfig) => {
+      if (!activeRoom || !user || activeRoom.status !== 'waiting' || activeRoom.hostUid !== user.uid) {
+        return;
+      }
+      try {
+        await updateWaitingRoomNoMercy(activeRoom, nextNoMercy);
+      } catch (err) {
+        showToast(formatFirestoreActionError(err, 'Could not update No Mercy deck right now.'), 'error');
+      }
+    },
+    [activeRoom, user, showToast]
   );
 
   const submitMultiplayerTurn = useCallback(
@@ -2324,6 +3125,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       winnerUid: string;
       lastActionText: string;
       turnCount: number;
+      noMercyState?: NoMercyRoomState;
     }) => {
       if (!activeRoom) return;
       await updateMultiplayerTurn(activeRoom.id, payload);
@@ -2405,6 +3207,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActiveTab('lobby');
   }, [activeRoom, user, replacePinnedActiveRoomId, unpinActiveRoomId, profile.displayName, showToast]);
 
+  const cancelRoomConnection = useCallback(() => {
+    const staleId = activeRoomId;
+    if (user && staleId) {
+      const knownPlaying =
+        (activeRoom?.id === staleId && activeRoom.status === 'playing') ||
+        pinnedRoomDocs[staleId]?.status === 'playing';
+      if (!knownPlaying) {
+        unpinActiveRoomId(user.uid, staleId);
+      }
+    }
+    setActiveRoomId(null);
+    setActiveRoom(null);
+    setRoomMessages([]);
+    setActiveTab('lobby');
+  }, [activeRoomId, activeRoom, pinnedRoomDocs, user, unpinActiveRoomId]);
+
   const rematchOnlineRoom = useCallback(
     async (finishedRoom: RoomDoc) => {
       if (!user) {
@@ -2420,6 +3238,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               mode: finishedRoom.mode,
               maxPlayers: finishedRoom.maxPlayers,
               entryStake: finishedRoom.entryStake,
+              noMercy: finishedRoom.noMercy,
             });
             replacePinnedActiveRoomId(user.uid, code);
             setOfflineMatch(null);
@@ -2434,6 +3253,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             mode: finishedRoom.mode,
             maxPlayers: finishedRoom.maxPlayers,
             entryStake: finishedRoom.entryStake,
+            noMercy: finishedRoom.noMercy,
           });
           replacePinnedActiveRoomId(user.uid, code);
           const freshRoom: RoomDoc = {
@@ -2454,6 +3274,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 avatarId: effectiveProfile.avatarId,
                 avatarFrame: effectiveProfile.avatarFrame,
                 color: 'red',
+                pinSkin: effectiveProfile.pinSkin || 'pin_classic',
+                moveFxId: effectiveProfile.moveFxId || 'move_classic',
+                captureFxId: effectiveProfile.captureFxId || 'capture_classic',
                 isBot: false,
                 elo: effectiveProfile.elo,
               },
@@ -2472,6 +3295,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             winnerUid: '',
             lastActionText: '',
             turnCount: 0,
+            ...(finishedRoom.noMercy ? { noMercy: finishedRoom.noMercy } : {}),
           };
 
           setOfflineMatch(null);
@@ -2510,9 +3334,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [user, profile, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
   );
 
+  const saveOfflineGameSnapshot = useCallback((snapshot: PausedOfflineSnapshot) => {
+    pausedOfflineSnapshotRef.current = snapshot;
+    setPausedOfflineSnapshot(snapshot);
+    try {
+      if (snapshot.status === 'playing') {
+        sessionStorage.setItem(PAUSED_OFFLINE_STORAGE_KEY, JSON.stringify(snapshot));
+      } else {
+        sessionStorage.removeItem(PAUSED_OFFLINE_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const clearOfflineGameSnapshot = useCallback(() => {
+    pausedOfflineSnapshotRef.current = null;
+    setPausedOfflineSnapshot(null);
+    try {
+      sessionStorage.removeItem(PAUSED_OFFLINE_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const pauseOfflineMatchToHome = useCallback(
+    (snapshot: PausedOfflineSnapshot) => {
+      saveOfflineGameSnapshot({ ...snapshot, savedAtMs: Date.now() });
+      setOfflineMatch(null);
+      setActiveTab('lobby');
+      showToast('Match paused — tap Resume on Home anytime.', 'info');
+    },
+    [saveOfflineGameSnapshot, setOfflineMatch, showToast]
+  );
+
+  const resumeOfflineMatch = useCallback(() => {
+    const snap = pausedOfflineSnapshotRef.current;
+    if (!snap || snap.status !== 'playing') return;
+    setActiveRoomId(null);
+    setActiveRoom(null);
+    setOfflineMatch(snap.config);
+    setActiveTab('play');
+  }, [setOfflineMatch]);
+
   const launchOfflinePractice = useCallback(
     (config: OfflineMatchConfig) => {
       const run = () => {
+        clearOfflineGameSnapshot();
         setActiveRoomId(null);
         setActiveRoom(null);
         setOfflineMatch(config);
@@ -2553,13 +3421,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       run();
     },
-    [user, guardSingleActiveMatch]
+    [user, guardSingleActiveMatch, clearOfflineGameSnapshot, setOfflineMatch]
   );
 
   const closeOfflineMatch = useCallback(() => {
+    clearOfflineGameSnapshot();
     setOfflineMatch(null);
     setActiveTab('lobby');
-  }, []);
+  }, [clearOfflineGameSnapshot, setOfflineMatch]);
 
   // =========================================================================
   // LEADERBOARD & TOURNAMENTS
@@ -2981,7 +3850,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? 300
           : placementId === 'daily_bonus_coins'
             ? 250
-            : 0;
+            : placementId === 'match_consolation'
+              ? 150
+              : 0;
       const bonusGems = placementId === 'bonus_gems' ? 5 : 0;
       const bonusTickets = placementId === 'free_tournament_ticket' ? 1 : 0;
       const bonusRerollTokens = placementId === 'reroll_token' ? 1 : 0;
@@ -3099,11 +3970,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authReady,
       signingIn,
       isSignedIn: Boolean(user),
+      isSuperUser,
+      adminRole,
+      adminPermissions,
+      hasAdminPermission,
       presenceNowMs,
       profile,
       wallet,
       activeTab,
       setActiveTab,
+      arenaMode,
+      setArenaMode,
+      atelierSection,
+      setAtelierSection,
       soundMuted,
       toggleSoundMuted,
       backdropThemeId,
@@ -3138,16 +4017,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       rejoinActiveRoom,
       setMySeatAutoPlay,
       hostStartRoom,
+      addWaitingRoomBot,
+      removeWaitingRoomBot,
+      updateWaitingRoomNoMercyConfig,
       submitMultiplayerTurn,
       sendChat,
       exitActiveRoom,
+      cancelRoomConnection,
       forfeitActiveRoom,
       rematchOnlineRoom,
       pendingDeepLinkRoomCode,
       clearPendingDeepLinkRoom,
       offlineMatch,
+      pausedOfflineSnapshot,
       launchOfflinePractice,
       closeOfflineMatch,
+      saveOfflineGameSnapshot,
+      pauseOfflineMatchToHome,
+      clearOfflineGameSnapshot,
+      resumeOfflineMatch,
       leaderboard,
       refreshLeaderboard,
       tournaments,
@@ -3172,6 +4060,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       maybeShowInterstitialAfterMatch,
       doubleSummaryCoinsWithAd,
       matchesSinceLastInterstitial,
+      superUserGrantResources,
+      superUserUnlockAllCosmetics,
+      superUserResetDailyState,
+      superUserSetLeaguePreset,
+      superUserTogglePublicVisibility,
+      superUserListRoles,
+      superUserGrantAccess,
+      superUserRevokeAccess,
       toast,
       showToast,
     }),
@@ -3179,10 +4075,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       user,
       authReady,
       signingIn,
+      isSuperUser,
+      adminRole,
+      adminPermissions,
+      hasAdminPermission,
       presenceNowMs,
       profile,
       wallet,
       activeTab,
+      arenaMode,
+      setArenaMode,
+      atelierSection,
       soundMuted,
       toggleSoundMuted,
       backdropThemeId,
@@ -3217,16 +4120,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       rejoinActiveRoom,
       setMySeatAutoPlay,
       hostStartRoom,
+      addWaitingRoomBot,
+      removeWaitingRoomBot,
+      updateWaitingRoomNoMercyConfig,
       submitMultiplayerTurn,
       sendChat,
       exitActiveRoom,
+      cancelRoomConnection,
       forfeitActiveRoom,
       rematchOnlineRoom,
       pendingDeepLinkRoomCode,
       clearPendingDeepLinkRoom,
       offlineMatch,
+      pausedOfflineSnapshot,
       launchOfflinePractice,
       closeOfflineMatch,
+      saveOfflineGameSnapshot,
+      pauseOfflineMatchToHome,
+      clearOfflineGameSnapshot,
+      resumeOfflineMatch,
       leaderboard,
       refreshLeaderboard,
       tournaments,
@@ -3251,6 +4163,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       maybeShowInterstitialAfterMatch,
       doubleSummaryCoinsWithAd,
       matchesSinceLastInterstitial,
+      superUserGrantResources,
+      superUserUnlockAllCosmetics,
+      superUserResetDailyState,
+      superUserSetLeaguePreset,
+      superUserTogglePublicVisibility,
+      superUserListRoles,
+      superUserGrantAccess,
+      superUserRevokeAccess,
       toast,
       showToast,
     ]

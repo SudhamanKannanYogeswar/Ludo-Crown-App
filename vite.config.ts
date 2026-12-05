@@ -10,8 +10,53 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'dev-sw-killswitch',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const reqPath = (req.url || '').split('?')[0];
+            if (reqPath === '/sw.js' || reqPath === '/dev-sw.js') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+              res.end(`
+                self.addEventListener('install', () => { self.skipWaiting(); });
+                self.addEventListener('activate', (event) => {
+                  event.waitUntil((async () => {
+                    try {
+                      const keys = await caches.keys();
+                      await Promise.all(
+                        keys
+                          .filter((k) => k.includes('workbox') || k.includes('precache') || k.includes('sw'))
+                          .map((k) => caches.delete(k))
+                      );
+                    } catch {}
+                    let unregistered = false;
+                    try {
+                      unregistered = await self.registration.unregister();
+                    } catch {}
+                    if (unregistered) {
+                      try {
+                        const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+                        for (const client of clients) {
+                          if ('navigate' in client && client.url) {
+                            client.navigate(client.url).catch(() => {});
+                          }
+                        }
+                      } catch {}
+                    }
+                  })());
+                });
+              `);
+              return;
+            }
+            next();
+          });
+        },
+      },
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -55,12 +100,40 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/__\/auth/, /^\/__\/firebase/, /^\/api/, /^\/privacy\.html/],
+          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}'],
+          navigateFallbackDenylist: [
+            /^\/__\/auth/,
+            /^\/__\/firebase/,
+            /^\/api/,
+            /^\/privacy\.html/,
+            /^\/app-ads\.txt$/,
+            /^\/\.well-known\//,
+            /^\/__aistudio_internal_control_plane/,
+            /^\/assets\//,
+            /^\/fx-packs\//,
+            /^\/sw\.js$/,
+            /^\/dev-sw\.js$/,
+          ],
           cleanupOutdatedCaches: true,
-          skipWaiting: true,
-          clientsClaim: true,
+          skipWaiting: false,
+          clientsClaim: false,
           runtimeCaching: [
+            {
+              urlPattern: ({ url }) =>
+                url.origin === self.location.origin &&
+                /\.(?:png|jpg|jpeg|webp)$/i.test(url.pathname),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'local-artwork-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -92,8 +165,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

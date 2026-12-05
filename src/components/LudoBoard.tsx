@@ -12,7 +12,20 @@ import {
   YARD_SLOTS,
 } from '../game/ludoEngine';
 import { tabletopAudio } from '../game/sound';
-import { PlayerColor, TokenPositions } from '../types';
+import { FEATURE_FLAGS } from '../config/featureFlags';
+import { resolveFxWithFallback } from '../services/fxPackService';
+import { PlayerColor, NoMercyFxEvent, NoMercyRoomState, TokenPositions } from '../types';
+import { HeroFxCanvasHandle, HeroFxCanvasOverlay } from './HeroFxCanvasOverlay';
+import { CaptureFinisherLayer, MoveFxTrailLayer } from './HeroFxSvgOverlays';
+import { ActivePowerTargeting } from './NoMercyPowerHud';
+import { NoMercyBoardFx } from './NoMercyBoardFx';
+import { PinSkinEmblem } from './PinSkinEmblem';
+
+export interface SeatCosmeticConfig {
+  pinSkin?: string;
+  moveFxId?: string;
+  captureFxId?: string;
+}
 
 interface LudoBoardProps {
   tokens: TokenPositions;
@@ -24,8 +37,13 @@ interface LudoBoardProps {
   canInteract: boolean;
   boardThemeId: string;
   diceValue?: number;
+  seatCosmetics?: Partial<Record<PlayerColor, SeatCosmeticConfig>>;
   onSelectToken: (tokenIndex: number) => void;
   onAnimatingChange?: (animating: boolean) => void;
+  noMercyState?: NoMercyRoomState;
+  activeTargeting?: ActivePowerTargeting | null;
+  onNoMercyPinSelect?: (color: PlayerColor, tokenIndex: number) => void;
+  onNoMercyTrackSelect?: (trackIdx: number) => void;
 }
 
 interface RenderedToken {
@@ -62,6 +80,40 @@ interface BurstState {
   col: number;
   color: PlayerColor;
   kind?: 'capture' | 'home' | 'ripple';
+  accentColor?: string;
+}
+
+interface MoveFxTrailState {
+  style: 'flame' | 'portal' | 'bolt' | 'energy' | 'warp';
+  primary: string;
+  secondary: string;
+  glow: string;
+  core: string;
+  points: [number, number][];
+  progress: number;
+  afterburnerScale: number;
+  smokePuffs: boolean;
+  smokeColor: string;
+  particleCount: number;
+}
+
+interface CaptureFinisherState {
+  fromRow: number;
+  fromCol: number;
+  toRow: number;
+  toCol: number;
+  progress: number;
+  delivery: 'projectile' | 'beam' | 'shield_ricochet' | 'fallback_burst';
+  arcHeight: number;
+  showReticle: boolean;
+  primary: string;
+  secondary: string;
+  glow: string;
+  core: string;
+  rayCount: number;
+  shockwaveRadius: number;
+  smokePlume: boolean;
+  shrapnelCount: number;
 }
 
 function cloneTokens(t: TokenPositions): TokenPositions {
@@ -100,8 +152,13 @@ export function LudoBoard({
   canInteract,
   boardThemeId,
   diceValue = 0,
+  seatCosmetics,
   onSelectToken,
   onAnimatingChange,
+  noMercyState,
+  activeTargeting,
+  onNoMercyPinSelect,
+  onNoMercyTrackSelect,
 }: LudoBoardProps) {
   const theme = getBoardThemeById(boardThemeId);
   const CELL = 40;
@@ -111,12 +168,25 @@ export function LudoBoard({
   const [retreatTrail, setRetreatTrail] = useState<TrailState | null>(null);
   const [captureBurst, setCaptureBurst] = useState<BurstState | null>(null);
   const [stepRipple, setStepRipple] = useState<BurstState | null>(null);
+  const [moveFxTrail, setMoveFxTrail] = useState<MoveFxTrailState | null>(null);
+  const [captureFinisher, setCaptureFinisher] = useState<CaptureFinisherState | null>(null);
+  const [boardShake, setBoardShake] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [nmFxActive, setNmFxActive] = useState<NoMercyFxEvent | null>(null);
+  const lastNmFxIdRef = useRef<number | null>(noMercyState?.lastFx?.id ?? null);
+  const nmFxClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nmFxShakeTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const latestNmFxRef = useRef<NoMercyFxEvent | undefined>(noMercyState?.lastFx);
+  latestNmFxRef.current = noMercyState?.lastFx;
+  const incomingNmFxId = noMercyState?.lastFx?.id ?? null;
 
   const tokensRef = useRef<TokenPositions>(tokens);
   tokensRef.current = tokens;
+  const seatCosmeticsRef = useRef(seatCosmetics);
+  seatCosmeticsRef.current = seatCosmetics;
   const prevTokensRef = useRef<TokenPositions>(cloneTokens(tokens));
   const animRunIdRef = useRef(0);
   const rafRef = useRef<number | null>(null);
+  const fxCanvasRef = useRef<HeroFxCanvasHandle | null>(null);
   const onAnimChangeRef = useRef(onAnimatingChange);
   onAnimChangeRef.current = onAnimatingChange;
 
@@ -125,17 +195,59 @@ export function LudoBoard({
     [tokens]
   );
 
+  // Trigger No Mercy FX strictly on NEW primitive fx.id so intermediate Firestore snapshots NEVER cancel auto-expire!
+  useEffect(() => {
+    const fx = latestNmFxRef.current;
+    if (!fx || incomingNmFxId === null || incomingNmFxId === lastNmFxIdRef.current) return;
+    lastNmFxIdRef.current = incomingNmFxId;
+
+    if (nmFxClearTimerRef.current) {
+      clearTimeout(nmFxClearTimerRef.current);
+      nmFxClearTimerRef.current = null;
+    }
+    nmFxShakeTimersRef.current.forEach((t) => clearTimeout(t));
+    nmFxShakeTimersRef.current = [];
+
+    setNmFxActive(fx);
+
+    // Tactile micro-shake on heavy impact powers
+    if (
+      fx.powerId === 'lightning_strike' ||
+      fx.powerId === 'storm_strike' ||
+      fx.powerId === 'instant_kill' ||
+      fx.powerId === 'cluster_grenade'
+    ) {
+      setBoardShake({ x: -3, y: 2 });
+      nmFxShakeTimersRef.current.push(
+        setTimeout(() => setBoardShake({ x: 3, y: -2 }), 55),
+        setTimeout(() => setBoardShake({ x: -2, y: 1 }), 110),
+        setTimeout(() => setBoardShake({ x: 0, y: 0 }), 170)
+      );
+    }
+
+    const durationMs =
+      fx.powerId === 'lightning_strike' || fx.powerId === 'storm_strike' ? 760 : 900;
+
+    nmFxClearTimerRef.current = setTimeout(() => {
+      setNmFxActive((prev) => (prev?.id === fx.id ? null : prev));
+      nmFxClearTimerRef.current = null;
+    }, durationMs);
+  }, [incomingNmFxId]);
+
   useEffect(() => {
     if (!canInteract) {
       setHoveredTokenIdx(null);
     }
   }, [canInteract, currentTurnColor, movableTokenIndices]);
 
-  // Cancel any stray RAF and clear animating lock when the board component unmounts
+  // Cancel any stray RAF / FX timers and clear animating lock when the board component unmounts
   useEffect(() => {
     return () => {
       animRunIdRef.current++;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (nmFxClearTimerRef.current) clearTimeout(nmFxClearTimerRef.current);
+      nmFxShakeTimersRef.current.forEach((t) => clearTimeout(t));
+      fxCanvasRef.current?.clearAll();
       onAnimChangeRef.current?.(false);
     };
   }, []);
@@ -172,13 +284,17 @@ export function LudoBoard({
       return;
     }
 
-    if (totalChanged > 4 || movers.length !== 1) {
+    if (totalChanged > 4 || movers.length !== 1 || movers[0].to - movers[0].from > 12) {
       animRunIdRef.current++;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       setAnimOverrides({});
       setRetreatTrail(null);
       setCaptureBurst(null);
       setStepRipple(null);
+      setMoveFxTrail(null);
+      setCaptureFinisher(null);
+      setBoardShake({ x: 0, y: 0 });
+      fxCanvasRef.current?.clearAll();
       onAnimChangeRef.current?.(false);
       return;
     }
@@ -257,15 +373,54 @@ export function LudoBoard({
         }
       }
 
-      // Phase 1: Crisp, buoyant square-by-square hop so every single tile jump is unmistakable
+      // Phase 1: Crisp, buoyant square-by-square hop + optional Hero Move FX trail (3-tier fallback)
       const isDeployment = mover.from === -1 && mover.to === 0;
       const hopDuration = isDeployment ? 320 : 195;
       const peakLift = isDeployment ? 30 : 20;
+
+      const moverCosmetics = seatCosmeticsRef.current?.[mover.color];
+      const moveFxRes = resolveFxWithFallback('move', moverCosmetics?.moveFxId);
+      const moverColorMeta = PLAYER_COLOR_META[mover.color];
+      const activeMoveTrailStyle: MoveFxTrailState['style'] | null =
+        moveFxRes.tier === 1
+          ? moveFxRes.pack.moveFx?.trailStyle || 'flame'
+          : moveFxRes.tier === 2
+            ? moveFxRes.fallbackCategory === 'warp'
+              ? 'warp'
+              : 'energy'
+            : null;
+      const activeMovePalette =
+        moveFxRes.tier === 1
+          ? moveFxRes.pack.palette
+          : moveFxRes.tier === 2
+            ? {
+                primary: moveFxRes.catalogItem?.swatchPrimary || moverColorMeta.fill,
+                secondary: moveFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
+                glow: moveFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
+                core: '#FFFFFF',
+              }
+            : null;
+
+      const trailHistory: [number, number][] = forwardCoords.length > 0 ? [forwardCoords[0]] : [];
+
+      // Ignite the starting tile immediately when moving with Hero FX
+      if (activeMoveTrailStyle && activeMovePalette && forwardCoords.length > 1) {
+        const [startR, startC] = forwardCoords[0];
+        fxCanvasRef.current?.emitStepTileEffect(
+          (startC + 0.5) * CELL,
+          (startR + 0.5) * CELL,
+          activeMoveTrailStyle,
+          activeMovePalette,
+          1.05
+        );
+      }
 
       for (let seg = 0; seg < forwardCoords.length - 1; seg++) {
         if (isCancelled()) return;
         const [r0, c0] = forwardCoords[seg];
         const [r1, c1] = forwardCoords[seg + 1];
+        const vx = (c1 - c0) * CELL;
+        const vy = (r1 - r0) * CELL;
 
         await animateFrameLoop(hopDuration, (t) => {
           const eased = 1 - Math.pow(1 - t, 2);
@@ -285,17 +440,62 @@ export function LudoBoard({
               isRetreating: false,
             },
           });
+
+          if (activeMoveTrailStyle && activeMovePalette) {
+            const mf = moveFxRes.tier === 1 ? moveFxRes.pack.moveFx : undefined;
+            setMoveFxTrail({
+              style: activeMoveTrailStyle,
+              primary: activeMovePalette.primary,
+              secondary: activeMovePalette.secondary,
+              glow: activeMovePalette.glow,
+              core: activeMovePalette.core,
+              points: [...trailHistory.slice(-4), [row, col]],
+              progress: t,
+              afterburnerScale: mf?.afterburnerScale ?? 1.35,
+              smokePuffs: mf?.smokePuffs ?? activeMoveTrailStyle === 'flame',
+              smokeColor: mf?.smokeColor ?? '#E2E8F0',
+              particleCount: mf?.particleCount ?? 8,
+            });
+
+            fxCanvasRef.current?.emitMoveTrailBurst(
+              (col + 0.5) * CELL,
+              (row + 0.5) * CELL - hopLift * 0.35,
+              vx,
+              vy,
+              activeMoveTrailStyle,
+              activeMovePalette,
+              1.05
+            );
+          }
         });
 
         if (isCancelled()) return;
+        trailHistory.push([r1, c1]);
         tabletopAudio.playHopStep(seg);
+
+        // Leave persistent fire / portal vortex / electric static on every stepped tile!
+        if (activeMoveTrailStyle && activeMovePalette) {
+          fxCanvasRef.current?.emitStepTileEffect(
+            (c1 + 0.5) * CELL,
+            (r1 + 0.5) * CELL,
+            activeMoveTrailStyle,
+            activeMovePalette,
+            1.1
+          );
+        }
+
         setStepRipple({
           id: performance.now() + seg,
           row: r1,
           col: c1,
           color: mover.color,
           kind: 'ripple',
+          accentColor: activeMovePalette?.primary,
         });
+      }
+
+      if (!isCancelled()) {
+        setMoveFxTrail(null);
       }
 
       // Celebratory star burst when reaching Home Finish (step 56)
@@ -311,9 +511,119 @@ export function LudoBoard({
         await waitMs(440);
       }
 
-      // Phase 2: Capture impact burst + trace backward box-by-box to home yard
+      // Phase 2: Hero Capture Finisher FX (Tier 1 remote / Tier 2 built-in / Tier 3 classic) + trace backward to yard
       if (captured.length > 0 && !isCancelled()) {
         const [impactRow, impactCol] = forwardCoords[forwardCoords.length - 1];
+        const [rawLaunchRow, rawLaunchCol] =
+          forwardCoords.length >= 2
+            ? forwardCoords[forwardCoords.length - 2]
+            : [Math.max(0, impactRow - 1.5), Math.max(0, impactCol - 1.5)];
+        const capFxRes = resolveFxWithFallback('capture', moverCosmetics?.captureFxId);
+
+        if (capFxRes.tier === 1 || capFxRes.tier === 2) {
+          const delivery: CaptureFinisherState['delivery'] =
+            capFxRes.tier === 1
+              ? capFxRes.pack.captureFx?.delivery || 'projectile'
+              : 'fallback_burst';
+          const finisherPalette =
+            capFxRes.tier === 1
+              ? capFxRes.pack.palette
+              : {
+                  primary: capFxRes.catalogItem?.swatchPrimary || moverColorMeta.fill,
+                  secondary: capFxRes.catalogItem?.swatchSecondary || '#FFE033',
+                  glow: capFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
+                  core: '#FFFFFF',
+                };
+          const finisherDuration =
+            capFxRes.tier === 1 ? Math.min(600, Math.max(220, capFxRes.pack.durationMs)) : 240;
+          const arcHeight = capFxRes.tier === 1 ? capFxRes.pack.captureFx?.arcHeight ?? 34 : 18;
+          const showReticle = capFxRes.tier === 1 ? Boolean(capFxRes.pack.captureFx?.showReticle) : true;
+          const cf = capFxRes.tier === 1 ? capFxRes.pack.captureFx : undefined;
+          const maxShakePx = cf?.boardShakePx ?? 2.5;
+
+          const x1 = (rawLaunchCol + 0.5) * CELL;
+          const y1 = (rawLaunchRow + 0.5) * CELL;
+          const x2 = (impactCol + 0.5) * CELL;
+          const y2 = (impactRow + 0.5) * CELL;
+          let impactedTriggered = false;
+
+          await animateFrameLoop(finisherDuration, (t) => {
+            setCaptureFinisher({
+              fromRow: rawLaunchRow,
+              fromCol: rawLaunchCol,
+              toRow: impactRow,
+              toCol: impactCol,
+              progress: t,
+              delivery,
+              arcHeight,
+              showReticle,
+              primary: finisherPalette.primary,
+              secondary: finisherPalette.secondary,
+              glow: finisherPalette.glow,
+              core: finisherPalette.core,
+              rayCount: cf?.rayCount ?? 10,
+              shockwaveRadius: cf?.shockwaveRadius ?? 42,
+              smokePlume: cf?.smokePlume ?? delivery === 'projectile',
+              shrapnelCount: cf?.shrapnelCount ?? 8,
+            });
+
+            if (delivery === 'projectile' && t <= 0.56) {
+              const ft = t / 0.56;
+              const px = x1 + (x2 - x1) * ft;
+              const py = y1 - 8 + (y2 - y1) * ft - Math.sin(ft * Math.PI) * arcHeight;
+              fxCanvasRef.current?.emitCaptureFlightSpark(px, py, delivery, finisherPalette, 1.05);
+            } else if (delivery === 'shield_ricochet') {
+              const out = t <= 0.52;
+              const u = out ? t / 0.52 : (t - 0.52) / 0.48;
+              const sx = out ? x1 + (x2 - x1) * u : x2 + (x1 - x2) * u;
+              const sy = (out ? y1 + (y2 - y1) * u : y2 + (y1 - y2) * u) - Math.sin(u * Math.PI) * arcHeight;
+              fxCanvasRef.current?.emitCaptureFlightSpark(sx, sy - 10, delivery, finisherPalette, 1.05);
+            } else if (delivery === 'beam' && t >= 0.25 && t <= 0.82) {
+              fxCanvasRef.current?.emitCaptureFlightSpark(x2, y2 - 10, delivery, finisherPalette, 1.05);
+            }
+
+            const impactMoment =
+              (delivery === 'projectile' && t >= 0.56) ||
+              (delivery === 'shield_ricochet' && t >= 0.5) ||
+              (delivery === 'beam' && t >= 0.28) ||
+              (delivery === 'fallback_burst' && t >= 0.2);
+            if (impactMoment && !impactedTriggered) {
+              impactedTriggered = true;
+              fxCanvasRef.current?.emitCaptureImpact(x2, y2, delivery, finisherPalette, 1.15);
+            }
+
+            // Subtle crisp micro-shake at moment of blast / beam lock / shield bounce
+            const impactWindow =
+              delivery === 'projectile'
+                ? t > 0.56
+                  ? (t - 0.56) / 0.44
+                  : 0
+                : delivery === 'shield_ricochet'
+                  ? t > 0.45 && t < 0.78
+                    ? (t - 0.45) / 0.33
+                    : 0
+                  : t > 0.28 && t < 0.82
+                    ? (t - 0.28) / 0.54
+                    : 0;
+
+            if (impactWindow > 0) {
+              const decay = 1 - impactWindow;
+              setBoardShake({
+                x: Math.sin(t * Math.PI * 14) * maxShakePx * decay,
+                y: Math.cos(t * Math.PI * 12) * maxShakePx * 0.7 * decay,
+              });
+            } else {
+              setBoardShake({ x: 0, y: 0 });
+            }
+          });
+
+          if (!isCancelled()) {
+            setCaptureFinisher(null);
+            setBoardShake({ x: 0, y: 0 });
+          }
+        }
+
+        if (isCancelled()) return;
         tabletopAudio.playCapture();
         setCaptureBurst({
           id: performance.now(),
@@ -321,6 +631,12 @@ export function LudoBoard({
           col: impactCol,
           color: mover.color,
           kind: 'capture',
+          accentColor:
+            capFxRes.tier === 1
+              ? capFxRes.pack.palette.primary
+              : capFxRes.tier === 2
+                ? capFxRes.catalogItem?.swatchPrimary
+                : undefined,
         });
 
         await animateFrameLoop(210, (t) => {
@@ -407,6 +723,9 @@ export function LudoBoard({
           setAnimOverrides({});
           setRetreatTrail(null);
           setCaptureBurst(null);
+          setMoveFxTrail(null);
+          setCaptureFinisher(null);
+          setBoardShake({ x: 0, y: 0 });
           onAnimChangeRef.current?.(false);
         }
       }
@@ -571,6 +890,13 @@ export function LudoBoard({
     const meta = PLAYER_COLOR_META[color];
     const isActiveTurn = currentTurnColor === color;
     const isPresent = activeColors.includes(color);
+    const isEliminated = Boolean(noMercyState?.eliminated?.[color]);
+    const isFrozen = Boolean((noMercyState?.frozenTurns?.[color] || 0) > 0);
+    const isCrownedLeader = Boolean(
+      noMercyState?.variant === 'chase_leader' &&
+        noMercyState.leaderPhaseActive &&
+        noMercyState.leaderColor === color
+    );
     const isMyYard = myColor === color;
     const x = originCol * CELL;
     const y = originRow * CELL;
@@ -578,7 +904,7 @@ export function LudoBoard({
     const yardName = playerNames?.[color];
 
     return (
-      <g key={`yard-${color}`} opacity={isPresent ? 1 : 0.45}>
+      <g key={`yard-${color}`} opacity={!isPresent ? 0.45 : isEliminated ? 0.32 : 1}>
         {/* Vivid classic solid colored yard base */}
         <rect
           x={x}
@@ -586,8 +912,8 @@ export function LudoBoard({
           width={size}
           height={size}
           fill={`url(#yard-grad-${color})`}
-          stroke={theme.yardStroke}
-          strokeWidth={1.8}
+          stroke={isCrownedLeader ? '#FACC15' : isFrozen ? '#38BDF8' : theme.yardStroke}
+          strokeWidth={isCrownedLeader || isFrozen ? 3 : 1.8}
         />
 
         {/* Edition-specific subtle decorative corner motif */}
@@ -733,21 +1059,52 @@ export function LudoBoard({
             </g>
           );
         })}
+
+        {isEliminated && (
+          <g transform={`translate(${x + size / 2}, ${y + size / 2})`}>
+            <rect
+              x={-48}
+              y={-15}
+              width={96}
+              height={30}
+              rx={10}
+              fill="rgba(15,23,42,0.9)"
+              stroke="#F43F5E"
+              strokeWidth={2.2}
+            />
+            <text
+              x={0}
+              y={5}
+              textAnchor="middle"
+              fill="#FDA4AF"
+              fontSize="12.5"
+              fontWeight="900"
+              fontFamily="Outfit, system-ui, sans-serif"
+            >
+              KO · OUT
+            </text>
+          </g>
+        )}
       </g>
     );
   };
 
   return (
     <div
-      className="relative w-full h-full aspect-square mx-auto rounded-[22px] p-[8px] sm:p-[11px] shadow-[0_18px_48px_rgba(6,18,64,0.52)] select-none transition-all duration-300"
+      className="relative w-full h-full aspect-square mx-auto rounded-[22px] p-[8px] sm:p-[11px] shadow-[0_18px_48px_rgba(6,18,64,0.52)] select-none transition-shadow duration-300"
       style={{
         background: theme.outerBezelGradient,
+        transform:
+          boardShake.x !== 0 || boardShake.y !== 0
+            ? `translate3d(${boardShake.x.toFixed(2)}px, ${boardShake.y.toFixed(2)}px, 0)`
+            : undefined,
       }}
     >
       <div
         className="w-full h-full rounded-[16px] p-[4px] shadow-inner transition-colors duration-300"
         style={{ backgroundColor: theme.frameBg }}
       >
+        <div className="relative w-full h-full">
         <svg
           viewBox="0 0 600 600"
           className="w-full h-full block overflow-visible"
@@ -1008,6 +1365,23 @@ export function LudoBoard({
             </g>
           )}
 
+          {/* Hero Move FX Trail Overlay (Shared v2 Choreography Renderer) */}
+          {moveFxTrail && moveFxTrail.points.length >= 2 && (
+            <MoveFxTrailLayer
+              style={moveFxTrail.style}
+              pointsPx={moveFxTrail.points.map(([r, c]) => [(c + 0.5) * CELL, (r + 0.5) * CELL])}
+              progress={moveFxTrail.progress}
+              primary={moveFxTrail.primary}
+              secondary={moveFxTrail.secondary}
+              glow={moveFxTrail.glow}
+              core={moveFxTrail.core}
+              afterburnerScale={moveFxTrail.afterburnerScale}
+              smokePuffs={moveFxTrail.smokePuffs}
+              smokeColor={moveFxTrail.smokeColor}
+              particleCount={moveFxTrail.particleCount}
+            />
+          )}
+
           {/* Crisp Tile Landing Ripple on each Hop */}
           {stepRipple && (
             <g
@@ -1020,11 +1394,31 @@ export function LudoBoard({
                 cy={0}
                 r={14}
                 fill="none"
-                stroke={PLAYER_COLOR_META[stepRipple.color].fill}
+                stroke={stepRipple.accentColor || PLAYER_COLOR_META[stepRipple.color].fill}
                 strokeWidth={3.5}
                 className="animate-tile-ripple"
               />
             </g>
+          )}
+
+          {/* Capture Finisher FX Overlay (Shared v2 Choreography Renderer) */}
+          {captureFinisher && (
+            <CaptureFinisherLayer
+              fromPx={[(captureFinisher.fromCol + 0.5) * CELL, (captureFinisher.fromRow + 0.5) * CELL]}
+              toPx={[(captureFinisher.toCol + 0.5) * CELL, (captureFinisher.toRow + 0.5) * CELL]}
+              progress={captureFinisher.progress}
+              delivery={captureFinisher.delivery}
+              arcHeight={captureFinisher.arcHeight}
+              showReticle={captureFinisher.showReticle}
+              primary={captureFinisher.primary}
+              secondary={captureFinisher.secondary}
+              glow={captureFinisher.glow}
+              core={captureFinisher.core}
+              rayCount={captureFinisher.rayCount}
+              shockwaveRadius={captureFinisher.shockwaveRadius}
+              smokePlume={captureFinisher.smokePlume}
+              shrapnelCount={captureFinisher.shrapnelCount}
+            />
           )}
 
           {/* Capture / Home Finish Starburst Shockwave */}
@@ -1040,7 +1434,7 @@ export function LudoBoard({
                   cy={0}
                   r={18}
                   fill={captureBurst.kind === 'home' ? 'rgba(43,226,114,0.42)' : 'rgba(255,210,38,0.45)'}
-                  stroke="#FFE44D"
+                  stroke={captureBurst.accentColor || '#FFE44D'}
                   strokeWidth={4}
                 />
                 {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
@@ -1050,14 +1444,140 @@ export function LudoBoard({
                       y1={-12}
                       x2={0}
                       y2={-26}
-                      stroke={deg % 90 === 0 ? '#FFE44D' : '#FFFFFF'}
+                      stroke={deg % 90 === 0 ? captureBurst.accentColor || '#FFE44D' : '#FFFFFF'}
                       strokeWidth={3}
                       strokeLinecap="round"
                     />
-                    <circle cx={0} cy={-29} r={2.8} fill="#FFE44D" />
+                    <circle cx={0} cy={-29} r={2.8} fill={captureBurst.accentColor || '#FFE44D'} />
                   </g>
                 ))}
               </g>
+            </g>
+          )}
+
+          {/* No Mercy Mystery Boxes (? Crates), Barricade Walls & Track Targeting Layer */}
+          {noMercyState && (
+            <g>
+              {noMercyState.mysteryTiles.map((tIdx) => {
+                const coord = MAIN_TRACK[tIdx];
+                if (!coord) return null;
+                const cx = (coord[1] + 0.5) * CELL;
+                const cy = (coord[0] + 0.5) * CELL;
+                return (
+                  <g
+                    key={`nm-crate-${tIdx}`}
+                    transform={`translate(${cx}, ${cy})`}
+                    className="pointer-events-none"
+                  >
+                    <g className="animate-nm-crate">
+                      <rect
+                        x={-13}
+                        y={-13}
+                        width={26}
+                        height={26}
+                        rx={7}
+                        fill="#1E1B4B"
+                        stroke="#FACC15"
+                        strokeWidth={2.4}
+                      />
+                      <rect
+                        x={-9}
+                        y={-9}
+                        width={18}
+                        height={18}
+                        rx={4}
+                        fill="#F59E0B"
+                      />
+                      <text
+                        x={0}
+                        y={5}
+                        textAnchor="middle"
+                        fill="#111827"
+                        fontSize="14"
+                        fontWeight="900"
+                        fontFamily="Outfit, system-ui, sans-serif"
+                      >
+                        ?
+                      </text>
+                    </g>
+                  </g>
+                );
+              })}
+
+              {noMercyState.walls.map((wall) => {
+                const coord = MAIN_TRACK[wall.trackIdx];
+                if (!coord) return null;
+                const cx = (coord[1] + 0.5) * CELL;
+                const cy = (coord[0] + 0.5) * CELL;
+                const wallMeta = PLAYER_COLOR_META[wall.ownerColor];
+                return (
+                  <g
+                    key={wall.id}
+                    transform={`translate(${cx}, ${cy})`}
+                    className="pointer-events-none"
+                  >
+                    <rect
+                      x={-17}
+                      y={-17}
+                      width={34}
+                      height={34}
+                      rx={7}
+                      fill="rgba(15, 23, 42, 0.85)"
+                      stroke={wallMeta.fill}
+                      strokeWidth={2.8}
+                    />
+                    <line x1={-12} y1={-6} x2={12} y2={-6} stroke="#94A3B8" strokeWidth={2.2} />
+                    <line x1={-12} y1={2} x2={12} y2={2} stroke="#94A3B8" strokeWidth={2.2} />
+                    <line x1={-12} y1={10} x2={12} y2={10} stroke="#94A3B8" strokeWidth={2.2} />
+                    <circle cx={12} cy={-12} r={7.5} fill={wallMeta.fill} stroke="#0F172A" strokeWidth={1.5} />
+                    <text
+                      x={12}
+                      y={-8.5}
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontSize="9"
+                      fontWeight="900"
+                    >
+                      {wall.turnsRemaining}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {activeTargeting?.stage === 'pick_track_tile' &&
+                onNoMercyTrackSelect &&
+                MAIN_TRACK.map(([r, c], idx) => {
+                  const disabledForWall =
+                    activeTargeting.powerId === 'blocker_wall' && SAFE_TRACK_INDICES.has(idx);
+                  if (disabledForWall) return null;
+                  const cx = (c + 0.5) * CELL;
+                  const cy = (r + 0.5) * CELL;
+                  return (
+                    <g
+                      key={`nm-target-tile-${idx}`}
+                      transform={`translate(${cx}, ${cy})`}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => onNoMercyTrackSelect(idx)}
+                    >
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={16}
+                        fill={
+                          activeTargeting.powerId === 'cluster_grenade'
+                            ? 'rgba(249,115,22,0.28)'
+                            : 'rgba(56,189,248,0.28)'
+                        }
+                        stroke={
+                          activeTargeting.powerId === 'cluster_grenade' ? '#F97316' : '#38BDF8'
+                        }
+                        strokeWidth={2.2}
+                        strokeDasharray="4 3"
+                        className="animate-nm-reticle"
+                      />
+                    </g>
+                  );
+                })}
             </g>
           )}
 
@@ -1070,14 +1590,37 @@ export function LudoBoard({
             const shadowOpacity = Math.max(0.16, 0.42 - token.hopLift / 65);
             const finalScale = token.scale * token.scaleBoost;
 
+            const isOuterTrackPin = token.step >= 0 && token.step <= 50;
+            const isEnemyTargetPin = Boolean(
+              activeTargeting?.stage === 'pick_enemy_pin' &&
+                token.color !== currentTurnColor &&
+                isOuterTrackPin &&
+                !noMercyState?.eliminated?.[token.color]
+            );
+            const isOwnSwapTargetPin = Boolean(
+              activeTargeting?.stage === 'pick_own_pin' &&
+                token.color === currentTurnColor &&
+                isOuterTrackPin
+            );
+            const isPowerTargetable = isEnemyTargetPin || isOwnSwapTargetPin;
+            const isPinClickable = token.isMovable || isPowerTargetable;
+
+            const tokenFrozen = Boolean(noMercyState && (noMercyState.frozenTurns[token.color] || 0) > 0 && isOuterTrackPin);
+            const hasShieldBuff = Boolean(noMercyState && (noMercyState.shields[token.color] || 0) > 0 && isOuterTrackPin);
+            const hasDodgeBuff = Boolean(noMercyState && (noMercyState.dodges[token.color] || 0) > 0 && isOuterTrackPin);
+
             return (
               <g
                 key={tokenKey(token.color, token.tokenIndex)}
                 transform={`translate(${x}, ${y}) scale(${finalScale})`}
                 style={{
-                  cursor: token.isMovable ? 'pointer' : 'default',
+                  cursor: isPinClickable ? 'pointer' : 'default',
                 }}
                 onClick={() => {
+                  if (isPowerTargetable && onNoMercyPinSelect) {
+                    onNoMercyPinSelect(token.color, token.tokenIndex);
+                    return;
+                  }
                   if (token.isMovable) {
                     setHoveredTokenIdx(null);
                     onSelectToken(token.tokenIndex);
@@ -1095,22 +1638,52 @@ export function LudoBoard({
                 onBlur={() => {
                   if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
                 }}
-                role={token.isMovable ? 'button' : undefined}
-                tabIndex={token.isMovable ? 0 : undefined}
-                aria-label={`${meta.label} pawn ${token.tokenIndex + 1}${token.isMovable ? ' (tap to move)' : ''}`}
+                role={isPinClickable ? 'button' : undefined}
+                tabIndex={isPinClickable ? 0 : undefined}
+                aria-label={`${meta.label} pawn ${token.tokenIndex + 1}${
+                  isPowerTargetable
+                    ? ' (tap to target power)'
+                    : token.isMovable
+                      ? ' (tap to move)'
+                      : ''
+                }`}
                 onKeyDown={(e: React.KeyboardEvent) => {
-                  if (token.isMovable && (e.key === 'Enter' || e.key === ' ')) {
+                  if (!isPinClickable) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    setHoveredTokenIdx(null);
-                    onSelectToken(token.tokenIndex);
+                    if (isPowerTargetable && onNoMercyPinSelect) {
+                      onNoMercyPinSelect(token.color, token.tokenIndex);
+                      return;
+                    }
+                    if (token.isMovable) {
+                      setHoveredTokenIdx(null);
+                      onSelectToken(token.tokenIndex);
+                    }
                   }
                 }}
               >
                 {/* Generous touch target */}
-                {token.isMovable && <circle cx={0} cy={-8} r={29} fill="transparent" />}
+                {isPinClickable && <circle cx={0} cy={-8} r={29} fill="transparent" />}
+
+                {/* Interactive No Mercy Power Target Reticle */}
+                {isPowerTargetable && (
+                  <g className="animate-nm-reticle">
+                    <circle
+                      cx={0}
+                      cy={-14}
+                      r={24}
+                      fill={isEnemyTargetPin ? 'rgba(244,63,94,0.22)' : 'rgba(217,70,239,0.22)'}
+                      stroke={isEnemyTargetPin ? '#F43F5E' : '#E879F9'}
+                      strokeWidth={3}
+                      strokeDasharray="5 3"
+                    />
+                    <line x1={-28} y1={-14} x2={-18} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
+                    <line x1={18} y1={-14} x2={28} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
+                  </g>
+                )}
 
                 {/* Bright pulsing golden ring beneath movable pawns */}
-                {token.isMovable && (
+                {token.isMovable && !activeTargeting && (
                   <g transform="translate(0, 8)">
                     <ellipse
                       cx={0}
@@ -1150,9 +1723,9 @@ export function LudoBoard({
 
                 {/* Larger Glossy Teardrop Map-Pin Token (lifts vertically on hops) */}
                 <g transform={`translate(0, ${-token.hopLift})`}>
-                  <g className={token.isMovable ? 'animate-pawn-ready' : undefined}>
+                  <g className={token.isMovable && !activeTargeting ? 'animate-pawn-ready' : undefined}>
                     {/* Floating golden downward pointer arrow over movable pawns */}
-                    {token.isMovable && (
+                    {token.isMovable && !activeTargeting && (
                       <g transform="translate(0, -40)" className="animate-turn-drop">
                         <path
                           d="M -7 -7 L 7 -7 L 0 2.5 Z"
@@ -1191,16 +1764,44 @@ export function LudoBoard({
                       strokeWidth={1.8}
                     />
 
-                    {/* Crisp glossy top-left specular gleam */}
-                    <ellipse
-                      cx={-3.3}
-                      cy={-20.1}
-                      rx={3.4}
-                      ry={2}
-                      transform="rotate(-30 -3.3 -20.1)"
-                      fill="#FFFFFF"
-                      opacity={0.94}
-                    />
+                    {/* Phase 1 Optional Hero Pin Skin Crest */}
+                    <PinSkinEmblem pinSkinId={seatCosmetics?.[token.color]?.pinSkin} cx={0} cy={-16.6} />
+
+                    {/* Crisp glossy top-left specular gleam (classic skin only so emblems stay crisp) */}
+                    {(!FEATURE_FLAGS.HERO_FX_PHASE_1 ||
+                      !seatCosmetics?.[token.color]?.pinSkin ||
+                      seatCosmetics?.[token.color]?.pinSkin === 'pin_classic') && (
+                      <ellipse
+                        cx={-3.3}
+                        cy={-20.1}
+                        rx={3.4}
+                        ry={2}
+                        transform="rotate(-30 -3.3 -20.1)"
+                        fill="#FFFFFF"
+                        opacity={0.94}
+                      />
+                    )}
+
+                    {/* No Mercy Active Defense / Frozen Auras */}
+                    {(hasShieldBuff || hasDodgeBuff) && (
+                      <circle
+                        cx={0}
+                        cy={-16.6}
+                        r={17}
+                        fill="none"
+                        stroke={hasDodgeBuff ? '#2DD4BF' : '#38BDF8'}
+                        strokeWidth={2.4}
+                        strokeDasharray={hasDodgeBuff ? '4 3' : undefined}
+                      />
+                    )}
+                    {tokenFrozen && (
+                      <polygon
+                        points="0,-34 15,-16 0,2 -15,-16"
+                        fill="rgba(56,189,248,0.28)"
+                        stroke="#67E8F9"
+                        strokeWidth={2}
+                      />
+                    )}
 
                     {/* Retreat dizzy ring when captured */}
                     {token.isRetreating && (
@@ -1219,7 +1820,14 @@ export function LudoBoard({
               </g>
             );
           })}
+
+          {/* Creative Cel-Shaded No Mercy Power FX Layer (strict auto-expire) */}
+          {nmFxActive && <NoMercyBoardFx fx={nmFxActive} />}
         </svg>
+        {FEATURE_FLAGS.HERO_FX_PHASE_1 && (
+          <HeroFxCanvasOverlay ref={fxCanvasRef} logicalWidth={600} logicalHeight={600} />
+        )}
+        </div>
       </div>
     </div>
   );

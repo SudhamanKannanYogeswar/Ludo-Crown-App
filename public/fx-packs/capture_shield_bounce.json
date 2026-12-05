@@ -1,0 +1,24 @@
+{
+  "packId": "capture_shield_bounce",
+  "kind": "capture",
+  "version": 2,
+  "name": "Aegis Shield Ricochet",
+  "durationMs": 520,
+  "fallbackCategory": "shield",
+  "palette": {
+    "primary": "#2563EB",
+    "secondary": "#E11D48",
+    "glow": "#93C5FD",
+    "core": "#FFFFFF"
+  },
+  "captureFx": {
+    "delivery": "shield_ricochet",
+    "arcHeight": 30,
+    "showReticle": false,
+    "rayCount": 10,
+    "shockwaveRadius": 42,
+    "smokePlume": false,
+    "boardShakePx": 3.5,
+    "shrapnelCount": 8
+  }
+}

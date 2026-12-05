@@ -43,6 +43,7 @@ jobs:
 
       - name: Verify TypeScript types & build production web bundle
         env:
+          VITE_ADMOB_ANDROID_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
           VITE_ADMOB_ANDROID_INTERSTITIAL_ID: ${{ secrets.ADMOB_ANDROID_INTERSTITIAL_ID }}
           VITE_GA_MEASUREMENT_ID: ${{ secrets.VITE_GA_MEASUREMENT_ID }}
         run: |
@@ -60,6 +61,7 @@ jobs:
         env:
           ADMOB_ANDROID_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          PLAY_SIGNING_SHA256: ${{ secrets.PLAY_SIGNING_SHA256 }}
           ANDROID_TARGET_SDK: '35'
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |

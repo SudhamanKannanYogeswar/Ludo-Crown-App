@@ -446,10 +446,47 @@ function configureAndroid() {
 
   fs.writeFileSync(manifestPath, xml, 'utf8');
   console.log(`Configured Android AdMob App ID in AndroidManifest.xml (${ANDROID_APP_ID})`);
+  if (ANDROID_APP_ID.startsWith('ca-app-pub-3940256099942544~')) {
+    console.warn(
+      'WARNING: AndroidManifest.xml is using Google TEST AdMob App ID (ca-app-pub-3940256099942544~3347511713). Set ADMOB_ANDROID_APP_ID to your live ca-app-pub-7279678697929131~XXXXXXXXXX App ID before uploading to Google Play Store!'
+    );
+  }
 
+  syncAssetLinksWithPlaySigningSha256();
   installLudoCrownLauncherIcons();
   configureAndroidSystemBarsAndInsets();
   configureAndroidFirebaseGradle();
+}
+
+function syncAssetLinksWithPlaySigningSha256() {
+  const raw = (process.env.PLAY_SIGNING_SHA256 || '').trim();
+  if (!raw) return;
+  const cleanHex = raw.replace(/[^a-fA-F0-9]/g, '').toUpperCase();
+  if (cleanHex.length !== 64) {
+    console.warn('WARNING: PLAY_SIGNING_SHA256 is not a valid 64-hex SHA-256 fingerprint; skipping assetlinks.json merge.');
+    return;
+  }
+  const formatted = cleanHex.match(/.{2}/g).join(':');
+  for (const relPath of ['public/.well-known/assetlinks.json', 'dist/.well-known/assetlinks.json']) {
+    const absPath = path.resolve(relPath);
+    if (!fs.existsSync(absPath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+      if (Array.isArray(parsed) && parsed[0]?.target) {
+        const list = Array.isArray(parsed[0].target.sha256_cert_fingerprints)
+          ? parsed[0].target.sha256_cert_fingerprints
+          : [];
+        if (!list.includes(formatted)) {
+          list.push(formatted);
+          parsed[0].target.sha256_cert_fingerprints = list;
+          fs.writeFileSync(absPath, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+          console.log(`Added Play App Signing SHA-256 into ${relPath}`);
+        }
+      }
+    } catch (err) {
+      console.warn(`Could not update ${relPath}:`, err?.message || err);
+    }
+  }
 }
 
 function configureIos() {

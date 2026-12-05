@@ -1,0 +1,24 @@
+{
+  "packId": "capture_plasma_grenade",
+  "kind": "capture",
+  "version": 2,
+  "name": "Pulse Grenade Toss",
+  "durationMs": 540,
+  "fallbackCategory": "impact",
+  "palette": {
+    "primary": "#EF4444",
+    "secondary": "#F59E0B",
+    "glow": "#FB923C",
+    "core": "#FFFBEB"
+  },
+  "captureFx": {
+    "delivery": "projectile",
+    "arcHeight": 42,
+    "showReticle": true,
+    "rayCount": 12,
+    "shockwaveRadius": 44,
+    "smokePlume": true,
+    "boardShakePx": 4,
+    "shrapnelCount": 10
+  }
+}

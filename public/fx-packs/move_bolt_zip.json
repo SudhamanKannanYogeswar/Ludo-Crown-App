@@ -1,0 +1,22 @@
+{
+  "packId": "move_bolt_zip",
+  "kind": "move",
+  "version": 2,
+  "name": "Arc Bolt Zip",
+  "durationMs": 200,
+  "fallbackCategory": "energy",
+  "palette": {
+    "primary": "#0EA5E9",
+    "secondary": "#38BDF8",
+    "glow": "#7DD3FC",
+    "core": "#FFFFFF"
+  },
+  "moveFx": {
+    "trailStyle": "bolt",
+    "ringStyle": "spark",
+    "particleCount": 9,
+    "strokeWidth": 4.5,
+    "afterburnerScale": 1.2,
+    "smokePuffs": false
+  }
+}

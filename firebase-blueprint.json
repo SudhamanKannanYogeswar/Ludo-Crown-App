@@ -11,6 +11,9 @@
         "avatarFrame": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "boardTheme": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "diceTheme": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pinSkin": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moveFxId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "captureFxId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "elo": { "type": "number" },
         "gamesPlayed": { "type": "number" },
         "wins": { "type": "number" },
@@ -43,7 +46,7 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "coins": { "type": "number" },
         "gems": { "type": "number" },
-        "unlockedCosmetics": { "type": "array", "description": "Owned cosmetic IDs (max 50)." },
+        "unlockedCosmetics": { "type": "array", "description": "Owned cosmetic IDs (max 100)." },
         "dailyStreak": { "type": "number" },
         "lastDailyClaimDate": { "type": "string", "maxLength": 16 },
         "dailyChallengesDate": { "type": "string", "maxLength": 16 },
@@ -87,6 +90,8 @@
         "winnerUid": { "type": "string", "maxLength": 128 },
         "lastActionText": { "type": "string", "maxLength": 120 },
         "turnCount": { "type": "number" },
+        "noMercy": { "type": "object", "description": "Optional Ludo No Mercy mode configuration (variant, enabledPowers, chaseDurationMs)." },
+        "noMercyState": { "type": "object", "description": "Optional Ludo No Mercy runtime board state (walls, mysteryTiles, heldPowers, defenses, scores, lives)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -177,6 +182,7 @@
         "maxPlayers": { "type": "number" },
         "seatsCount": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "noMercy": { "type": "object", "description": "Optional Ludo No Mercy configuration for invited room." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -202,6 +208,22 @@
       "required": [
         "uid", "token", "platform", "enabled", "roomInvites", "friendRequests", "dailyRewards", "updatedAt"
       ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-validated super admin or scoped QA tester role assignment keyed by Firebase Auth UID (zero PII stored).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["super_admin", "qa_tester"] },
+        "permissions": { "type": "array", "description": "Scoped QA capability keys (max 16)." },
+        "displayLabel": { "type": "string", "maxLength": 40 },
+        "grantedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isProtectedRoot": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "permissions", "displayLabel", "grantedByUid", "isProtectedRoot", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -236,6 +258,10 @@
     "/pushSubscriptions/{userId}": {
       "schema": { "$ref": "#/entities/PushSubscription" },
       "description": "Private owner-only FCM push tokens and notification preference flags."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Protected super-user role assignments (bootstrap locked to verified super admin account)."
     }
   }
 }

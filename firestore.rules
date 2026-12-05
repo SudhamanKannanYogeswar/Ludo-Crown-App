@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Global Hardened Primitives
+    // Global Hardened Primitives & Tiered Super-Admin / Scoped QA RBAC Logic
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
@@ -16,6 +16,37 @@ service cloud.firestore {
 
     function isVerified() {
       return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPrimarySuperAdmin() {
+      return isVerified() && request.auth.token.email == 'sudruk02@gmail.com';
+    }
+
+    function adminDocExists(uid) {
+      return exists(/databases/$(database)/documents/admins/$(uid));
+    }
+
+    function adminDocData(uid) {
+      return get(/databases/$(database)/documents/admins/$(uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isPrimarySuperAdmin() ||
+        (isVerified() && adminDocExists(request.auth.uid) && adminDocData(request.auth.uid).role == 'super_admin');
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() ||
+        (isVerified() && adminDocExists(request.auth.uid) && adminDocData(request.auth.uid).role == 'qa_tester');
+    }
+
+    function hasAdminPermission(perm) {
+      return isSuperAdmin() ||
+        (isVerified() &&
+          adminDocExists(request.auth.uid) &&
+          adminDocData(request.auth.uid).role == 'qa_tester' &&
+          'permissions' in adminDocData(request.auth.uid) &&
+          perm in adminDocData(request.auth.uid).permissions);
     }
 
     function isValidId(id) {
@@ -50,6 +81,24 @@ service cloud.firestore {
     // =========================================================================
     // Entity Validation Blueprints (Anti-Update-Gap Helpers)
     // =========================================================================
+    function isValidAdminRole(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'role', 'permissions', 'displayLabel', 'grantedByUid', 'isProtectedRoot', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'role', 'permissions', 'displayLabel', 'grantedByUid', 'isProtectedRoot', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.role in ['super_admin', 'qa_tester'] &&
+        isValidStringList(data.permissions, 16) &&
+        isBoundedString(data.displayLabel, 0, 40) &&
+        isValidId(data.grantedByUid) &&
+        data.isProtectedRoot is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidProfile(data, userId) {
       return data.keys().hasAll([
           'uid', 'displayName', 'avatarId', 'avatarFrame', 'boardTheme', 'diceTheme',
@@ -59,19 +108,23 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'displayName', 'avatarId', 'avatarFrame', 'boardTheme', 'diceTheme',
+          'pinSkin', 'moveFxId', 'captureFxId',
           'elo', 'gamesPlayed', 'wins', 'captures', 'sixesRolled', 'winStreak',
           'bestStreak', 'trophies', 'level', 'xp', 'league', 'isPublic',
           'presenceStatus', 'lastActiveMs',
           'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
-        data.uid == request.auth.uid &&
+        (data.uid == request.auth.uid || isSuperAdmin()) &&
         isValidId(data.uid) &&
         isBoundedString(data.displayName, 2, 32) &&
         isBoundedString(data.avatarId, 1, 64) && data.avatarId.matches('^[a-zA-Z0-9_\\-]+$') &&
         isBoundedString(data.avatarFrame, 1, 64) && data.avatarFrame.matches('^[a-zA-Z0-9_\\-]+$') &&
         isBoundedString(data.boardTheme, 1, 64) && data.boardTheme.matches('^[a-zA-Z0-9_\\-]+$') &&
         isBoundedString(data.diceTheme, 1, 64) && data.diceTheme.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (!('pinSkin' in data) || (isBoundedString(data.pinSkin, 1, 64) && data.pinSkin.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        (!('moveFxId' in data) || (isBoundedString(data.moveFxId, 1, 64) && data.moveFxId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        (!('captureFxId' in data) || (isBoundedString(data.captureFxId, 1, 64) && data.captureFxId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
         data.elo is number && data.elo >= 100 && data.elo <= 5000 &&
         data.gamesPlayed is number && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000 &&
         data.wins is number && data.wins >= 0 && data.wins <= data.gamesPlayed &&
@@ -104,11 +157,11 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
-        data.uid == request.auth.uid &&
+        (data.uid == request.auth.uid || isSuperAdmin()) &&
         isValidId(data.uid) &&
         data.coins is number && data.coins >= 0 && data.coins <= 10000000 &&
         data.gems is number && data.gems >= 0 && data.gems <= 1000000 &&
-        isValidStringList(data.unlockedCosmetics, 50) &&
+        isValidStringList(data.unlockedCosmetics, 100) &&
         data.dailyStreak is number && data.dailyStreak >= 0 && data.dailyStreak <= 365 &&
         isValidDateString(data.lastDailyClaimDate) &&
         isValidDateString(data.dailyChallengesDate) &&
@@ -123,6 +176,44 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidNoMercyConfig(cfg) {
+      return cfg is map &&
+        cfg.keys().hasAll(['enabled', 'variant', 'enabledPowers', 'chaseDurationMs']) &&
+        cfg.keys().hasOnly(['enabled', 'variant', 'enabledPowers', 'chaseDurationMs']) &&
+        cfg.enabled == true &&
+        cfg.variant in ['classic_chaos', 'custom_draft', 'battle_royale', 'chase_leader'] &&
+        cfg.enabledPowers is list && cfg.enabledPowers.size() <= 16 &&
+        (cfg.enabledPowers.size() == 0 || (cfg.enabledPowers[0] is string && cfg.enabledPowers[0].size() <= 32)) &&
+        cfg.chaseDurationMs is number && cfg.chaseDurationMs >= 180000 && cfg.chaseDurationMs <= 300000;
+    }
+
+    function isValidNoMercyState(st) {
+      return st is map &&
+        st.keys().hasOnly([
+          'variant', 'turnDirection', 'mysteryTiles', 'walls', 'heldPowers',
+          'shields', 'dodges', 'frozenTurns', 'scores', 'lives', 'eliminated',
+          'nitroBonus', 'startedAtMs', 'chaseDurationMs', 'leaderPhaseActive', 'leaderColor', 'lastFx'
+        ]) &&
+        (st.size() == 17 || (!('lastFx' in st) && st.size() == 16)) &&
+        st.variant in ['classic_chaos', 'custom_draft', 'battle_royale', 'chase_leader'] &&
+        (st.turnDirection == 1 || st.turnDirection == -1) &&
+        st.mysteryTiles is list && st.mysteryTiles.size() <= 10 &&
+        st.walls is list && st.walls.size() <= 8 &&
+        st.heldPowers is map && st.heldPowers.size() <= 4 &&
+        st.shields is map && st.shields.size() <= 4 &&
+        st.dodges is map && st.dodges.size() <= 4 &&
+        st.frozenTurns is map && st.frozenTurns.size() <= 4 &&
+        st.scores is map && st.scores.size() <= 4 &&
+        st.lives is map && st.lives.size() <= 4 &&
+        st.eliminated is map && st.eliminated.size() <= 4 &&
+        st.nitroBonus is map && st.nitroBonus.size() <= 4 &&
+        st.startedAtMs is number && st.startedAtMs >= 0 &&
+        st.chaseDurationMs is number && st.chaseDurationMs >= 180000 && st.chaseDurationMs <= 300000 &&
+        st.leaderPhaseActive is bool &&
+        isBoundedString(st.leaderColor, 0, 16) &&
+        (!('lastFx' in st) || (st.lastFx is map && st.lastFx.size() <= 8));
+    }
+
     function isValidRoom(data) {
       return data.keys().hasAll([
           'roomCode', 'hostUid', 'visibility', 'mode', 'maxPlayers', 'entryStake',
@@ -134,7 +225,7 @@ service cloud.firestore {
           'roomCode', 'hostUid', 'visibility', 'mode', 'maxPlayers', 'entryStake',
           'status', 'openPublic', 'playerUids', 'seats', 'tokens', 'turnIndex', 'diceValue',
           'turnPhase', 'consecutiveSixes', 'winnerColor', 'winnerUid',
-          'lastActionText', 'turnCount', 'createdAt', 'updatedAt'
+          'lastActionText', 'turnCount', 'noMercy', 'noMercyState', 'createdAt', 'updatedAt'
         ]) &&
         isBoundedString(data.roomCode, 6, 6) && data.roomCode.matches('^[A-Z0-9]{6}$') &&
         isValidId(data.hostUid) &&
@@ -159,6 +250,8 @@ service cloud.firestore {
         isBoundedString(data.winnerUid, 0, 128) &&
         isBoundedString(data.lastActionText, 0, 120) &&
         data.turnCount is number && data.turnCount >= 0 && data.turnCount <= 10000 &&
+        (!('noMercy' in data) || isValidNoMercyConfig(data.noMercy)) &&
+        (!('noMercyState' in data) || isValidNoMercyState(data.noMercyState)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -251,7 +344,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'roomId', 'roomCode', 'fromUid', 'fromName', 'fromAvatarId',
-          'toUid', 'mode', 'maxPlayers', 'seatsCount', 'status', 'createdAt', 'updatedAt'
+          'toUid', 'mode', 'maxPlayers', 'seatsCount', 'status', 'noMercy', 'createdAt', 'updatedAt'
         ]) &&
         isBoundedString(data.roomId, 6, 6) && data.roomId.matches('^[A-Z0-9]{6}$') &&
         data.roomCode == data.roomId &&
@@ -264,6 +357,7 @@ service cloud.firestore {
         data.maxPlayers in [2, 4] &&
         data.seatsCount is number && data.seatsCount >= 1 && data.seatsCount <= 4 &&
         data.status in ['pending', 'accepted', 'declined'] &&
+        (!('noMercy' in data) || isValidNoMercyConfig(data.noMercy)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -288,13 +382,68 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // 0. Protected Super-Admin & Delegated QA Roles (/admins/{userId})
+    // =========================================================================
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) &&
+        (request.auth.uid == userId || isSuperAdmin());
+
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isValidAdminRole(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isPrimarySuperAdmin() &&
+            request.auth.uid == userId &&
+            incoming().role == 'super_admin' &&
+            incoming().grantedByUid == request.auth.uid
+          ) ||
+          (
+            isSuperAdmin() &&
+            incoming().isProtectedRoot == false &&
+            incoming().grantedByUid == request.auth.uid
+          )
+        );
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidAdminRole(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isPrimarySuperAdmin() &&
+            request.auth.uid == userId &&
+            incoming().role == 'super_admin' &&
+            incoming().grantedByUid == request.auth.uid
+          ) ||
+          (
+            isSuperAdmin() &&
+            (!('isProtectedRoot' in existing()) || existing().isProtectedRoot == false) &&
+            incoming().isProtectedRoot == false &&
+            incoming().grantedByUid == request.auth.uid
+          )
+        );
+
+      allow delete: if isSuperAdmin() &&
+        isValidId(userId) &&
+        userId != request.auth.uid &&
+        (!('isProtectedRoot' in existing()) || existing().isProtectedRoot == false);
+    }
+
+    // =========================================================================
     // 1. Public Gaming Profiles & Leaderboard (/profiles/{userId})
     // =========================================================================
     match /profiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId) &&
-        (request.auth.uid == userId || (resource != null && existing().isPublic == true));
+        (request.auth.uid == userId || (resource != null && existing().isPublic == true) || isSuperAdmin());
 
-      allow list: if isSignedIn() && resource.data.isPublic == true;
+      allow list: if isSignedIn() && (resource.data.isPublic == true || isSuperAdmin());
 
       allow create: if isVerified() &&
         isValidId(userId) &&
@@ -305,7 +454,7 @@ service cloud.firestore {
 
       allow update: if isVerified() &&
         isValidId(userId) &&
-        request.auth.uid == userId &&
+        (request.auth.uid == userId || isSuperAdmin()) &&
         isValidProfile(incoming(), userId) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
@@ -313,7 +462,8 @@ service cloud.firestore {
         (
           // Action 1: Customize avatar, name, or equipped cosmetics
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'avatarId', 'avatarFrame', 'boardTheme', 'diceTheme', 'updatedAt'
+            'displayName', 'avatarId', 'avatarFrame', 'boardTheme', 'diceTheme',
+            'pinSkin', 'moveFxId', 'captureFxId', 'updatedAt'
           ]) ||
           // Action 2: Record match performance & rating update
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -323,19 +473,24 @@ service cloud.firestore {
           // Action 3: Update live online/in-match/offline presence heartbeat
           incoming().diff(existing()).affectedKeys().hasOnly([
             'presenceStatus', 'lastActiveMs', 'updatedAt'
-          ])
+          ]) ||
+          // Action 4: Verified Super Admin or scoped QA League/Stealth adjustments
+          isSuperAdmin() ||
+          (request.auth.uid == userId && isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isPublic', 'updatedAt'])) ||
+          (request.auth.uid == userId && hasAdminPermission('league_simulator'))
         );
 
       allow delete: if isVerified() &&
         isValidId(userId) &&
-        request.auth.uid == userId;
+        (request.auth.uid == userId || isSuperAdmin());
     }
 
     // =========================================================================
     // 2. Private User Wallet & Rewards (/userWallets/{userId})
     // =========================================================================
     match /userWallets/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
 
       allow list: if false;
 
@@ -348,7 +503,7 @@ service cloud.firestore {
 
       allow update: if isVerified() &&
         isValidId(userId) &&
-        request.auth.uid == userId &&
+        (request.auth.uid == userId || isSuperAdmin()) &&
         isValidWallet(incoming(), userId) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
@@ -366,12 +521,19 @@ service cloud.firestore {
           // Action 3: Rewarded Video Ad Credit & Daily Quota (incl. Pre-Earned Re-Roll Tokens)
           incoming().diff(existing()).affectedKeys().hasOnly([
             'coins', 'gems', 'adRewardedCountToday', 'adDate', 'freeTournamentTickets', 'rerollTokens', 'updatedAt'
-          ])
+          ]) ||
+          // Action 4: Verified Super Admin or scoped QA wallet test actions
+          isSuperAdmin() ||
+          (request.auth.uid == userId && (
+            hasAdminPermission('grant_resources') ||
+            hasAdminPermission('unlock_cosmetics') ||
+            hasAdminPermission('daily_reset')
+          ))
         );
 
       allow delete: if isVerified() &&
         isValidId(userId) &&
-        request.auth.uid == userId;
+        (request.auth.uid == userId || isSuperAdmin());
     }
 
     // =========================================================================
@@ -382,9 +544,11 @@ service cloud.firestore {
         (resource == null ||
          existing().visibility == 'public' ||
          request.auth.uid in existing().playerUids ||
-         existing().status == 'waiting');
+         existing().status == 'waiting' ||
+         isSuperAdmin());
 
-      allow list: if isSignedIn() && (resource.data.openPublic == true || request.auth.uid in resource.data.playerUids);
+      allow list: if isSignedIn() &&
+        (resource.data.openPublic == true || request.auth.uid in resource.data.playerUids || isSuperAdmin());
 
       allow create: if isVerified() &&
         isValidId(roomId) &&
@@ -400,12 +564,56 @@ service cloud.firestore {
       allow update: if isVerified() &&
         isValidId(roomId) &&
         isValidRoom(incoming()) &&
-        existing().status != 'finished' &&
+        (existing().status != 'finished' || isSuperAdmin()) &&
         incoming().hostUid == existing().hostUid &&
         incoming().roomCode == existing().roomCode &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
+          // Action 4: Active room member plays a turn (roll dice / move token / auto-play takeover / finish game)
+          (
+            existing().status == 'playing' &&
+            request.auth.uid in existing().playerUids &&
+            incoming().playerUids == existing().playerUids &&
+            incoming().seats.size() == existing().seats.size() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'seats', 'tokens', 'turnIndex', 'diceValue', 'turnPhase', 'consecutiveSixes',
+              'status', 'winnerColor', 'winnerUid', 'lastActionText', 'turnCount', 'noMercyState', 'updatedAt'
+            ])
+          ) ||
+          // Action 3: Host starts the match (optionally filling bot seats)
+          (
+            existing().status == 'waiting' &&
+            existing().hostUid == request.auth.uid &&
+            incoming().status == 'playing' &&
+            incoming().openPublic == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'openPublic', 'seats', 'tokens', 'turnIndex', 'diceValue',
+              'turnPhase', 'lastActionText', 'noMercyState', 'updatedAt'
+            ])
+          ) ||
+          // Action 3b: Host pre-fills bots or updates No Mercy crate/draft power pool while waiting
+          (
+            existing().status == 'waiting' &&
+            existing().hostUid == request.auth.uid &&
+            incoming().status == 'waiting' &&
+            incoming().playerUids == existing().playerUids &&
+            incoming().seats.size() >= existing().playerUids.size() &&
+            incoming().seats.size() <= existing().maxPlayers &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'seats', 'noMercy', 'lastActionText', 'updatedAt'
+            ])
+          ) ||
+          // Action 6: Active room member updates seat presence, away/rejoin, or auto-play status during match
+          (
+            existing().status == 'playing' &&
+            request.auth.uid in existing().playerUids &&
+            incoming().playerUids == existing().playerUids &&
+            incoming().seats.size() == existing().seats.size() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'seats', 'lastActionText', 'updatedAt'
+            ])
+          ) ||
           // Action 1: Player joins an open waiting room
           (
             existing().status == 'waiting' &&
@@ -428,50 +636,19 @@ service cloud.firestore {
               'playerUids', 'seats', 'lastActionText', 'updatedAt'
             ])
           ) ||
-          // Action 3: Host starts the match (optionally filling bot seats)
-          (
-            existing().status == 'waiting' &&
-            existing().hostUid == request.auth.uid &&
-            incoming().status == 'playing' &&
-            incoming().openPublic == false &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'openPublic', 'seats', 'tokens', 'turnIndex', 'diceValue',
-              'turnPhase', 'lastActionText', 'updatedAt'
-            ])
-          ) ||
-          // Action 4: Active room member plays a turn (roll dice / move token / auto-play takeover / finish game)
-          (
-            existing().status == 'playing' &&
-            request.auth.uid in existing().playerUids &&
-            incoming().playerUids == existing().playerUids &&
-            incoming().seats.size() == existing().seats.size() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'seats', 'tokens', 'turnIndex', 'diceValue', 'turnPhase', 'consecutiveSixes',
-              'status', 'winnerColor', 'winnerUid', 'lastActionText', 'turnCount', 'updatedAt'
-            ])
-          ) ||
           // Action 5: Host refreshes waiting-room heartbeat timestamp while actively waiting
           (
             existing().status == 'waiting' &&
             existing().hostUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt'])
           ) ||
-          // Action 6: Active room member updates seat presence, away/rejoin, or auto-play status during match
-          (
-            existing().status == 'playing' &&
-            request.auth.uid in existing().playerUids &&
-            incoming().playerUids == existing().playerUids &&
-            incoming().seats.size() == existing().seats.size() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'seats', 'lastActionText', 'updatedAt'
-            ])
-          )
+          // Action 7: Verified Super Admin QA room moderation
+          isSuperAdmin()
         );
 
       allow delete: if isVerified() &&
         isValidId(roomId) &&
-        existing().hostUid == request.auth.uid &&
-        existing().status == 'waiting';
+        ((existing().hostUid == request.auth.uid && existing().status == 'waiting') || isSuperAdmin());
 
       // =======================================================================
       // 3b. Room Live Chat Subcollection (/rooms/{roomId}/messages/{messageId})
@@ -502,9 +679,9 @@ service cloud.firestore {
     // 4. Competitive League Tournaments (/tournaments/{tournamentId})
     // =========================================================================
     match /tournaments/{tournamentId} {
-      allow get: if isSignedIn() && isValidId(tournamentId) && existing().isPublic == true;
+      allow get: if isSignedIn() && isValidId(tournamentId) && (existing().isPublic == true || isSuperAdmin());
 
-      allow list: if isSignedIn() && resource.data.isPublic == true;
+      allow list: if isSignedIn() && (resource.data.isPublic == true || isSuperAdmin());
 
       allow create: if isVerified() &&
         isValidId(tournamentId) &&
@@ -519,7 +696,7 @@ service cloud.firestore {
       allow update: if isVerified() &&
         isValidId(tournamentId) &&
         isValidTournament(incoming()) &&
-        existing().status != 'completed' &&
+        (existing().status != 'completed' || isSuperAdmin()) &&
         incoming().creatorUid == existing().creatorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
@@ -543,10 +720,12 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'winnerUid', 'winnerName', 'updatedAt'
             ])
-          )
+          ) ||
+          // Action 3: Verified Super Admin QA tournament management
+          isSuperAdmin()
         );
 
-      allow delete: if false;
+      allow delete: if isSuperAdmin() && isValidId(tournamentId);
     }
 
     // =========================================================================

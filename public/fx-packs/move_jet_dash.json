@@ -1,0 +1,23 @@
+{
+  "packId": "move_jet_dash",
+  "kind": "move",
+  "version": 2,
+  "name": "Thruster Dash",
+  "durationMs": 220,
+  "fallbackCategory": "energy",
+  "palette": {
+    "primary": "#F97316",
+    "secondary": "#FACC15",
+    "glow": "#EA580C",
+    "core": "#FEF9C3"
+  },
+  "moveFx": {
+    "trailStyle": "flame",
+    "ringStyle": "pulse",
+    "particleCount": 8,
+    "strokeWidth": 6,
+    "afterburnerScale": 1.35,
+    "smokePuffs": true,
+    "smokeColor": "#E2E8F0"
+  }
+}
