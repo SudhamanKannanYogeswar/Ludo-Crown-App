@@ -55,7 +55,8 @@ Add your AdMob Android App ID in **GitHub Settings → Secrets and variables →
 > Your live Android Ad Units are wired in `src/services/adMobService.ts`:
 > - **Adaptive Banner**: `ca-app-pub-7279678697929131/9701826584` (dedicated top safe zone on Home, Friends, Ranks, Cups, Rewards, Profile, Waiting Rooms & Active Matches — zero gameplay overlap)
 > - **Rewarded Video**: `ca-app-pub-7279678697929131/9754631621` (+250 Free Coins, +5 Gems, Free Cup Ticket, 2x Post-Match Coins, +150 Post-Match Comeback Coins, Bonus Lucky Wheel Spin, +1 Online Re-Roll Token, Practice Dice Re-Roll, +300 Low Coin Rescue)
-> - **Interstitial**: `ca-app-pub-7279678697929131/6274263600` (natural post-match breaks only, capped at 1 per 2 completed matches + 90s minimum cooldown)
+> - **Rewarded Interstitial**: `ca-app-pub-7279678697929131/8967973614` (post-match +100 Bonus Coins break with policy-compliant 3s intro & No Thanks skip, plus high-fill rewarded fallback)
+> - **Interstitial**: `ca-app-pub-7279678697929131/6274263600` (natural post-match breaks only, alternating cleanly with Rewarded Interstitial under a 2-match + 90s minimum cooldown)
 > - **`public/app-ads.txt`**: Pre-configured with `google.com, pub-7279678697929131, DIRECT, f08c47fec0942fa0`
 
 ---

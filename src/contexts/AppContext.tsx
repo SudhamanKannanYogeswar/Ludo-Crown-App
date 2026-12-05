@@ -41,11 +41,13 @@ import {
   isTestAdUnitId,
   preloadNativeInterstitialAd,
   preloadNativeRewardedAd,
+  preloadNativeRewardedInterstitialAd,
   refreshNativeAdsOnResume,
   REWARDED_PLACEMENTS,
   RewardedPlacementId,
   showNativeInterstitialAd,
   showNativeRewardedAd,
+  showNativeRewardedInterstitialAd,
   syncNativeBannerVisibility,
 } from '../services/adMobService';
 import {
@@ -1946,6 +1948,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     initAnalytics();
     initNativeAdMob();
     preloadNativeRewardedAd();
+    preloadNativeRewardedInterstitialAd();
     preloadNativeInterstitialAd();
     getNotificationPermissionState()
       .then((perm) => setNotificationPermission(perm))
@@ -3943,10 +3946,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [triggerRewardedAd, user, showToast]
   );
 
+  const postMatchBreakCycleRef = React.useRef(0);
+
   const maybeShowInterstitialAfterMatch = useCallback(() => {
-    // Player-first monetization: keep ads strictly opt-in rewarded early on unless
-    // a dedicated production interstitial unit ID is explicitly configured.
-    if (isTestAdUnitId(ADMOB_CONFIG.interstitialUnitId)) {
+    const hasLiveInterstitial = !isTestAdUnitId(ADMOB_CONFIG.interstitialUnitId);
+    const hasLiveRewardedInterstitial = !isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId);
+    if (!hasLiveInterstitial && !hasLiveRewardedInterstitial) {
       return;
     }
     const now = Date.now();
@@ -3958,11 +3963,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     lastInterstitialAtRef.current = now;
     setMatchesSinceLastInterstitial(0);
-    if (hasNativeAndroidAdBridge()) {
-      showNativeInterstitialAd().catch(() => {});
+    if (!hasNativeAndroidAdBridge()) {
       return;
     }
-  }, [matchesSinceLastInterstitial]);
+
+    const cycle = postMatchBreakCycleRef.current;
+    postMatchBreakCycleRef.current += 1;
+
+    // Alternate natural post-match breaks between Rewarded Interstitial (+100 Bonus Coins with
+    // AdMob-required 3-second intro & No Thanks opt-out) and standard Interstitial.
+    if (hasLiveRewardedInterstitial && (cycle % 2 === 0 || !hasLiveInterstitial)) {
+      setAdModal({
+        kind: 'rewarded_interstitial_intro',
+        placementId: 'post_match_rewarded_interstitial',
+        title: 'Post-Match Bonus Break',
+        rewardLabel: '+100 Bonus Coins',
+        unitId: ADMOB_CONFIG.rewardedInterstitialUnitId,
+        durationSeconds: 3,
+        onComplete: () => {
+          setAdModal(null);
+          showNativeRewardedInterstitialAd()
+            .then((res) => {
+              if (res?.earned) {
+                trackAnalyticsEvent('ad_reward_earned', {
+                  placement_id: 'post_match_rewarded_interstitial',
+                  coins: 100,
+                });
+                creditAdQuotaAndGrant(100, 0, 0, 0, () => {
+                  showToast('+100 Bonus Coins credited!', 'success');
+                });
+              } else if (hasLiveInterstitial && res?.error) {
+                showNativeInterstitialAd().catch(() => {});
+              }
+            })
+            .catch(() => {});
+        },
+        onDismiss: () => setAdModal(null),
+      });
+      return;
+    }
+
+    if (hasLiveInterstitial) {
+      showNativeInterstitialAd().catch(() => {});
+    }
+  }, [matchesSinceLastInterstitial, creditAdQuotaAndGrant, showToast]);
 
   const value = useMemo<AppContextValue>(
     () => ({

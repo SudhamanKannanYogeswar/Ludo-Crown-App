@@ -46,17 +46,20 @@ export interface AdMobPlacementConfig {
   interstitialUnitIdIos: string;
   rewardedUnitIdAndroid: string;
   rewardedUnitIdIos: string;
+  rewardedInterstitialUnitIdAndroid: string;
+  rewardedInterstitialUnitIdIos: string;
   // Active platform resolved aliases
   bannerUnitId: string;
   interstitialUnitId: string;
   rewardedUnitId: string;
+  rewardedInterstitialUnitId: string;
   interstitialEveryNMatches: number;
   minInterstitialCooldownMs: number;
   dailyRewardedCap: number;
 }
 
 export interface ActiveAdModalState {
-  kind: 'rewarded' | 'interstitial';
+  kind: 'rewarded' | 'interstitial' | 'rewarded_interstitial_intro';
   placementId: string;
   title: string;
   rewardLabel: string;
@@ -70,6 +73,7 @@ declare global {
   interface Window {
     AndroidAdMob?: {
       showRewardedAd?: (unitId: string, placementId: string, npa?: boolean) => Promise<boolean> | boolean;
+      showRewardedInterstitialAd?: (unitId: string, npa?: boolean) => Promise<boolean> | boolean;
       showInterstitialAd?: (unitId: string, npa?: boolean) => Promise<boolean> | boolean;
       setBannerVisible?: (visible: boolean, unitId: string, npa?: boolean) => void;
     };
@@ -131,6 +135,7 @@ const ANDROID_UNIT_IDS = {
   banner: 'ca-app-pub-7279678697929131/9701826584',
   interstitial: ENV_ANDROID_INTERSTITIAL || 'ca-app-pub-7279678697929131/6274263600',
   rewarded: 'ca-app-pub-7279678697929131/9754631621',
+  rewardedInterstitial: 'ca-app-pub-7279678697929131/8967973614',
 };
 
 const IOS_TEST_IDS = {
@@ -138,6 +143,7 @@ const IOS_TEST_IDS = {
   banner: 'ca-app-pub-3940256099942544/2934735716',
   interstitial: 'ca-app-pub-3940256099942544/4411468910',
   rewarded: 'ca-app-pub-3940256099942544/1712485313',
+  rewardedInterstitial: 'ca-app-pub-3940256099942544/6978759866',
 };
 
 const resolvedPlatform = detectMobilePlatform();
@@ -156,9 +162,12 @@ export const ADMOB_CONFIG: AdMobPlacementConfig = {
   interstitialUnitIdIos: IOS_TEST_IDS.interstitial,
   rewardedUnitIdAndroid: ANDROID_UNIT_IDS.rewarded,
   rewardedUnitIdIos: IOS_TEST_IDS.rewarded,
+  rewardedInterstitialUnitIdAndroid: ANDROID_UNIT_IDS.rewardedInterstitial,
+  rewardedInterstitialUnitIdIos: IOS_TEST_IDS.rewardedInterstitial,
   bannerUnitId: activeIds.banner,
   interstitialUnitId: activeIds.interstitial,
   rewardedUnitId: activeIds.rewarded,
+  rewardedInterstitialUnitId: activeIds.rewardedInterstitial,
   interstitialEveryNMatches: 2,
   minInterstitialCooldownMs: 90_000,
   dailyRewardedCap: 15,
@@ -246,6 +255,8 @@ let bannerOpChain: Promise<void> = Promise.resolve();
 
 let rewardedPrepared = false;
 let rewardedPrepareInFlight = false;
+let rewardedInterstitialPrepared = false;
+let rewardedInterstitialPrepareInFlight = false;
 let interstitialPrepared = false;
 let interstitialPrepareInFlight = false;
 
@@ -415,6 +426,7 @@ export function refreshNativeAdsOnResume(): void {
     marginPx: desiredBannerMargin,
   });
   preloadNativeRewardedAd();
+  preloadNativeRewardedInterstitialAd();
   preloadNativeInterstitialAd();
 }
 
@@ -435,9 +447,72 @@ export function preloadNativeRewardedAd(): void {
     });
 }
 
+export function preloadNativeRewardedInterstitialAd(): void {
+  if (
+    !hasCapacitorAdMobPlugin() ||
+    rewardedInterstitialPrepared ||
+    rewardedInterstitialPrepareInFlight ||
+    isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId)
+  ) {
+    return;
+  }
+  rewardedInterstitialPrepareInFlight = true;
+  const npa = getAdConsentMode() === 'non_personalized';
+  ensureCapacitorAdMobInitialized()
+    .then(() =>
+      AdMob.prepareRewardInterstitialAd({ adId: ADMOB_CONFIG.rewardedInterstitialUnitId, npa })
+    )
+    .then(() => {
+      rewardedInterstitialPrepared = true;
+    })
+    .catch(() => {
+      rewardedInterstitialPrepared = false;
+    })
+    .finally(() => {
+      rewardedInterstitialPrepareInFlight = false;
+    });
+}
+
 export interface NativeRewardedResult {
   earned: boolean;
   error?: string;
+}
+
+export async function showNativeRewardedInterstitialAd(): Promise<NativeRewardedResult | null> {
+  const npa = getAdConsentMode() === 'non_personalized';
+  if (hasCapacitorAdMobPlugin()) {
+    if (isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId)) {
+      return { earned: false, error: 'Test rewarded interstitial disabled in production' };
+    }
+    try {
+      await ensureCapacitorAdMobInitialized();
+      if (!rewardedInterstitialPrepared) {
+        await AdMob.prepareRewardInterstitialAd({
+          adId: ADMOB_CONFIG.rewardedInterstitialUnitId,
+          npa,
+        });
+      }
+      rewardedInterstitialPrepared = false;
+      const reward = await AdMob.showRewardInterstitialAd();
+      setTimeout(() => preloadNativeRewardedInterstitialAd(), 2000);
+      return { earned: Boolean(reward && (reward.amount === undefined || reward.amount > 0)) };
+    } catch (err) {
+      rewardedInterstitialPrepared = false;
+      const msg = err instanceof Error ? err.message : String(err ?? 'Ad unavailable');
+      return { earned: false, error: msg };
+    }
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.AndroidAdMob?.showRewardedInterstitialAd === 'function'
+  ) {
+    if (isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId)) return null;
+    const earned = await Promise.resolve(
+      window.AndroidAdMob.showRewardedInterstitialAd(ADMOB_CONFIG.rewardedInterstitialUnitId, npa)
+    );
+    return { earned: Boolean(earned) };
+  }
+  return null;
 }
 
 export async function showNativeRewardedAd(
@@ -457,6 +532,11 @@ export async function showNativeRewardedAd(
       return { earned: Boolean(reward && (reward.amount === undefined || reward.amount > 0)) };
     } catch (err) {
       rewardedPrepared = false;
+      // High-fill fallback: if primary Rewarded Video has no fill, try Rewarded Interstitial
+      if (!isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId)) {
+        const fallbackRes = await showNativeRewardedInterstitialAd();
+        if (fallbackRes?.earned) return fallbackRes;
+      }
       const msg = err instanceof Error ? err.message : String(err ?? 'Ad unavailable');
       return { earned: false, error: msg };
     }

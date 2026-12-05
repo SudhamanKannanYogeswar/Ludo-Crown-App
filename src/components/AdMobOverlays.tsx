@@ -34,8 +34,19 @@ export function AdMobModalHost() {
     return () => clearInterval(interval);
   }, [adModal]);
 
+  // AdMob Rewarded Interstitial policy: auto-launch once the brief intro countdown reaches 0 unless user tapped No Thanks
+  useEffect(() => {
+    if (adModal?.kind === 'rewarded_interstitial_intro' && secondsLeft === 0) {
+      const timer = setTimeout(() => {
+        adModal.onComplete();
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [adModal, secondsLeft]);
+
   if (!adModal) return null;
 
+  const isIntro = adModal.kind === 'rewarded_interstitial_intro';
   const isComplete = secondsLeft === 0;
   const progressPct =
     ((adModal.durationSeconds - secondsLeft) / Math.max(1, adModal.durationSeconds)) * 100;
@@ -55,14 +66,26 @@ export function AdMobModalHost() {
                 AD
               </span>
               <span>
-                {adModal.kind === 'rewarded' ? 'Rewarded Bonus' : 'Sponsored Break'}
+                {isIntro
+                  ? 'Bonus Ad Break'
+                  : adModal.kind === 'rewarded'
+                    ? 'Rewarded Bonus'
+                    : 'Sponsored Break'}
               </span>
             </div>
             <h2 className="font-display text-lg font-extrabold text-[#111827] truncate mt-1">
               {adModal.title}
             </h2>
           </div>
-          {adModal.kind === 'interstitial' || isComplete ? (
+          {isIntro ? (
+            <button
+              type="button"
+              onClick={adModal.onDismiss}
+              className="px-2.5 py-1.5 rounded-xl bg-[#F1F5F9] border border-[#CBD5E1] text-xs font-extrabold text-[#334155] hover:text-[#111827] whitespace-nowrap cursor-pointer"
+            >
+              No Thanks
+            </button>
+          ) : adModal.kind === 'interstitial' || isComplete ? (
             <button
               type="button"
               onClick={isComplete ? adModal.onComplete : adModal.onDismiss}
@@ -86,19 +109,29 @@ export function AdMobModalHost() {
         <div className="p-6">
           <div className="rounded-2xl border-2 border-[#111827] bg-[#EFF6FF] p-5 text-center">
             <div className="w-14 h-14 rounded-2xl bg-[#FACC15] border-2 border-[#111827] text-[#111827] mx-auto flex items-center justify-center">
-              {isComplete ? <CheckCircle2 className="w-7 h-7" /> : <Play className="w-6 h-6" />}
+              {isComplete && !isIntro ? (
+                <CheckCircle2 className="w-7 h-7" />
+              ) : (
+                <Play className="w-6 h-6" />
+              )}
             </div>
             <p className="mt-3 font-display text-xl font-extrabold text-[#111827]">
-              {isComplete ? 'Reward Unlocked!' : adModal.rewardLabel}
+              {isIntro
+                ? `Earn ${adModal.rewardLabel}`
+                : isComplete
+                  ? 'Reward Unlocked!'
+                  : adModal.rewardLabel}
             </p>
             <p className="mt-1.5 text-xs text-[#475569] leading-relaxed">
-              {adModal.kind === 'rewarded'
-                ? isComplete
-                  ? 'Bonus ready! Tap Claim Reward to add it to your balance right away.'
-                  : `Credits in ${secondsLeft}s. Closing early cancels without penalty.`
-                : isComplete
-                  ? 'Break complete. Tap Continue to return to the lobby.'
-                  : `Resuming in ${secondsLeft}s.`}
+              {isIntro
+                ? `Short ad starting in ${secondsLeft}s. Watch to earn ${adModal.rewardLabel}, or tap No Thanks to skip.`
+                : adModal.kind === 'rewarded'
+                  ? isComplete
+                    ? 'Bonus ready! Tap Claim Reward to add it to your balance right away.'
+                    : `Credits in ${secondsLeft}s. Closing early cancels without penalty.`
+                  : isComplete
+                    ? 'Break complete. Tap Continue to return to the lobby.'
+                    : `Resuming in ${secondsLeft}s.`}
             </p>
 
             <div className="mt-5 h-2.5 rounded-full bg-white border border-[#93C5FD] overflow-hidden">
@@ -110,19 +143,40 @@ export function AdMobModalHost() {
           </div>
 
           <div className="mt-5 flex items-center justify-end gap-3">
-            {!isComplete && (
-              <span className="text-xs font-mono font-bold tabular-nums text-[#64748B] mr-auto">
-                {secondsLeft}s remaining
-              </span>
+            {isIntro ? (
+              <>
+                <button
+                  type="button"
+                  onClick={adModal.onDismiss}
+                  className="px-4 py-2.5 rounded-xl font-display font-extrabold text-xs game-btn-white whitespace-nowrap cursor-pointer"
+                >
+                  No Thanks
+                </button>
+                <button
+                  type="button"
+                  onClick={adModal.onComplete}
+                  className="px-5 py-2.5 rounded-xl font-display font-extrabold text-sm game-btn-gold whitespace-nowrap cursor-pointer"
+                >
+                  Watch Now ({secondsLeft}s)
+                </button>
+              </>
+            ) : (
+              <>
+                {!isComplete && (
+                  <span className="text-xs font-mono font-bold tabular-nums text-[#64748B] mr-auto">
+                    {secondsLeft}s remaining
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={!isComplete}
+                  onClick={adModal.onComplete}
+                  className="px-6 py-2.5 rounded-xl font-display font-extrabold text-sm game-btn-blue disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+                >
+                  {adModal.kind === 'rewarded' ? 'Claim Reward' : 'Continue'}
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              disabled={!isComplete}
-              onClick={adModal.onComplete}
-              className="px-6 py-2.5 rounded-xl font-display font-extrabold text-sm game-btn-blue disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
-            >
-              {adModal.kind === 'rewarded' ? 'Claim Reward' : 'Continue'}
-            </button>
           </div>
         </div>
       </div>
