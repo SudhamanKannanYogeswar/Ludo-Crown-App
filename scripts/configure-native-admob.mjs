@@ -43,14 +43,21 @@ function formatSha1Hex(rawHex) {
 }
 
 function configurePlayStoreSdkAndVersion() {
+  const minSdk = Number.parseInt(process.env.ANDROID_MIN_SDK || '24', 10) || 24;
   const targetSdk = Number.parseInt(process.env.ANDROID_TARGET_SDK || '35', 10) || 35;
   const versionCode = Number.parseInt(process.env.ANDROID_VERSION_CODE || '101', 10) || 101;
   const versionName = (process.env.ANDROID_VERSION_NAME || `1.0.${versionCode}`).trim();
 
-  // 1. Upgrade compileSdkVersion & targetSdkVersion to API 35 (Google Play Store requirement)
+  // 1. Upgrade minSdkVersion to API 24 (Google Play automatic protection requirement)
+  //    and compileSdkVersion / targetSdkVersion to API 35 (Google Play Store target SDK requirement)
   const varsPath = path.resolve('android/variables.gradle');
   if (fs.existsSync(varsPath)) {
     let vars = fs.readFileSync(varsPath, 'utf8');
+    if (/minSdkVersion\s*=\s*\d+/.test(vars)) {
+      vars = vars.replace(/minSdkVersion\s*=\s*\d+/, `minSdkVersion = ${minSdk}`);
+    } else {
+      vars = vars.replace(/ext\s*\{/, `ext {\n    minSdkVersion = ${minSdk}`);
+    }
     vars = vars.replace(/compileSdkVersion\s*=\s*\d+/, `compileSdkVersion = ${targetSdk}`);
     vars = vars.replace(/targetSdkVersion\s*=\s*\d+/, `targetSdkVersion = ${targetSdk}`);
     if (vars.includes('rgcfaIncludeGoogle')) {
@@ -60,7 +67,7 @@ function configurePlayStoreSdkAndVersion() {
     }
     fs.writeFileSync(varsPath, vars, 'utf8');
     console.log(
-      `Configured android/variables.gradle: compileSdkVersion=${targetSdk}, targetSdkVersion=${targetSdk}, rgcfaIncludeGoogle=true`
+      `Configured android/variables.gradle: minSdkVersion=${minSdk}, compileSdkVersion=${targetSdk}, targetSdkVersion=${targetSdk}, rgcfaIncludeGoogle=true`
     );
   } else {
     console.warn('android/variables.gradle not found; skipping SDK/GoogleAuth patch.');
