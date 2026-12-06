@@ -44,12 +44,12 @@ function formatSha1Hex(rawHex) {
 
 function configurePlayStoreSdkAndVersion() {
   const minSdk = Number.parseInt(process.env.ANDROID_MIN_SDK || '24', 10) || 24;
-  const targetSdk = Number.parseInt(process.env.ANDROID_TARGET_SDK || '35', 10) || 35;
+  const targetSdk = Number.parseInt(process.env.ANDROID_TARGET_SDK || '36', 10) || 36;
   const versionCode = Number.parseInt(process.env.ANDROID_VERSION_CODE || '101', 10) || 101;
   const versionName = (process.env.ANDROID_VERSION_NAME || `1.0.${versionCode}`).trim();
 
   // 1. Upgrade minSdkVersion to API 24 (Google Play automatic protection requirement)
-  //    and compileSdkVersion / targetSdkVersion to API 35 (Google Play Store target SDK requirement)
+  //    and compileSdkVersion / targetSdkVersion to API 36 (Google Play Store target SDK requirement)
   const varsPath = path.resolve('android/variables.gradle');
   if (fs.existsSync(varsPath)) {
     let vars = fs.readFileSync(varsPath, 'utf8');
@@ -73,14 +73,19 @@ function configurePlayStoreSdkAndVersion() {
     console.warn('android/variables.gradle not found; skipping SDK/GoogleAuth patch.');
   }
 
-  // 2. Suppress AGP tested-compileSdk warning when building API 35 on Capacitor 6 AGP 8.2.x
+  // 2. Suppress AGP tested-compileSdk warning when building API 36 on Capacitor 6 AGP 8.2.x
   const gradlePropsPath = path.resolve('android/gradle.properties');
   if (fs.existsSync(gradlePropsPath)) {
     let props = fs.readFileSync(gradlePropsPath, 'utf8');
-    if (!props.includes('android.suppressUnsupportedCompileSdk')) {
+    if (/android\.suppressUnsupportedCompileSdk\s*=/.test(props)) {
+      props = props.replace(
+        /android\.suppressUnsupportedCompileSdk\s*=.*/,
+        `android.suppressUnsupportedCompileSdk=${targetSdk}`
+      );
+    } else {
       props += `\nandroid.suppressUnsupportedCompileSdk=${targetSdk}\n`;
-      fs.writeFileSync(gradlePropsPath, props, 'utf8');
     }
+    fs.writeFileSync(gradlePropsPath, props, 'utf8');
   }
 
   // 3. Patch versionCode & versionName in android/app/build.gradle and add unified keystore signing hook

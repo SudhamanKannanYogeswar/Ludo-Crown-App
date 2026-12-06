@@ -56,14 +56,34 @@ jobs:
             @capacitor/cli@6 \
             @capacitor/android@6
 
-      - name: Generate Android project & inject Play Store SDK 35 + AdMob + Firebase
+      - name: Ensure Android SDK 36 (Android 16) platform & build-tools are installed
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/tools/bin/sdkmanager" \
+            "$(command -v sdkmanager || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+          else
+            echo "::warning::sdkmanager not found; relying on pre-installed Android SDK platforms."
+          fi
+
+      - name: Generate Android project & inject Play Store SDK 36 + AdMob + Firebase
         id: android_config
         env:
           ADMOB_ANDROID_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           PLAY_SIGNING_SHA256: ${{ secrets.PLAY_SIGNING_SHA256 }}
           ANDROID_MIN_SDK: '24'
-          ANDROID_TARGET_SDK: '35'
+          ANDROID_TARGET_SDK: '36'
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
           export ANDROID_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
@@ -239,7 +259,7 @@ jobs:
             echo ""
             echo "| Check | Status | Details |"
             echo "| --- | --- | --- |"
-            echo "| Play Store Target SDK | Ready (API 35) | \`targetSdkVersion = 35\` (Android 15), \`versionCode = ${{ steps.android_config.outputs.version_code }}\`, \`versionName = ${{ steps.android_config.outputs.version_name }}\` |"
+            echo "| Play Store Target SDK | Ready (API 36) | \`targetSdkVersion = 36\` (Android 16), \`versionCode = ${{ steps.android_config.outputs.version_code }}\`, \`versionName = ${{ steps.android_config.outputs.version_name }}\` |"
             echo "| App Launcher Icon | Ready | Ludo Crown icon installed across Android mipmap densities |"
             if [ "${{ steps.android_config.outputs.has_live_admob }}" = "true" ]; then
               echo "| Google AdMob Ads | Live | Live App ID + Live Top Adaptive Banner + Live Rewarded Video + Live Post-Match Interstitial wired |"
