@@ -22,7 +22,12 @@ import {
   getTodayDateString,
   LEAGUE_META,
 } from '../data/catalog';
-import { computeSeatProgressScore, createInitialTokens, isSeatFinished } from '../game/ludoEngine';
+import {
+  createInitialTokens,
+  finalizeMatchStandings,
+  isSeatFinished,
+  shouldMatchBeCompleted,
+} from '../game/ludoEngine';
 import { createInitialNoMercyState } from '../game/noMercyEngine';
 import {
   AdminPermission,
@@ -1162,8 +1167,17 @@ export function isRoomBlockingNewMatch(
   if (!isRoomActiveForUser(room, uid, nowMs)) return false;
   if (room.status === 'waiting') return true;
   if (room.status === 'playing') {
+    const eliminated = room.noMercy?.enabled ? room.noMercyState?.eliminated : undefined;
+    if (shouldMatchBeCompleted(room.seats || [], room.tokens, eliminated)) {
+      return false;
+    }
     const mySeat = room.seats?.find((s) => !s.isBot && s.uid === uid);
-    return Boolean(mySeat && !isSeatFinished(mySeat, room.tokens));
+    return Boolean(
+      mySeat &&
+        !mySeat.forfeited &&
+        !isSeatFinished(mySeat, room.tokens) &&
+        !eliminated?.[mySeat.color]
+    );
   }
   return false;
 }
@@ -1345,47 +1359,19 @@ export async function forfeitActiveRoomDoc(
     return seat;
   });
 
-  const remainingActiveHumans = updatedSeats.filter(
-    (s) => !s.isBot && !s.forfeited && !isSeatFinished(s, latestRoom.tokens)
-  );
+  const eliminated = latestRoom.noMercy?.enabled ? latestRoom.noMercyState?.eliminated : undefined;
+  const scores = latestRoom.noMercy?.enabled ? latestRoom.noMercyState?.scores : undefined;
 
-  if (remainingActiveHumans.length === 0) {
-    let nextRank =
-      updatedSeats.reduce(
-        (max, s) => (typeof s.finishRank === 'number' && s.finishRank > max ? s.finishRank : max),
-        0
-      ) + 1;
-    const unfinished = updatedSeats
-      .filter((s) => !isSeatFinished(s, latestRoom.tokens))
-      .sort((a, b) => {
-        const aForf = a.forfeited ? 1 : 0;
-        const bForf = b.forfeited ? 1 : 0;
-        if (aForf !== bForf) return aForf - bForf;
-        return (
-          computeSeatProgressScore(latestRoom.tokens, b.color) -
-          computeSeatProgressScore(latestRoom.tokens, a.color)
-        );
-      });
-    const rankMap = new Map<string, number>();
-    for (const s of unfinished) {
-      rankMap.set(`${s.uid}:${s.color}`, nextRank);
-      nextRank += 1;
-    }
-    const finalSeats: RoomSeat[] = updatedSeats.map((s) => {
-      const assigned = rankMap.get(`${s.uid}:${s.color}`);
-      if (assigned !== undefined) {
-        return {
-          ...s,
-          finishRank: assigned,
-          completedWithAutoPlay:
-            !s.isBot && Boolean(s.completedWithAutoPlay || s.autoPlay || s.away || s.forfeited),
-          away: false,
-          autoPlay: false,
-        };
-      }
-      return s;
+  if (shouldMatchBeCompleted(updatedSeats, latestRoom.tokens, eliminated)) {
+    const finalized = finalizeMatchStandings({
+      seats: updatedSeats,
+      tokens: latestRoom.tokens,
+      eliminatedColors: eliminated,
+      scores,
+      existingWinnerColor: latestRoom.winnerColor || '',
+      existingWinnerUid: latestRoom.winnerUid || '',
     });
-    const champion = finalSeats.find((s) => s.finishRank === 1) || finalSeats[0];
+    const finalSeats = finalized.finalSeats;
     const safeTurnIndex = Math.min(Math.max(0, latestRoom.turnIndex || 0), Math.max(0, finalSeats.length - 1));
     const safeTurnCount = Math.min(10000, Math.max(0, (latestRoom.turnCount || 0) + 1));
     await updateMultiplayerTurn(latestRoom.id, {
@@ -1396,10 +1382,11 @@ export async function forfeitActiveRoomDoc(
       turnPhase: 'roll',
       consecutiveSixes: 0,
       status: 'finished',
-      winnerColor: latestRoom.winnerColor || champion?.color || '',
-      winnerUid: latestRoom.winnerUid || champion?.uid || '',
+      winnerColor: finalized.winnerColor,
+      winnerUid: finalized.winnerUid,
       lastActionText: clampString(`${playerName} exited — match ended.`, 100),
       turnCount: safeTurnCount,
+      ...(latestRoom.noMercyState ? { noMercyState: latestRoom.noMercyState } : {}),
     });
     return;
   }

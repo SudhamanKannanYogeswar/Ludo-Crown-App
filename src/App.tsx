@@ -103,7 +103,7 @@ function LudoCrownShell() {
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-[#111827] transition-colors duration-300">
-      <AnimatedGameBackdrop backdropThemeId={backdropThemeId} />
+      <AnimatedGameBackdrop backdropThemeId={backdropThemeId} paused={isPlaying} />
 
       {!isPlaying && (
         <div className="shrink-0 z-30">
@@ -116,7 +116,7 @@ function LudoCrownShell() {
       )}
 
       {!isPlaying && (
-        <header className="shrink-0 z-30 backdrop-blur-md bg-white/95 border-b-2 border-[#BAE6FD] shadow-[0_2px_10px_rgba(37,99,235,0.08)] text-[#111827]">
+        <header className="shrink-0 z-30 bg-white/98 border-b-2 border-[#BAE6FD] shadow-[0_2px_10px_rgba(37,99,235,0.08)] text-[#111827]">
           <div className="max-w-[1160px] mx-auto px-3 sm:px-6 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
             <button
               type="button"
@@ -284,7 +284,7 @@ function LudoCrownShell() {
       {!isPlaying && (
         <nav
           aria-label="Mobile game navigation"
-          className="md:hidden shrink-0 z-30 h-14 backdrop-blur-md grid grid-cols-5 bg-white/98 border-t-2 border-[#BAE6FD] text-[#64748B]"
+          className="md:hidden shrink-0 z-30 h-14 grid grid-cols-5 bg-white border-t-2 border-[#BAE6FD] text-[#64748B]"
         >
           {MENU_TABS.map((item) => {
             const Icon = item.icon;

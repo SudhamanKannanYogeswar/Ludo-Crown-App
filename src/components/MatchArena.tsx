@@ -61,6 +61,7 @@ import {
   buildFinalStandings,
   chooseAiTokenMove,
   createInitialTokens,
+  finalizeMatchStandings,
   findNextActiveTurnIndex,
   formatOrdinalRank,
   getGlobalTrackIndex,
@@ -68,6 +69,7 @@ import {
   isSeatFinished,
   resolveSeatFinishState,
   rollDiceWithPity,
+  shouldMatchBeCompleted,
   updateSeatDryRolls,
 } from '../game/ludoEngine';
 import {
@@ -110,6 +112,19 @@ import {
   NoMercyPowerIcon,
 } from './NoMercyPowerHud';
 import { PlayerAvatar } from './PlayerAvatar';
+import {
+  ActiveBoardTaunt,
+  BoardTauntOverlay,
+  encodeTauntMessage,
+  parseTauntMessage,
+  pickBotCounterTaunt,
+  TauntEmoteId,
+  TauntPickerGrid,
+  TauntStickerSvg,
+} from './TauntEmotes';
+
+const TAUNT_COOLDOWN_MS = 3500;
+const TAUNT_MUTE_STORAGE_KEY = 'ludo_crown_taunts_muted_v1';
 
 interface LocalGameState {
   seats: RoomSeat[];
@@ -468,6 +483,21 @@ export function MatchArena() {
 
   const [chatInput, setChatInput] = useState('');
   const [chatSheetOpen, setChatSheetOpen] = useState(false);
+  const [tauntTrayOpen, setTauntTrayOpen] = useState(false);
+  const [tauntsMuted, setTauntsMuted] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem(TAUNT_MUTE_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [tauntCooldownUntil, setTauntCooldownUntil] = useState(0);
+  const [tauntCooldownSec, setTauntCooldownSec] = useState(0);
+  const [activeBoardTaunts, setActiveBoardTaunts] = useState<
+    Partial<Record<PlayerColor, ActiveBoardTaunt>>
+  >({});
+  const tauntTimersRef = useRef<Partial<Record<PlayerColor, ReturnType<typeof setTimeout>>>>({});
+  const lastLocalTauntRef = useRef<{ emoteId: TauntEmoteId; sentAtMs: number } | null>(null);
   const [unreadChat, setUnreadChat] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -511,6 +541,8 @@ export function MatchArena() {
         setInviteModalOpen(false);
       } else if (waitingExtrasOpen) {
         setWaitingExtrasOpen(false);
+      } else if (tauntTrayOpen) {
+        setTauntTrayOpen(false);
       } else if (chatSheetOpen) {
         setChatSheetOpen(false);
       }
@@ -523,6 +555,7 @@ export function MatchArena() {
     offlineExitConfirmOpen,
     inviteModalOpen,
     waitingExtrasOpen,
+    tauntTrayOpen,
     chatSheetOpen,
   ]);
 
@@ -670,8 +703,75 @@ export function MatchArena() {
       remoteProcessingRef.current = false;
       clearAllTimers();
       if (bannerTimeoutRef.current) clearTimeout(bannerTimeoutRef.current);
+      Object.values(tauntTimersRef.current).forEach((t) => {
+        if (t) clearTimeout(t);
+      });
+      tauntTimersRef.current = {};
     };
   }, [clearAllTimers]);
+
+  const toggleTauntsMuted = useCallback(() => {
+    setTauntsMuted((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(TAUNT_MUTE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      if (next) {
+        setActiveBoardTaunts({});
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (tauntCooldownUntil <= Date.now()) {
+      setTauntCooldownSec(0);
+      return;
+    }
+    const tick = () => {
+      const leftMs = tauntCooldownUntil - Date.now();
+      if (leftMs <= 0) {
+        setTauntCooldownSec(0);
+      } else {
+        setTauntCooldownSec(Math.ceil(leftMs / 1000));
+      }
+    };
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [tauntCooldownUntil]);
+
+  const triggerBoardTaunt = useCallback(
+    (color: PlayerColor, emoteId: TauntEmoteId, senderName: string, isOwn = false) => {
+      if (tauntsMuted && !isOwn) return;
+      const now = Date.now();
+      const key = `${color}-${emoteId}-${now}`;
+      tabletopAudio.playTauntSound(emoteId);
+      setActiveBoardTaunts((prev) => ({
+        ...prev,
+        [color]: {
+          key,
+          color,
+          emoteId,
+          senderName: senderName.replace(/\s*\(Bot\)\s*/gi, '') || color.toUpperCase(),
+          createdAtMs: now,
+        },
+      }));
+      const prevTimer = tauntTimersRef.current[color];
+      if (prevTimer) clearTimeout(prevTimer);
+      tauntTimersRef.current[color] = setTimeout(() => {
+        setActiveBoardTaunts((prev) => {
+          if (prev[color]?.key !== key) return prev;
+          const next = { ...prev };
+          delete next[color];
+          return next;
+        });
+      }, 2700);
+    },
+    [tauntsMuted]
+  );
 
   const triggerSeatBubble = useCallback((color: PlayerColor, text: string) => {
     setSeatReaction({ color, text });
@@ -1276,15 +1376,32 @@ export function MatchArena() {
     }
     if (roomMessages.length > lastMsgCountRef.current) {
       const latest = roomMessages[roomMessages.length - 1];
-      if (latest && Date.now() - latest.createdAtMs < 5000) {
-        triggerSeatBubble(latest.senderColor, latest.text);
-        if (!chatSheetOpen) {
-          setUnreadChat((c) => Math.min(9, c + 1));
+      if (latest && Date.now() - latest.createdAtMs < 5500) {
+        const parsedTaunt = parseTauntMessage(latest.text);
+        if (parsedTaunt) {
+          const ownRecent =
+            latest.senderUid === myUid &&
+            lastLocalTauntRef.current &&
+            lastLocalTauntRef.current.emoteId === parsedTaunt.id &&
+            Date.now() - lastLocalTauntRef.current.sentAtMs < 4000;
+          if (!ownRecent) {
+            triggerBoardTaunt(
+              latest.senderColor,
+              parsedTaunt.id,
+              latest.senderName,
+              latest.senderUid === myUid
+            );
+          }
+        } else {
+          triggerSeatBubble(latest.senderColor, latest.text);
+          if (!chatSheetOpen) {
+            setUnreadChat((c) => Math.min(9, c + 1));
+          }
         }
       }
       lastMsgCountRef.current = roomMessages.length;
     }
-  }, [roomMessages, chatSheetOpen, triggerSeatBubble]);
+  }, [roomMessages, chatSheetOpen, triggerSeatBubble, triggerBoardTaunt, myUid]);
 
   const seats: RoomSeat[] = isOnline ? activeRoom!.seats : localGame.seats;
   const tokens: TokenPositions = isOnline ? activeRoom!.tokens : localGame.tokens;
@@ -1322,14 +1439,25 @@ export function MatchArena() {
     () => seats.find((s) => !s.isBot && s.uid === myUid) || null,
     [seats, myUid]
   );
+  const eliminatedColors = isNoMercy ? noMercyState?.eliminated : undefined;
   const myFinished = Boolean(mySeat && !isPassAndPlay && isSeatFinished(mySeat, tokens));
+  const myEliminated = Boolean(
+    isNoMercy && mySeat && !isPassAndPlay && noMercyState?.eliminated?.[mySeat.color]
+  );
   const myFinishRank = mySeat?.finishRank;
   const remainingActiveSeatsCount = useMemo(
     () =>
       seats.filter(
-        (s) => !isSeatFinished(s, tokens) && !(isNoMercy && noMercyState?.eliminated?.[s.color])
+        (s) =>
+          !s.forfeited &&
+          !isSeatFinished(s, tokens) &&
+          !(isNoMercy && noMercyState?.eliminated?.[s.color])
       ).length,
     [seats, tokens, isNoMercy, noMercyState]
+  );
+  const matchShouldCompleteNow = useMemo(
+    () => gameStatus === 'playing' && shouldMatchBeCompleted(seats, tokens, eliminatedColors),
+    [gameStatus, seats, tokens, eliminatedColors]
   );
   const existingWinnerColor = isOnline ? activeRoom?.winnerColor || '' : localGame.winnerColor;
   const existingWinnerUid = isOnline ? activeRoom?.winnerUid || '' : '';
@@ -1497,7 +1625,7 @@ export function MatchArena() {
     }
     let handle: { remove: () => Promise<void> } | null = null;
     CapacitorApp.addListener('backButton', () => {
-      if (myFinished || isSpectating) {
+      if (myFinished || myEliminated || isSpectating || matchShouldCompleteNow) {
         exitActiveRoom();
         return;
       }
@@ -1510,7 +1638,16 @@ export function MatchArena() {
     return () => {
       handle?.remove().catch(() => {});
     };
-  }, [isOnline, gameStatus, matchSummary, myFinished, isSpectating, exitActiveRoom]);
+  }, [
+    isOnline,
+    gameStatus,
+    matchSummary,
+    myFinished,
+    myEliminated,
+    isSpectating,
+    matchShouldCompleteNow,
+    exitActiveRoom,
+  ]);
 
   // Auto-Fill Quick Match After ~30 Seconds (Public tables only; private friend rooms never auto-fill)
   const activeRoomIdForWait = activeRoom?.id || null;
@@ -1679,7 +1816,12 @@ export function MatchArena() {
       focusSeat?: RoomSeat | null;
       winnerColorOverride?: string;
     }): MatchSummary => {
-      const standings = buildFinalStandings(opts.seatsList, opts.tokensSnapshot);
+      const standings = buildFinalStandings(
+        opts.seatsList,
+        opts.tokensSnapshot,
+        eliminatedColors,
+        isNoMercy ? noMercyState?.scores : undefined
+      );
       const champion = standings[0];
       const focus =
         opts.focusSeat ||
@@ -1780,7 +1922,7 @@ export function MatchArena() {
         autoPlayForfeitedRewards: usedAutoPlayAtFinish,
       };
     },
-    [isOnline, isPassAndPlay, activeRoom, myUid, offlineMatch]
+    [isOnline, isPassAndPlay, activeRoom, myUid, offlineMatch, eliminatedColors, isNoMercy, noMercyState]
   );
 
   // Observe podium finishes while the match continues so winners can celebrate & choose Spectate Match!
@@ -1991,42 +2133,6 @@ export function MatchArena() {
     openCrateRevealModalForPower,
   ]);
 
-  const buildSurvivorFinalSeats = useCallback(
-    (
-      seatsList: RoomSeat[],
-      tokensSnapshot: TokenPositions,
-      nextNm: NoMercyRoomState,
-      survivor: RoomSeat
-    ): RoomSeat[] => {
-      const others = seatsList
-        .filter((s) => !(s.uid === survivor.uid && s.color === survivor.color))
-        .sort((a, b) => {
-          const aElim = nextNm.eliminated[a.color] ? 1 : 0;
-          const bElim = nextNm.eliminated[b.color] ? 1 : 0;
-          if (aElim !== bElim) return aElim - bElim;
-          const scoreDiff = (nextNm.scores[b.color] || 0) - (nextNm.scores[a.color] || 0);
-          if (scoreDiff !== 0) return scoreDiff;
-          const aDone = tokensSnapshot[a.color].filter((p) => p === 56).length;
-          const bDone = tokensSnapshot[b.color].filter((p) => p === 56).length;
-          return bDone - aDone;
-        });
-
-      const rankByKey = new Map<string, number>();
-      rankByKey.set(`${survivor.uid}:${survivor.color}`, 1);
-      others.forEach((s, idx) => {
-        rankByKey.set(`${s.uid}:${s.color}`, idx + 2);
-      });
-
-      return seatsList.map((s) => ({
-        ...s,
-        finishRank: rankByKey.get(`${s.uid}:${s.color}`) ?? s.finishRank,
-        away: false,
-        autoPlay: false,
-      }));
-    },
-    []
-  );
-
   const executeNoMercyPower = useCallback(
     async (params: {
       actorSeat: RoomSeat;
@@ -2098,15 +2204,36 @@ export function MatchArena() {
         let nextStatus: 'playing' | 'finished' = 'playing';
         let nextWinnerColor = existingWinnerColor;
         let nextWinnerUid = existingWinnerUid;
+        let nextWinnerName = existingWinnerName;
         let finalMessage = res.message;
 
-        if (res.survivorWinner) {
-          nextSeats = buildSurvivorFinalSeats(seats, res.nextTokens, nextNm, res.survivorWinner);
+        const powerCompletedMatch =
+          Boolean(res.survivorWinner) ||
+          shouldMatchBeCompleted(seats, res.nextTokens, nextNm.eliminated);
+
+        if (powerCompletedMatch) {
+          const finalized = finalizeMatchStandings({
+            seats,
+            tokens: res.nextTokens,
+            eliminatedColors: nextNm.eliminated,
+            scores: nextNm.scores,
+            existingWinnerColor,
+            existingWinnerUid,
+            existingWinnerName,
+            preferredChampion: res.survivorWinner,
+          });
+          nextSeats = finalized.finalSeats;
           nextStatus = 'finished';
-          nextWinnerColor = res.survivorWinner.color;
-          nextWinnerUid = res.survivorWinner.uid;
-          finalMessage = `${res.message} ${res.survivorWinner.name} is the LAST SURVIVOR!`;
-          flashBanner('LAST SURVIVOR!', 'home', `${res.survivorWinner.name} wins Battle Royale!`, 2200);
+          nextWinnerColor = finalized.winnerColor;
+          nextWinnerUid = finalized.winnerUid;
+          nextWinnerName = finalized.winnerName;
+          if (res.survivorWinner) {
+            finalMessage = `${res.message} ${res.survivorWinner.name} is the LAST SURVIVOR!`;
+            flashBanner('LAST SURVIVOR!', 'home', `${res.survivorWinner.name} wins Battle Royale!`, 2200);
+          } else {
+            finalMessage = `${res.message} Match complete!`;
+            flashBanner('MATCH COMPLETE!', 'home', `${nextWinnerName || 'Champion'} claims victory!`, 2000);
+          }
         } else if (res.fxEvent?.outcomeTag) {
           triggerSeatBubble(actorSeat.color, res.fxEvent.outcomeTag);
         }
@@ -2123,7 +2250,7 @@ export function MatchArena() {
             winnerColor: nextWinnerColor,
             winnerUid: nextWinnerUid,
             lastActionText: finalMessage,
-            turnCount,
+            turnCount: nextStatus === 'finished' ? turnCount + 1 : turnCount,
             noMercyState: nextNm,
           };
           localSubmittedSigsRef.current.add(buildTurnSig(payload));
@@ -2136,7 +2263,7 @@ export function MatchArena() {
             tokens: res.nextTokens,
             status: nextStatus,
             winnerColor: (nextWinnerColor as PlayerColor | '') || prev.winnerColor,
-            winnerName: res.survivorWinner?.name || prev.winnerName,
+            winnerName: nextWinnerName || prev.winnerName,
             lastActionText: finalMessage,
             noMercyState: nextNm,
           }));
@@ -2165,7 +2292,7 @@ export function MatchArena() {
       seats,
       existingWinnerColor,
       existingWinnerUid,
-      buildSurvivorFinalSeats,
+      existingWinnerName,
       flashBanner,
       triggerSeatBubble,
       isOnline,
@@ -2916,6 +3043,8 @@ export function MatchArena() {
             existingWinnerUid,
             existingWinnerName,
             actorUsedAutoPlay: source === 'autoplay' && seatAutoPlayForFinish,
+            eliminatedColors: nextNoMercy.eliminated,
+            scores: nextNoMercy.scores,
           });
 
           let finalSeats = resolved.updatedSeats;
@@ -2953,15 +3082,35 @@ export function MatchArena() {
             }
           }
 
-          if (survivorWinner) {
-            finalSeats = buildSurvivorFinalSeats(finalSeats, nextTokens, nextNoMercy, survivorWinner);
+          const postStormCompleted =
+            finalStatus !== 'finished' &&
+            (Boolean(survivorWinner) ||
+              shouldMatchBeCompleted(finalSeats, nextTokens, nextNoMercy.eliminated));
+
+          if (survivorWinner || postStormCompleted) {
+            const finalized = finalizeMatchStandings({
+              seats: finalSeats,
+              tokens: nextTokens,
+              eliminatedColors: nextNoMercy.eliminated,
+              scores: nextNoMercy.scores,
+              existingWinnerColor: finalWinnerColor,
+              existingWinnerUid: finalWinnerUid,
+              existingWinnerName: finalWinnerName,
+              preferredChampion: survivorWinner,
+            });
+            finalSeats = finalized.finalSeats;
             finalStatus = 'finished';
-            finalWinnerColor = survivorWinner.color;
-            finalWinnerUid = survivorWinner.uid;
-            finalWinnerName = survivorWinner.name;
+            finalWinnerColor = finalized.winnerColor;
+            finalWinnerUid = finalized.winnerUid;
+            finalWinnerName = finalized.winnerName;
             seatsMutated = true;
-            finalActionText = `${nmOutcome.message} ${survivorWinner.name} is the LAST SURVIVOR!`;
-            flashBanner('LAST SURVIVOR!', 'home', `${survivorWinner.name} wins Battle Royale!`, 2200);
+            if (survivorWinner) {
+              finalActionText = `${nmOutcome.message} ${survivorWinner.name} is the LAST SURVIVOR!`;
+              flashBanner('LAST SURVIVOR!', 'home', `${survivorWinner.name} wins Battle Royale!`, 2200);
+            } else {
+              finalActionText = `${finalActionText} Match complete!`.trim();
+              flashBanner('MATCH COMPLETE!', 'home', `${finalWinnerName || 'Champion'} claims victory!`, 2000);
+            }
           } else if (nmOutcome.knockedOutColors.length > 0) {
             flashBanner(
               'ELIMINATED!',
@@ -2972,6 +3121,14 @@ export function MatchArena() {
           } else if (nmOutcome.captured) {
             triggerSeatBubble(actorSeat.color, 'CAPTURED! +1 Roll');
             flashBanner('CAPTURED!', 'capture', `${actorDisplayName} earns a bonus roll!`, 1400);
+            if (actorSeat.isBot && Math.random() < 0.45) {
+              triggerBoardTaunt(
+                actorSeat.color,
+                pickBotCounterTaunt('bot_captured'),
+                actorSeat.name,
+                false
+              );
+            }
             if (source === 'human' && !actorSeat.isBot && actorSeat.uid === myUid) {
               playerCapturesRef.current += 1;
               recordGameplayEvent({ captures: 1 });
@@ -3058,6 +3215,28 @@ export function MatchArena() {
         if (outcome.capturedColors.length > 0) {
           triggerSeatBubble(actorSeat.color, 'CAPTURED! +1 Roll');
           flashBanner('CAPTURED!', 'capture', `${actorDisplayName} earns a bonus roll!`, 1400);
+          if (actorSeat.isBot && Math.random() < 0.45) {
+            triggerBoardTaunt(
+              actorSeat.color,
+              pickBotCounterTaunt('bot_captured'),
+              actorSeat.name,
+              false
+            );
+          } else if (!actorSeat.isBot) {
+            const capturedBot = seats.find(
+              (s) => s.isBot && outcome.capturedColors.includes(s.color)
+            );
+            if (capturedBot && Math.random() < 0.5) {
+              setTimeout(() => {
+                triggerBoardTaunt(
+                  capturedBot.color,
+                  pickBotCounterTaunt('bot_got_captured'),
+                  capturedBot.name,
+                  false
+                );
+              }, 700);
+            }
+          }
           if (source === 'human' && !actorSeat.isBot && actorSeat.uid === myUid) {
             playerCapturesRef.current += outcome.capturedColors.length;
             recordGameplayEvent({ captures: outcome.capturedColors.length });
@@ -3137,10 +3316,10 @@ export function MatchArena() {
       isNoMercy,
       noMercyConfig,
       noMercyState,
-      buildSurvivorFinalSeats,
       recordGameplayEvent,
       submitMultiplayerTurn,
       triggerSeatBubble,
+      triggerBoardTaunt,
       flashBanner,
       showToast,
     ]
@@ -3296,6 +3475,59 @@ export function MatchArena() {
       const seatNow = latest.currentSeat;
       if (!seatNow || seatNow.uid !== currentSeatUid) return;
 
+      const latestElim = latest.isNoMercy ? latest.noMercyState?.eliminated : undefined;
+      const latestScores = latest.isNoMercy ? latest.noMercyState?.scores : undefined;
+
+      const commitDeadlockFinalization = (reasonText: string, nmOverride?: NoMercyRoomState) => {
+        const finalized = finalizeMatchStandings({
+          seats: latest.seats,
+          tokens: latest.tokens,
+          eliminatedColors: nmOverride ? nmOverride.eliminated : latestElim,
+          scores: nmOverride ? nmOverride.scores : latestScores,
+          existingWinnerColor: latest.existingWinnerColor,
+          existingWinnerUid: latest.existingWinnerUid,
+        });
+        if (isOnline) {
+          const payload = {
+            seats: finalized.finalSeats,
+            tokens: latest.tokens,
+            turnIndex: latest.turnIndex,
+            diceValue: 0,
+            turnPhase: 'roll' as const,
+            consecutiveSixes: 0,
+            status: 'finished' as const,
+            winnerColor: finalized.winnerColor,
+            winnerUid: finalized.winnerUid,
+            lastActionText: reasonText,
+            turnCount: latest.turnCount + 1,
+            ...(nmOverride
+              ? { noMercyState: nmOverride }
+              : latest.noMercyState
+                ? { noMercyState: latest.noMercyState }
+                : {}),
+          };
+          localSubmittedSigsRef.current.add(buildTurnSig(payload));
+          withWriteTimeout(latest.submitMultiplayerTurn(payload)).catch(() => {});
+        } else {
+          setLocalGame((prev) => ({
+            ...prev,
+            seats: finalized.finalSeats,
+            status: 'finished',
+            winnerColor: (finalized.winnerColor as PlayerColor | '') || prev.winnerColor,
+            winnerName: finalized.winnerName || prev.winnerName,
+            lastActionText: reasonText,
+            turnCount: prev.turnCount + 1,
+            ...(nmOverride ? { noMercyState: nmOverride } : {}),
+          }));
+        }
+      };
+
+      // Safety fallback: if match completion criteria are already met (e.g. all remaining contenders finished/KO'd), close cleanly!
+      if (shouldMatchBeCompleted(latest.seats, latest.tokens, latestElim)) {
+        commitDeadlockFinalization('Match complete!');
+        return;
+      }
+
       if (currentSeatFinished) {
         let nextNmSkip: NoMercyRoomState | undefined;
         let nextIdx: number;
@@ -3305,9 +3537,19 @@ export function MatchArena() {
           maybeTriggerChaseLeaderPhase(latest.seats, latest.tokens, nextNmSkip);
           nextIdx = findNextNoMercyTurnIndex(latest.seats, latest.tokens, nextNmSkip, latest.turnIndex);
         } else {
-          nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex);
+          nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex, latestElim);
         }
-        const text = `${latest.seats[nextIdx]?.name || 'Next player'}'s turn!`;
+        const nextCandidate = latest.seats[nextIdx];
+        const nextCandidateInvalid =
+          !nextCandidate ||
+          nextCandidate.forfeited ||
+          isSeatFinished(nextCandidate, latest.tokens) ||
+          Boolean(latestElim?.[nextCandidate.color]);
+        if (nextCandidateInvalid) {
+          commitDeadlockFinalization('Match complete!', nextNmSkip);
+          return;
+        }
+        const text = `${nextCandidate.name || 'Next player'}'s turn!`;
         if (isOnline) {
           const payload = {
             tokens: latest.tokens,
@@ -3404,11 +3646,21 @@ export function MatchArena() {
             maybeTriggerChaseLeaderPhase(latest.seats, latest.tokens, nextNmPass);
             nextIdx = findNextNoMercyTurnIndex(latest.seats, latest.tokens, nextNmPass, latest.turnIndex);
           } else {
-            nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex);
+            nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex, latestElim);
+          }
+          const nextCandidate = latest.seats[nextIdx];
+          if (
+            !nextCandidate ||
+            nextCandidate.forfeited ||
+            isSeatFinished(nextCandidate, latest.tokens) ||
+            Boolean(latestElim?.[nextCandidate.color])
+          ) {
+            commitDeadlockFinalization('Match complete!', nextNmPass);
+            return;
           }
           const actorLabel =
             source === 'autoplay' ? `${seatNow.name} (Auto)` : seatNow.name;
-          const text = `${actorLabel} had no legal move — ${latest.seats[nextIdx].name}'s turn.`;
+          const text = `${actorLabel} had no legal move — ${nextCandidate.name}'s turn.`;
           if (isOnline) {
             const payload = {
               tokens: latest.tokens,
@@ -3466,6 +3718,114 @@ export function MatchArena() {
     currentSeatFinished,
     offlineMatch?.difficulty,
     syncTurnClockElapsedMs,
+  ]);
+
+  // Dedicated Match-Completion & Deadlock Fallback Watchdog:
+  // Guarantees a match whose completion criteria are already met (e.g., all surviving players finished
+  // or all human players were KO'd/finished) NEVER hangs in 'playing' — syncs Firestore when online
+  // and gracefully falls back to showing final Match Summary locally even if offline or write times out.
+  useEffect(() => {
+    if (!matchShouldCompleteNow || isTurnAnimBusy || finalSummaryShownRef.current) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (cancelled || finalSummaryShownRef.current) return;
+      const latest = driverLatestRef.current;
+      const latestElim = latest.isNoMercy ? latest.noMercyState?.eliminated : undefined;
+      const latestScores = latest.isNoMercy ? latest.noMercyState?.scores : undefined;
+      if (!shouldMatchBeCompleted(latest.seats, latest.tokens, latestElim)) return;
+
+      const finalized = finalizeMatchStandings({
+        seats: latest.seats,
+        tokens: latest.tokens,
+        eliminatedColors: latestElim,
+        scores: latestScores,
+        existingWinnerColor: latest.existingWinnerColor,
+        existingWinnerUid: latest.existingWinnerUid,
+      });
+
+      const showClientFallbackSummary = () => {
+        if (cancelled || finalSummaryShownRef.current) return;
+        finalSummaryShownRef.current = true;
+        setIsSpectating(false);
+        const summary = buildPlayerMatchSummary({
+          seatsList: finalized.finalSeats,
+          tokensSnapshot: latest.tokens,
+          turns: latest.turnCount,
+          isFinalResults: true,
+          winnerColorOverride: finalized.winnerColor,
+        });
+        setMatchSummary(summary);
+        if (!summaryRecordedRef.current) {
+          summaryRecordedRef.current = true;
+          recordMatchCompletion(summary);
+        }
+      };
+
+      if (!isOnline) {
+        setLocalGame((prev) =>
+          prev.status === 'finished'
+            ? prev
+            : {
+                ...prev,
+                seats: finalized.finalSeats,
+                status: 'finished',
+                winnerColor: (finalized.winnerColor as PlayerColor | '') || prev.winnerColor,
+                winnerName: finalized.winnerName || prev.winnerName,
+                lastActionText: 'Match complete!',
+                turnCount: prev.turnCount + 1,
+              }
+        );
+        return;
+      }
+
+      const roomNow = latest.activeRoom;
+      if (roomNow && networkOnline && roomNow.playerUids.includes(myUid)) {
+        const payload = {
+          seats: finalized.finalSeats,
+          tokens: latest.tokens,
+          turnIndex: Math.min(Math.max(0, latest.turnIndex), Math.max(0, finalized.finalSeats.length - 1)),
+          diceValue: 0,
+          turnPhase: 'roll' as const,
+          consecutiveSixes: 0,
+          status: 'finished' as const,
+          winnerColor: finalized.winnerColor,
+          winnerUid: finalized.winnerUid,
+          lastActionText: 'Match complete!',
+          turnCount: Math.min(10000, latest.turnCount + 1),
+          ...(latest.noMercyState ? { noMercyState: latest.noMercyState } : {}),
+        };
+        localSubmittedSigsRef.current.add(buildTurnSig(payload));
+        try {
+          await withWriteTimeout(latest.submitMultiplayerTurn(payload), 4500);
+          // If Firestore snapshot hasn't transitioned the room to 'finished' shortly after, still present results gracefully
+          setTimeout(() => {
+            if (!cancelled && !finalSummaryShownRef.current && activeRoomLatestRef.current?.status !== 'finished') {
+              showClientFallbackSummary();
+            }
+          }, 1800);
+        } catch {
+          showClientFallbackSummary();
+        }
+      } else {
+        showClientFallbackSummary();
+      }
+    }, 700);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    matchShouldCompleteNow,
+    isTurnAnimBusy,
+    isOnline,
+    networkOnline,
+    myUid,
+    buildPlayerMatchSummary,
+    recordMatchCompletion,
   ]);
 
   // If an offline tactical_reroll ad modal closes without granting a re-roll while a dry roll was paused, commit the pass cleanly
@@ -3533,6 +3893,16 @@ export function MatchArena() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isMyTurn, turnPhase, rollingAnim, boardAnimating, currentSeat, executeDiceRoll]);
 
+  const humanMoveRef = useRef<{ seat: RoomSeat; move: typeof executeTokenMove }>({
+    seat: currentSeat,
+    move: executeTokenMove,
+  });
+  humanMoveRef.current = { seat: currentSeat, move: executeTokenMove };
+
+  const handleHumanSelectToken = useCallback((idx: number) => {
+    humanMoveRef.current.move(humanMoveRef.current.seat, idx, 'human');
+  }, []);
+
   const handleCopyCode = () => {
     if (!activeRoom) return;
     navigator.clipboard?.writeText(activeRoom.roomCode).catch(() => {});
@@ -3585,8 +3955,86 @@ export function MatchArena() {
     await sendChat(text, 'chat');
   };
 
+  const handleSendTaunt = useCallback(
+    (emoteId: TauntEmoteId) => {
+      const now = Date.now();
+      if (now < tauntCooldownUntil) {
+        return;
+      }
+      setTauntCooldownUntil(now + TAUNT_COOLDOWN_MS);
+      setTauntTrayOpen(false);
+      setChatSheetOpen(false);
+
+      const senderSeat = isPassAndPlay
+        ? currentSeat || seats[0]
+        : mySeat || currentSeat || seats[0];
+      if (!senderSeat) return;
+
+      const senderLabel =
+        !isPassAndPlay && senderSeat.uid === myUid ? 'You' : senderSeat.name;
+      lastLocalTauntRef.current = { emoteId, sentAtMs: now };
+      triggerBoardTaunt(senderSeat.color, emoteId, senderLabel, true);
+
+      if (isOnline) {
+        // Reuses existing rooms/{roomId}/messages channel (1 tiny ~14-byte payload, 3.5s cooldown)
+        void sendChat(encodeTauntMessage(emoteId), 'emote');
+      }
+
+      // Fun client-side bot counter-reaction (0 Firestore writes!)
+      const activeBots = seats.filter(
+        (s) =>
+          s.isBot &&
+          s.color !== senderSeat.color &&
+          !(isNoMercy && noMercyState?.eliminated?.[s.color])
+      );
+      if (activeBots.length > 0 && Math.random() < 0.65) {
+        const responder = activeBots[Math.floor(Math.random() * activeBots.length)];
+        const replyId = pickBotCounterTaunt('user_taunt', emoteId);
+        setTimeout(() => {
+          triggerBoardTaunt(responder.color, replyId, responder.name, false);
+        }, 1050 + Math.floor(Math.random() * 450));
+      }
+    },
+    [
+      tauntCooldownUntil,
+      isPassAndPlay,
+      currentSeat,
+      seats,
+      mySeat,
+      myUid,
+      triggerBoardTaunt,
+      isOnline,
+      sendChat,
+      isNoMercy,
+      noMercyState,
+    ]
+  );
+
+  const renderChatMessageBody = (msg: { text: string; kind: 'chat' | 'emote' }) => {
+    const parsedTaunt = parseTauntMessage(msg.text);
+    if (parsedTaunt) {
+      return (
+        <span className="inline-flex items-center gap-1 align-middle">
+          <TauntStickerSvg id={parsedTaunt.id} size={24} animated={false} className="inline-block shrink-0" />
+          <span
+            className="text-[11px] font-display font-extrabold"
+            style={{ color: parsedTaunt.accentText }}
+          >
+            {parsedTaunt.caption}
+          </span>
+        </span>
+      );
+    }
+    return (
+      <span className={msg.kind === 'emote' ? 'text-[#1D4ED8] font-bold' : 'text-[#111827]'}>
+        {msg.text}
+      </span>
+    );
+  };
+
   const handleLeaveMatch = async (forceImmediate = false) => {
-    const wasFinishedMatch = Boolean(matchSummary) || myFinished || isSpectating;
+    const wasFinishedMatch =
+      Boolean(matchSummary) || myFinished || myEliminated || isSpectating || matchShouldCompleteNow;
     if (!forceImmediate && gameStatus === 'playing' && !wasFinishedMatch) {
       if (isOnline) {
         setExitConfirmOpen(true);
@@ -5399,7 +5847,7 @@ export function MatchArena() {
                           {msg.senderName}
                         </span>
                         <span className="text-[#94A3B8] mx-1">:</span>
-                        <span className="text-[#111827]">{msg.text}</span>
+                        {renderChatMessageBody(msg)}
                       </div>
                     ))
                   )}
@@ -5473,7 +5921,7 @@ export function MatchArena() {
                             {msg.senderName}
                           </span>
                           <span className="text-[#94A3B8] mx-1">:</span>
-                          <span className="text-[#111827]">{msg.text}</span>
+                          {renderChatMessageBody(msg)}
                         </div>
                       ))
                     )}
@@ -5780,7 +6228,7 @@ export function MatchArena() {
       <AdaptiveBannerAd position="top" />
 
       {/* Top Gameplay Bar */}
-      <header className="shrink-0 h-11 px-3 sm:px-6 backdrop-blur-md flex items-center justify-between gap-2 z-20 bg-white/95 border-b-2 border-[#E2E8F0]">
+      <header className="shrink-0 h-11 px-3 sm:px-6 flex items-center justify-between gap-2 z-20 bg-white/98 border-b-2 border-[#E2E8F0]">
         <button
           type="button"
           onClick={() => handleLeaveMatch(false)}
@@ -5868,7 +6316,7 @@ export function MatchArena() {
       )}
 
       {/* Auto-Play Active Take-Control Bar */}
-      {isOnline && networkOnline && gameStatus === 'playing' && !myFinished && mySeat?.autoPlay && (
+      {isOnline && networkOnline && gameStatus === 'playing' && !myFinished && !myEliminated && mySeat?.autoPlay && (
         <div
           role="status"
           className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#FEF9C3] to-[#FDE68A] border-[#111827] text-[#111827]"
@@ -5890,8 +6338,32 @@ export function MatchArena() {
         </div>
       )}
 
+      {/* Knocked Out (KO) Graceful Spectator / Clean Exit Bar */}
+      {gameStatus === 'playing' && myEliminated && !matchSummary && (
+        <div
+          role="status"
+          className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#FEE2E2] via-[#FECACA] to-[#FEF2F2] border-[#111827] text-[#7F1D1D]"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Skull className="w-4 h-4 shrink-0 text-[#DC2626]" />
+            <span className="font-display font-extrabold truncate">
+              {matchShouldCompleteNow
+                ? 'Match complete · Finalizing results…'
+                : `Knocked Out (KO) · Spectating ${remainingActiveSeatsCount} remaining`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleLeaveMatch(true)}
+            className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#111827] shrink-0 cursor-pointer"
+          >
+            Exit Home
+          </button>
+        </div>
+      )}
+
       {/* Live Spectating Bar */}
-      {gameStatus === 'playing' && (isSpectating || (myFinished && !matchSummary)) && (
+      {gameStatus === 'playing' && !myEliminated && (isSpectating || (myFinished && !matchSummary)) && (
         <div
           role="status"
           className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#ECFDF5] via-[#DCFCE7] to-[#FEF9C3] border-[#111827] text-[#111827]"
@@ -5961,7 +6433,7 @@ export function MatchArena() {
                   boardThemeId={profile.boardTheme}
                   diceValue={rawDiceValue}
                   seatCosmetics={seatCosmeticsMap}
-                  onSelectToken={(idx) => executeTokenMove(currentSeat, idx, 'human')}
+                  onSelectToken={handleHumanSelectToken}
                   onAnimatingChange={handleBoardAnimatingChange}
                   noMercyState={isNoMercy ? noMercyState : undefined}
                   activeTargeting={isNoMercy ? activeTargeting : null}
@@ -5970,6 +6442,7 @@ export function MatchArena() {
                 />
               )}
               {renderBoardFlashBanner()}
+              <BoardTauntOverlay taunts={activeBoardTaunts} />
             </div>
           </div>
 
@@ -5997,17 +6470,63 @@ export function MatchArena() {
           )}
 
           {/* Ergonomic Bottom Thumb Dock — Always 100% visible on one screen */}
-          <div className="shrink-0 w-full flex items-center gap-1.5">
+          <div className="relative shrink-0 w-full flex items-center gap-1.5">
+            {/* Clash Royale-style Floating Quick Taunt Sticker Popover */}
+            {tauntTrayOpen && (
+              <div
+                role="dialog"
+                aria-label="Quick Table Taunts"
+                className="absolute bottom-[60px] left-0 right-0 z-40 rounded-3xl bg-white/98 border-2 border-[#111827] p-3 shadow-[0_6px_0_#111827,0_16px_32px_rgba(15,23,42,0.28)] animate-pop-in"
+              >
+                <TauntPickerGrid
+                  cooldownLeftSec={tauntCooldownSec}
+                  muted={tauntsMuted}
+                  onToggleMute={toggleTauntsMuted}
+                  onSelect={handleSendTaunt}
+                  onClose={() => setTauntTrayOpen(false)}
+                  compact
+                />
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {
+                setTauntTrayOpen((prev) => !prev);
+                setChatSheetOpen(false);
+              }}
+              className={`relative w-12 h-[52px] shrink-0 rounded-2xl border-2 flex items-center justify-center active:translate-y-0.5 transition-transform cursor-pointer border-[#111827] shadow-[0_3px_0_#111827] ${
+                tauntTrayOpen
+                  ? 'bg-[#FEF08A]'
+                  : 'bg-gradient-to-b from-[#FFFDF0] to-[#FEF3C7]'
+              }`}
+              aria-label="Open animated taunt stickers"
+              title={tauntCooldownSec > 0 ? `Taunts ready in ${tauntCooldownSec}s` : 'Send animated taunt'}
+            >
+              <TauntStickerSvg id="haha" size={34} animated={false} />
+              {tauntCooldownSec > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#111827] text-[#FACC15] text-[10px] font-mono tabular-nums font-extrabold flex items-center justify-center border border-white">
+                  {tauntCooldownSec}
+                </span>
+              )}
+              {tauntsMuted && tauntCooldownSec === 0 && (
+                <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[#EF4444] text-white flex items-center justify-center border border-white">
+                  <VolumeX className="w-2.5 h-2.5" />
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTauntTrayOpen(false);
                 setChatSheetOpen(true);
                 setUnreadChat(0);
               }}
-              className="relative w-12 h-[52px] shrink-0 rounded-2xl border-2 flex items-center justify-center active:translate-y-0.5 transition-transform cursor-pointer bg-white border-[#111827] shadow-[0_3px_0_#111827] text-[#1D4ED8]"
+              className="relative w-11 h-[52px] shrink-0 rounded-2xl border-2 flex items-center justify-center active:translate-y-0.5 transition-transform cursor-pointer bg-white border-[#111827] shadow-[0_3px_0_#111827] text-[#1D4ED8]"
               aria-label="Open emotes and live chat"
             >
-              <MessageSquare className="w-5 h-5" />
+              <MessageSquare className="w-4 h-4" />
               {unreadChat > 0 && (
                 <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center border border-[#111827]">
                   {unreadChat}
@@ -6114,7 +6633,7 @@ export function MatchArena() {
                   boardThemeId={profile.boardTheme}
                   diceValue={rawDiceValue}
                   seatCosmetics={seatCosmeticsMap}
-                  onSelectToken={(idx) => executeTokenMove(currentSeat, idx, 'human')}
+                  onSelectToken={handleHumanSelectToken}
                   onAnimatingChange={handleBoardAnimatingChange}
                   noMercyState={isNoMercy ? noMercyState : undefined}
                   activeTargeting={isNoMercy ? activeTargeting : null}
@@ -6123,6 +6642,7 @@ export function MatchArena() {
                 />
               )}
               {renderBoardFlashBanner()}
+              <BoardTauntOverlay taunts={activeBoardTaunts} />
             </div>
 
             {bottomRowSeats.length > 0 && (
@@ -6273,26 +6793,34 @@ export function MatchArena() {
               </div>
             )}
 
-            {/* Table Chat & Quick Reactions */}
-            <div className="flex-1 min-h-0 rounded-3xl p-4 flex flex-col studio-card">
-              <div className="flex items-center justify-between pb-2.5 border-b border-[#E2E8F0] shrink-0">
-                <div className="flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-[#1D4ED8]" />
-                  <span className="font-display text-xs font-extrabold text-[#111827]">
-                    {isOnline ? 'Live Table Chat & Emotes' : 'Quick Emotes'}
-                  </span>
-                </div>
-                <span className="text-[11px] text-[#64748B]">
-                  {isOnline ? 'Live Sync' : 'Tap to react'}
-                </span>
+            {/* Table Chat & Animated Taunts */}
+            <div className="flex-1 min-h-0 rounded-3xl p-4 flex flex-col gap-3 studio-card">
+              <div className="shrink-0 pb-2.5 border-b border-[#E2E8F0]">
+                <TauntPickerGrid
+                  cooldownLeftSec={tauntCooldownSec}
+                  muted={tauntsMuted}
+                  onToggleMute={toggleTauntsMuted}
+                  onSelect={handleSendTaunt}
+                  compact
+                />
               </div>
 
               {isOnline ? (
-                <>
-                  <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-2.5 space-y-2">
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <div className="flex items-center justify-between pb-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5">
+                      <MessageSquare className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                      <span className="font-display text-xs font-extrabold text-[#111827]">
+                        Live Table Chat
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-[#64748B]">Live Sync</span>
+                  </div>
+
+                  <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-1.5 space-y-1.5">
                     {roomMessages.length === 0 ? (
-                      <p className="text-xs py-6 text-center text-[#64748B]">
-                        Tap a quick emote or type a message to players!
+                      <p className="text-xs py-4 text-center text-[#64748B]">
+                        Tap a sticker above or type a message to players!
                       </p>
                     ) : (
                       roomMessages.map((msg) => (
@@ -6304,15 +6832,7 @@ export function MatchArena() {
                             {msg.senderName}
                           </span>
                           <span className="text-[#94A3B8] mx-1">:</span>
-                          <span
-                            className={
-                              msg.kind === 'emote'
-                                ? 'text-[#1D4ED8] font-bold'
-                                : 'text-[#111827]'
-                            }
-                          >
-                            {msg.text}
-                          </span>
+                          {renderChatMessageBody(msg)}
                         </div>
                       ))
                     )}
@@ -6324,7 +6844,7 @@ export function MatchArena() {
                         key={emote}
                         type="button"
                         onClick={() => sendChat(emote, 'emote')}
-                        className="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:border-[#111827]"
+                        className="px-2.5 py-1 rounded-xl border text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:border-[#111827]"
                       >
                         {emote}
                       </button>
@@ -6348,10 +6868,10 @@ export function MatchArena() {
                       <Send className="w-4 h-4" />
                     </button>
                   </form>
-                </>
+                </div>
               ) : (
-                <div className="flex-1 flex flex-col justify-between pt-3 min-h-0">
-                  <div className="grid grid-cols-2 gap-2">
+                <div className="flex-1 flex flex-col justify-between min-h-0 gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {QUICK_CHAT_EMOTES.map((emote) => (
                       <button
                         key={emote}
@@ -6360,14 +6880,14 @@ export function MatchArena() {
                           tabletopAudio.playTokenMove();
                           triggerSeatBubble(mySeat?.color || currentSeat?.color || 'red', emote);
                         }}
-                        className="px-3 py-2.5 rounded-xl border text-xs font-bold active:scale-95 transition-transform text-left cursor-pointer bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#111827] text-[#334155]"
+                        className="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold active:scale-95 transition-transform cursor-pointer bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#111827] text-[#334155]"
                       >
                         {emote}
                       </button>
                     ))}
                   </div>
-                  <div className="mt-2 p-3 rounded-xl border text-[11px] bg-[#EFF6FF] border-[#BFDBFE] text-[#1E40AF]">
-                    Tip: {isNoMercy ? 'Smash Mystery Crates and time Shields before casting an Attack power!' : 'Hover over any bouncing pawn to preview its landing square. Star tiles keep your pawns safe!'}
+                  <div className="p-2.5 rounded-xl border text-[11px] bg-[#EFF6FF] border-[#BFDBFE] text-[#1E40AF]">
+                    Tip: {isNoMercy ? 'Smash Mystery Crates and time Shields before casting an Attack power!' : 'Tap any sticker above to taunt opponents — bots react back too!'}
                   </div>
                 </div>
               )}
@@ -6423,15 +6943,7 @@ export function MatchArena() {
                           {msg.senderName}
                         </span>
                         <span className="text-[#94A3B8] mx-1">:</span>
-                        <span
-                          className={
-                            msg.kind === 'emote'
-                              ? 'text-[#1D4ED8] font-bold'
-                              : 'text-[#111827]'
-                          }
-                        >
-                          {msg.text}
-                        </span>
+                        {renderChatMessageBody(msg)}
                       </div>
                     ))
                   )}

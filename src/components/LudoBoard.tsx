@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getBoardThemeById, PLAYER_COLOR_META } from '../data/catalog';
 import {
   ALL_COLORS,
@@ -52,21 +52,22 @@ interface RenderedToken {
   step: number;
   row: number;
   col: number;
-  hopLift: number;
-  scaleBoost: number;
-  shakeX: number;
   isRetreating: boolean;
   isAnimating: boolean;
   isMovable: boolean;
 }
 
-interface AnimOverride {
-  row: number;
-  col: number;
-  hopLift: number;
-  scaleBoost: number;
-  shakeX: number;
-  isRetreating: boolean;
+interface AnimSession {
+  frozenCoords: Record<string, [number, number]>;
+  animatingKeys: Set<string>;
+  retreatingKeys: Set<string>;
+}
+
+interface TokenDomHandle {
+  root: SVGGElement | null;
+  lift: SVGGElement | null;
+  shadow: SVGEllipseElement | null;
+  baseRing: SVGEllipseElement | null;
 }
 
 interface TrailState {
@@ -116,6 +117,17 @@ interface CaptureFinisherState {
   shrapnelCount: number;
 }
 
+interface TransientSvgFxHandle {
+  setRetreatTrail: (trail: TrailState | null) => void;
+  setStepRipple: (ripple: BurstState | null) => void;
+  setCaptureBurst: (burst: BurstState | null) => void;
+  setMoveFxTrail: (fx: MoveFxTrailState | null) => void;
+  setCaptureFinisher: (fx: CaptureFinisherState | null) => void;
+  clearAll: () => void;
+}
+
+const CELL = 40;
+
 function cloneTokens(t: TokenPositions): TokenPositions {
   return {
     red: [...t.red],
@@ -142,7 +154,607 @@ const HOME_ENTRY_ARROWS: {
   { row: 14, col: 7, color: 'blue', rotation: 270 },
 ];
 
-export function LudoBoard({
+const HOME_ENTRY_ARROW_MAP = new Map<string, { color: PlayerColor; rotation: number }>(
+  HOME_ENTRY_ARROWS.map((a) => [`${a.row},${a.col}`, { color: a.color, rotation: a.rotation }])
+);
+
+/** Precomputed static 15x15 track coordinates (computed once at module load) */
+const TRACK_CELL_SPECS = (() => {
+  const trackMap = new Map<string, { trackIdx: number; startColor?: PlayerColor; isStar: boolean }>();
+  MAIN_TRACK.forEach(([r, c], idx) => {
+    let startColor: PlayerColor | undefined;
+    for (const color of ALL_COLORS) {
+      if (START_TRACK_INDEX[color] === idx) startColor = color;
+    }
+    trackMap.set(`${r},${c}`, {
+      trackIdx: idx,
+      startColor,
+      isStar: STAR_ONLY_INDICES.has(idx),
+    });
+  });
+
+  const homeColMap = new Map<string, PlayerColor>();
+  for (const color of ALL_COLORS) {
+    HOME_COLUMNS[color].forEach(([r, c]) => {
+      homeColMap.set(`${r},${c}`, color);
+    });
+  }
+
+  const cells: Array<{
+    key: string;
+    row: number;
+    col: number;
+    cx: number;
+    cy: number;
+    startColor?: PlayerColor;
+    homeColor?: PlayerColor;
+    isStar: boolean;
+    entryArrow?: { color: PlayerColor; rotation: number };
+  }> = [];
+
+  for (let row = 0; row < 15; row++) {
+    for (let col = 0; col < 15; col++) {
+      const inTop = row < 6;
+      const inBottom = row > 8;
+      const inLeft = col < 6;
+      const inRight = col > 8;
+      if ((inTop || inBottom) && (inLeft || inRight)) continue;
+      if (row >= 6 && row <= 8 && col >= 6 && col <= 8) continue;
+
+      const key = `${row},${col}`;
+      const trackInfo = trackMap.get(key);
+      cells.push({
+        key,
+        row,
+        col,
+        cx: col * CELL,
+        cy: row * CELL,
+        startColor: trackInfo?.startColor,
+        homeColor: homeColMap.get(key),
+        isStar: Boolean(trackInfo?.isStar),
+        entryArrow: HOME_ENTRY_ARROW_MAP.get(key),
+      });
+    }
+  }
+  return cells;
+})();
+
+/**
+ * Memoized static 15x15 track grid & center crown sanctuary.
+ * Only re-renders when boardThemeId changes — never during turns or 60fps pawn hops!
+ */
+const StaticBoardTrack = React.memo(function StaticBoardTrack({
+  boardThemeId,
+}: {
+  boardThemeId: string;
+}) {
+  const theme = getBoardThemeById(boardThemeId);
+
+  return (
+    <>
+      <rect x={0} y={0} width={600} height={600} fill={theme.tileBg} />
+
+      {TRACK_CELL_SPECS.map((cell) => {
+        let fill = theme.tileBg;
+        if (cell.homeColor) {
+          fill = PLAYER_COLOR_META[cell.homeColor].fill;
+        } else if (cell.startColor) {
+          fill = PLAYER_COLOR_META[cell.startColor].fill;
+        } else if (cell.isStar) {
+          fill = theme.safeBg;
+        }
+        const { cx, cy } = cell;
+
+        return (
+          <g key={cell.key}>
+            <rect
+              x={cx}
+              y={cy}
+              width={CELL}
+              height={CELL}
+              fill={fill}
+              stroke={theme.tileBorder}
+              strokeWidth={1.35}
+            />
+
+            {cell.startColor && (
+              <g>
+                <circle
+                  cx={cx + 20}
+                  cy={cy + 20}
+                  r={13.5}
+                  fill="rgba(255,255,255,0.22)"
+                  stroke="rgba(255,255,255,0.75)"
+                  strokeWidth={1.5}
+                />
+                <path
+                  d={`M ${cx + 20} ${cy + 9.5} L ${cx + 23.1} ${cy + 16.4} L ${cx + 30.6} ${cy + 17.2} L ${cx + 24.9} ${cy + 22.1} L ${cx + 26.6} ${cy + 29.6} L ${cx + 20} ${cy + 25.6} L ${cx + 13.4} ${cy + 29.6} L ${cx + 15.1} ${cy + 22.1} L ${cx + 9.4} ${cy + 17.2} L ${cx + 16.9} ${cy + 16.4} Z`}
+                  fill="#FFFFFF"
+                />
+              </g>
+            )}
+
+            {cell.isStar && (
+              <path
+                d={`M ${cx + 20} ${cy + 8.5} L ${cx + 23.4} ${cy + 16} L ${cx + 31.6} ${cy + 16.9} L ${cx + 25.4} ${cy + 22.4} L ${cx + 27.2} ${cy + 30.5} L ${cx + 20} ${cy + 26.2} L ${cx + 12.8} ${cy + 30.5} L ${cx + 14.6} ${cy + 22.4} L ${cx + 8.4} ${cy + 16.9} L ${cx + 16.6} ${cy + 16} Z`}
+                fill={theme.starFill}
+                stroke={theme.starStroke}
+                strokeWidth={1.4}
+                strokeLinejoin="round"
+              />
+            )}
+
+            {cell.entryArrow && (
+              <g transform={`translate(${cx + 20}, ${cy + 20}) rotate(${cell.entryArrow.rotation})`}>
+                <path
+                  d="M -10 -3.5 L 1 -3.5 L 1 -8.5 L 11 0 L 1 8.5 L 1 3.5 L -10 3.5 Z"
+                  fill={PLAYER_COLOR_META[cell.entryArrow.color].fill}
+                  stroke={PLAYER_COLOR_META[cell.entryArrow.color].dark}
+                  strokeWidth={0.9}
+                  strokeLinejoin="round"
+                />
+              </g>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Center Home Finish Sanctuary */}
+      <g>
+        <polygon
+          points="240,240 240,360 300,300"
+          fill={PLAYER_COLOR_META.red.fill}
+          stroke="#1E293B"
+          strokeWidth={1.6}
+        />
+        <polygon
+          points="240,240 360,240 300,300"
+          fill={PLAYER_COLOR_META.green.fill}
+          stroke="#1E293B"
+          strokeWidth={1.6}
+        />
+        <polygon
+          points="360,240 360,360 300,300"
+          fill={PLAYER_COLOR_META.yellow.fill}
+          stroke="#1E293B"
+          strokeWidth={1.6}
+        />
+        <polygon
+          points="240,360 360,360 300,300"
+          fill={PLAYER_COLOR_META.blue.fill}
+          stroke="#1E293B"
+          strokeWidth={1.6}
+        />
+        <rect
+          x={240}
+          y={240}
+          width={120}
+          height={120}
+          fill="none"
+          stroke="#FFE047"
+          strokeWidth={2.4}
+        />
+        <circle
+          cx={300}
+          cy={300}
+          r={21}
+          fill="url(#center-crown-bg)"
+          stroke="#FFE047"
+          strokeWidth={3}
+        />
+        <path
+          d="M 289.5 306 L 291.8 293.5 L 297.2 299 L 300 291.5 L 302.8 299 L 308.2 293.5 L 310.5 306 Z"
+          fill="#FFE047"
+          stroke="#9A5B00"
+          strokeWidth={1}
+          strokeLinejoin="round"
+        />
+        <rect x={289.5} y={307} width={21} height={2.6} rx={1.3} fill="#FFCA28" />
+      </g>
+    </>
+  );
+});
+
+const YARD_ORIGINS: Array<{ color: PlayerColor; originRow: number; originCol: number }> = [
+  { color: 'red', originRow: 0, originCol: 0 },
+  { color: 'green', originRow: 0, originCol: 9 },
+  { color: 'yellow', originRow: 9, originCol: 9 },
+  { color: 'blue', originRow: 9, originCol: 0 },
+];
+
+/**
+ * Memoized 4 corner yards — skips re-render completely during pawn hops & hover previews.
+ */
+const BoardYardsLayer = React.memo(function BoardYardsLayer({
+  boardThemeId,
+  activeColors,
+  currentTurnColor,
+  myColor,
+  playerNames,
+  noMercyState,
+}: {
+  boardThemeId: string;
+  activeColors: PlayerColor[];
+  currentTurnColor: PlayerColor;
+  myColor: PlayerColor | null;
+  playerNames?: Partial<Record<PlayerColor, string>>;
+  noMercyState?: NoMercyRoomState;
+}) {
+  const theme = getBoardThemeById(boardThemeId);
+
+  return (
+    <>
+      {YARD_ORIGINS.map(({ color, originRow, originCol }) => {
+        const meta = PLAYER_COLOR_META[color];
+        const isActiveTurn = currentTurnColor === color;
+        const isPresent = activeColors.includes(color);
+        const isEliminated = Boolean(noMercyState?.eliminated?.[color]);
+        const isFrozen = Boolean((noMercyState?.frozenTurns?.[color] || 0) > 0);
+        const isCrownedLeader = Boolean(
+          noMercyState?.variant === 'chase_leader' &&
+            noMercyState.leaderPhaseActive &&
+            noMercyState.leaderColor === color
+        );
+        const isMyYard = myColor === color;
+        const x = originCol * CELL;
+        const y = originRow * CELL;
+        const size = 6 * CELL;
+        const yardName = playerNames?.[color];
+
+        return (
+          <g key={`yard-${color}`} opacity={!isPresent ? 0.45 : isEliminated ? 0.32 : 1}>
+            <rect
+              x={x}
+              y={y}
+              width={size}
+              height={size}
+              fill={`url(#yard-grad-${color})`}
+              stroke={isCrownedLeader ? '#FACC15' : isFrozen ? '#38BDF8' : theme.yardStroke}
+              strokeWidth={isCrownedLeader || isFrozen ? 3 : 1.8}
+            />
+
+            {theme.patternStyle === 'palace' && (
+              <rect
+                x={x + 10}
+                y={y + 10}
+                width={size - 20}
+                height={size - 20}
+                rx={14}
+                fill="none"
+                stroke="#FDE68A"
+                strokeOpacity={0.55}
+                strokeWidth={2}
+                strokeDasharray="6 4"
+              />
+            )}
+            {theme.patternStyle === 'midnight' && (
+              <rect
+                x={x + 8}
+                y={y + 8}
+                width={size - 16}
+                height={size - 16}
+                rx={14}
+                fill="none"
+                stroke="#38BDF8"
+                strokeOpacity={0.5}
+                strokeWidth={2}
+              />
+            )}
+            {theme.patternStyle === 'crystal' && (
+              <g opacity={0.4} stroke="#FFFFFF" strokeWidth={1.5} fill="none">
+                <polygon
+                  points={`${x + 16},${y + 8} ${x + 24},${y + 16} ${x + 16},${y + 24} ${x + 8},${y + 16}`}
+                />
+                <polygon
+                  points={`${x + size - 16},${y + 8} ${x + size - 8},${y + 16} ${x + size - 16},${y + 24} ${x + size - 24},${y + 16}`}
+                />
+              </g>
+            )}
+
+            {isActiveTurn && (
+              <g className="animate-yard-pulse">
+                <rect
+                  x={x + 5}
+                  y={y + 5}
+                  width={size - 10}
+                  height={size - 10}
+                  rx={14}
+                  fill="none"
+                  stroke="#FFE44D"
+                  strokeWidth={6}
+                />
+                <rect
+                  x={x + 11}
+                  y={y + 11}
+                  width={size - 22}
+                  height={size - 22}
+                  rx={10}
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeOpacity={0.9}
+                  strokeWidth={2}
+                />
+              </g>
+            )}
+
+            {isPresent && yardName && (
+              <text
+                x={x + size / 2}
+                y={y + 21}
+                textAnchor="middle"
+                fill={color === 'yellow' ? '#2B1600' : '#FFFFFF'}
+                fontSize="12.5"
+                fontWeight="800"
+                fontFamily="Outfit, system-ui, sans-serif"
+                style={{ letterSpacing: '0.02em' }}
+              >
+                {yardName.length > 13 ? `${yardName.slice(0, 12)}…` : yardName}
+              </text>
+            )}
+
+            <rect
+              x={x + 28}
+              y={y + 30}
+              width={size - 56}
+              height={size - 58}
+              rx={18}
+              fill={theme.yardInnerBg}
+              stroke={meta.dark}
+              strokeOpacity={0.5}
+              strokeWidth={2.2}
+            />
+
+            {isActiveTurn && (
+              <g transform={`translate(${x + size / 2}, ${y + size - 14})`}>
+                <rect
+                  x={-44}
+                  y={-9.5}
+                  width={88}
+                  height={19}
+                  rx={9.5}
+                  fill="#FFE033"
+                  stroke="#7A4900"
+                  strokeWidth={1.5}
+                />
+                <text
+                  x={0}
+                  y={4}
+                  textAnchor="middle"
+                  fill="#2B1600"
+                  fontSize="10.5"
+                  fontWeight="900"
+                  fontFamily="Outfit, system-ui, sans-serif"
+                >
+                  {isMyYard ? '★ YOUR TURN' : '● PLAYING'}
+                </text>
+              </g>
+            )}
+
+            {YARD_SLOTS[color].map(([r, c], idx) => {
+              const cx = (c + 0.5) * CELL;
+              const cy = (r + 0.5) * CELL;
+              return (
+                <g key={`cradle-${color}-${idx}`}>
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={20}
+                    fill={meta.fill}
+                    stroke={meta.dark}
+                    strokeWidth={2}
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={14}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.45)"
+                    strokeWidth={1.6}
+                  />
+                </g>
+              );
+            })}
+
+            {isEliminated && (
+              <g transform={`translate(${x + size / 2}, ${y + size / 2})`}>
+                <rect
+                  x={-48}
+                  y={-15}
+                  width={96}
+                  height={30}
+                  rx={10}
+                  fill="rgba(15,23,42,0.9)"
+                  stroke="#F43F5E"
+                  strokeWidth={2.2}
+                />
+                <text
+                  x={0}
+                  y={5}
+                  textAnchor="middle"
+                  fill="#FDA4AF"
+                  fontSize="12.5"
+                  fontWeight="900"
+                  fontFamily="Outfit, system-ui, sans-serif"
+                >
+                  KO · OUT
+                </text>
+              </g>
+            )}
+          </g>
+        );
+      })}
+    </>
+  );
+});
+
+/**
+ * Isolated transient FX SVG sub-tree driven via imperative ref so ripples, retreat trails,
+ * Hero Move FX, and Capture Finishers NEVER force LudoBoard or the 16 pawns to re-render!
+ */
+const TransientSvgFxLayer = React.memo(
+  forwardRef<TransientSvgFxHandle>(function TransientSvgFxLayer(_props, ref) {
+    const [retreatTrail, setRetreatTrail] = useState<TrailState | null>(null);
+    const [stepRipple, setStepRipple] = useState<BurstState | null>(null);
+    const [captureBurst, setCaptureBurst] = useState<BurstState | null>(null);
+    const [moveFxTrail, setMoveFxTrail] = useState<MoveFxTrailState | null>(null);
+    const [captureFinisher, setCaptureFinisher] = useState<CaptureFinisherState | null>(null);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        setRetreatTrail,
+        setStepRipple,
+        setCaptureBurst,
+        setMoveFxTrail,
+        setCaptureFinisher,
+        clearAll() {
+          setRetreatTrail(null);
+          setStepRipple(null);
+          setCaptureBurst(null);
+          setMoveFxTrail(null);
+          setCaptureFinisher(null);
+        },
+      }),
+      []
+    );
+
+    return (
+      <>
+        {retreatTrail && retreatTrail.points.length > 1 && (
+          <g className="pointer-events-none">
+            <polyline
+              points={retreatTrail.points
+                .map(([r, c]) => `${(c + 0.5) * CELL},${(r + 0.5) * CELL}`)
+                .join(' ')}
+              fill="none"
+              stroke={PLAYER_COLOR_META[retreatTrail.color].fill}
+              strokeWidth={7}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray="6 8"
+              opacity={0.85}
+            />
+            {retreatTrail.points.map(([r, c], idx) => {
+              const alpha = ((idx + 1) / retreatTrail.points.length) * 0.9;
+              return (
+                <circle
+                  key={`trail-dot-${idx}`}
+                  cx={(c + 0.5) * CELL}
+                  cy={(r + 0.5) * CELL}
+                  r={3.5 + (idx / retreatTrail.points.length) * 3.5}
+                  fill={PLAYER_COLOR_META[retreatTrail.color].ring}
+                  opacity={alpha}
+                />
+              );
+            })}
+          </g>
+        )}
+
+        {moveFxTrail && moveFxTrail.points.length >= 2 && (
+          <MoveFxTrailLayer
+            style={moveFxTrail.style}
+            pointsPx={moveFxTrail.points.map(([r, c]) => [(c + 0.5) * CELL, (r + 0.5) * CELL])}
+            progress={moveFxTrail.progress}
+            primary={moveFxTrail.primary}
+            secondary={moveFxTrail.secondary}
+            glow={moveFxTrail.glow}
+            core={moveFxTrail.core}
+            afterburnerScale={moveFxTrail.afterburnerScale}
+            smokePuffs={moveFxTrail.smokePuffs}
+            smokeColor={moveFxTrail.smokeColor}
+            particleCount={moveFxTrail.particleCount}
+          />
+        )}
+
+        {stepRipple && (
+          <g
+            key={`ripple-${stepRipple.id}`}
+            transform={`translate(${(stepRipple.col + 0.5) * CELL}, ${(stepRipple.row + 0.5) * CELL})`}
+            className="pointer-events-none"
+          >
+            <circle
+              cx={0}
+              cy={0}
+              r={14}
+              fill="none"
+              stroke={stepRipple.accentColor || PLAYER_COLOR_META[stepRipple.color].fill}
+              strokeWidth={3.5}
+              className="animate-tile-ripple"
+            />
+          </g>
+        )}
+
+        {captureFinisher && (
+          <CaptureFinisherLayer
+            fromPx={[
+              (captureFinisher.fromCol + 0.5) * CELL,
+              (captureFinisher.fromRow + 0.5) * CELL,
+            ]}
+            toPx={[(captureFinisher.toCol + 0.5) * CELL, (captureFinisher.toRow + 0.5) * CELL]}
+            progress={captureFinisher.progress}
+            delivery={captureFinisher.delivery}
+            arcHeight={captureFinisher.arcHeight}
+            showReticle={captureFinisher.showReticle}
+            primary={captureFinisher.primary}
+            secondary={captureFinisher.secondary}
+            glow={captureFinisher.glow}
+            core={captureFinisher.core}
+            rayCount={captureFinisher.rayCount}
+            shockwaveRadius={captureFinisher.shockwaveRadius}
+            smokePlume={captureFinisher.smokePlume}
+            shrapnelCount={captureFinisher.shrapnelCount}
+          />
+        )}
+
+        {captureBurst && (
+          <g
+            key={`burst-${captureBurst.id}`}
+            transform={`translate(${(captureBurst.col + 0.5) * CELL}, ${(captureBurst.row + 0.5) * CELL})`}
+            className="pointer-events-none"
+          >
+            <g className="animate-capture-burst">
+              <circle
+                cx={0}
+                cy={0}
+                r={18}
+                fill={
+                  captureBurst.kind === 'home'
+                    ? 'rgba(43,226,114,0.42)'
+                    : 'rgba(255,210,38,0.45)'
+                }
+                stroke={captureBurst.accentColor || '#FFE44D'}
+                strokeWidth={4}
+              />
+              {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+                <g key={deg} transform={`rotate(${deg})`}>
+                  <line
+                    x1={0}
+                    y1={-12}
+                    x2={0}
+                    y2={-26}
+                    stroke={
+                      deg % 90 === 0 ? captureBurst.accentColor || '#FFE44D' : '#FFFFFF'
+                    }
+                    strokeWidth={3}
+                    strokeLinecap="round"
+                  />
+                  <circle
+                    cx={0}
+                    cy={-29}
+                    r={2.8}
+                    fill={captureBurst.accentColor || '#FFE44D'}
+                  />
+                </g>
+              ))}
+            </g>
+          </g>
+        )}
+      </>
+    );
+  })
+);
+
+export const LudoBoard = React.memo(function LudoBoard({
   tokens,
   activeColors,
   currentTurnColor,
@@ -161,17 +773,15 @@ export function LudoBoard({
   onNoMercyTrackSelect,
 }: LudoBoardProps) {
   const theme = getBoardThemeById(boardThemeId);
-  const CELL = 40;
 
   const [hoveredTokenIdx, setHoveredTokenIdx] = useState<number | null>(null);
-  const [animOverrides, setAnimOverrides] = useState<Record<string, AnimOverride>>({});
-  const [retreatTrail, setRetreatTrail] = useState<TrailState | null>(null);
-  const [captureBurst, setCaptureBurst] = useState<BurstState | null>(null);
-  const [stepRipple, setStepRipple] = useState<BurstState | null>(null);
-  const [moveFxTrail, setMoveFxTrail] = useState<MoveFxTrailState | null>(null);
-  const [captureFinisher, setCaptureFinisher] = useState<CaptureFinisherState | null>(null);
-  const [boardShake, setBoardShake] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [animSession, setAnimSession] = useState<AnimSession | null>(null);
   const [nmFxActive, setNmFxActive] = useState<NoMercyFxEvent | null>(null);
+
+  const boardContainerRef = useRef<HTMLDivElement | null>(null);
+  const tokenDomRefs = useRef<Map<string, TokenDomHandle>>(new Map());
+  const transientFxRef = useRef<TransientSvgFxHandle | null>(null);
+
   const lastNmFxIdRef = useRef<number | null>(noMercyState?.lastFx?.id ?? null);
   const nmFxClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nmFxShakeTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
@@ -189,6 +799,46 @@ export function LudoBoard({
   const fxCanvasRef = useRef<HeroFxCanvasHandle | null>(null);
   const onAnimChangeRef = useRef(onAnimatingChange);
   onAnimChangeRef.current = onAnimatingChange;
+
+  const applyBoardShakeDom = (x: number, y: number) => {
+    const el = boardContainerRef.current;
+    if (!el) return;
+    el.style.transform =
+      x !== 0 || y !== 0 ? `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)` : '';
+  };
+
+  const applyTokenDomFrame = (
+    key: string,
+    row: number,
+    col: number,
+    hopLift: number,
+    scaleBoost: number,
+    shakeX: number
+  ) => {
+    const handle = tokenDomRefs.current.get(key);
+    if (!handle) return;
+    const x = (col + 0.5) * CELL + shakeX;
+    const y = (row + 0.5) * CELL;
+    if (handle.root) {
+      handle.root.setAttribute(
+        'transform',
+        `translate(${x.toFixed(2)}, ${y.toFixed(2)}) scale(${scaleBoost.toFixed(3)})`
+      );
+    }
+    if (handle.lift) {
+      handle.lift.setAttribute('transform', `translate(0, ${(-hopLift).toFixed(2)})`);
+    }
+    if (handle.shadow) {
+      const shadowScale = Math.max(0.55, 1 - hopLift / 48);
+      const shadowOpacity = Math.max(0.16, 0.42 - hopLift / 65);
+      handle.shadow.setAttribute('rx', (14.5 * shadowScale).toFixed(2));
+      handle.shadow.setAttribute('ry', (6.2 * shadowScale).toFixed(2));
+      handle.shadow.setAttribute('fill', `rgba(12, 20, 45, ${shadowOpacity.toFixed(2)})`);
+    }
+    if (handle.baseRing) {
+      handle.baseRing.style.opacity = hopLift >= 2 ? '0' : '0.75';
+    }
+  };
 
   const tokensSignature = useMemo(
     () => ALL_COLORS.map((c) => tokens[c].join(',')).join('|'),
@@ -210,18 +860,17 @@ export function LudoBoard({
 
     setNmFxActive(fx);
 
-    // Tactile micro-shake on heavy impact powers
     if (
       fx.powerId === 'lightning_strike' ||
       fx.powerId === 'storm_strike' ||
       fx.powerId === 'instant_kill' ||
       fx.powerId === 'cluster_grenade'
     ) {
-      setBoardShake({ x: -3, y: 2 });
+      applyBoardShakeDom(-3, 2);
       nmFxShakeTimersRef.current.push(
-        setTimeout(() => setBoardShake({ x: 3, y: -2 }), 55),
-        setTimeout(() => setBoardShake({ x: -2, y: 1 }), 110),
-        setTimeout(() => setBoardShake({ x: 0, y: 0 }), 170)
+        setTimeout(() => applyBoardShakeDom(3, -2), 55),
+        setTimeout(() => applyBoardShakeDom(-2, 1), 110),
+        setTimeout(() => applyBoardShakeDom(0, 0), 170)
       );
     }
 
@@ -247,14 +896,16 @@ export function LudoBoard({
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (nmFxClearTimerRef.current) clearTimeout(nmFxClearTimerRef.current);
       nmFxShakeTimersRef.current.forEach((t) => clearTimeout(t));
+      applyBoardShakeDom(0, 0);
       fxCanvasRef.current?.clearAll();
+      transientFxRef.current?.clearAll();
       onAnimChangeRef.current?.(false);
     };
   }, []);
 
-  // Step-by-step readable forward hop + capture impact + trace-back-to-home animation engine
-  // Keyed strictly on tokensSignature so Firestore ack snapshots with unchanged positions never kill an active hop!
-  useEffect(() => {
+  // Zero-React-re-render 60/120fps forward hop + capture impact + trace-back-to-home animation engine.
+  // useLayoutEffect freezes starting coords before paint so pawns never flash at destination for 1 frame!
+  useLayoutEffect(() => {
     const prev = prevTokensRef.current;
     const next = tokensRef.current;
 
@@ -279,7 +930,6 @@ export function LudoBoard({
 
     prevTokensRef.current = cloneTokens(next);
 
-    // If nothing actually moved, never interrupt an in-progress hop!
     if (totalChanged === 0) {
       return;
     }
@@ -287,13 +937,9 @@ export function LudoBoard({
     if (totalChanged > 4 || movers.length !== 1 || movers[0].to - movers[0].from > 12) {
       animRunIdRef.current++;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      setAnimOverrides({});
-      setRetreatTrail(null);
-      setCaptureBurst(null);
-      setStepRipple(null);
-      setMoveFxTrail(null);
-      setCaptureFinisher(null);
-      setBoardShake({ x: 0, y: 0 });
+      setAnimSession(null);
+      transientFxRef.current?.clearAll();
+      applyBoardShakeDom(0, 0);
       fxCanvasRef.current?.clearAll();
       onAnimChangeRef.current?.(false);
       return;
@@ -317,11 +963,10 @@ export function LudoBoard({
           resolve();
         };
         const start = performance.now();
-        // Safety fallback in case mobile WebView suspends requestAnimationFrame
         const fallbackTimer = setTimeout(() => {
           if (!isCancelled()) onProgress(1);
           done();
-        }, Math.max(250, durationMs + 400));
+        }, Math.max(220, durationMs + 350));
 
         const tick = (now: number) => {
           if (finished || isCancelled()) {
@@ -347,385 +992,406 @@ export function LudoBoard({
     const runSequence = async () => {
       onAnimChangeRef.current?.(true);
       try {
-      const mover = movers[0];
-      const moverKey = tokenKey(mover.color, mover.idx);
+        const mover = movers[0];
+        const moverKey = tokenKey(mover.color, mover.idx);
 
-      const frozenCaptured: Record<string, AnimOverride> = {};
-      for (const cap of captured) {
-        const [r, c] = getTokenBoardCoord(cap.color, cap.from, cap.idx);
-        frozenCaptured[tokenKey(cap.color, cap.idx)] = {
-          row: r,
-          col: c,
-          hopLift: 0,
-          scaleBoost: 1,
-          shakeX: 0,
-          isRetreating: false,
-        };
-      }
-
-      const forwardCoords: [number, number][] = [];
-      if (mover.from === -1 && mover.to === 0) {
-        forwardCoords.push(YARD_SLOTS[mover.color][mover.idx]);
-        forwardCoords.push(getTokenBoardCoord(mover.color, 0, mover.idx));
-      } else {
-        for (let s = mover.from; s <= mover.to; s++) {
-          forwardCoords.push(getTokenBoardCoord(mover.color, s, mover.idx));
-        }
-      }
-
-      // Phase 1: Crisp, buoyant square-by-square hop + optional Hero Move FX trail (3-tier fallback)
-      const isDeployment = mover.from === -1 && mover.to === 0;
-      const hopDuration = isDeployment ? 320 : 195;
-      const peakLift = isDeployment ? 30 : 20;
-
-      const moverCosmetics = seatCosmeticsRef.current?.[mover.color];
-      const moveFxRes = resolveFxWithFallback('move', moverCosmetics?.moveFxId);
-      const moverColorMeta = PLAYER_COLOR_META[mover.color];
-      const activeMoveTrailStyle: MoveFxTrailState['style'] | null =
-        moveFxRes.tier === 1
-          ? moveFxRes.pack.moveFx?.trailStyle || 'flame'
-          : moveFxRes.tier === 2
-            ? moveFxRes.fallbackCategory === 'warp'
-              ? 'warp'
-              : 'energy'
-            : null;
-      const activeMovePalette =
-        moveFxRes.tier === 1
-          ? moveFxRes.pack.palette
-          : moveFxRes.tier === 2
-            ? {
-                primary: moveFxRes.catalogItem?.swatchPrimary || moverColorMeta.fill,
-                secondary: moveFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
-                glow: moveFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
-                core: '#FFFFFF',
-              }
-            : null;
-
-      const trailHistory: [number, number][] = forwardCoords.length > 0 ? [forwardCoords[0]] : [];
-
-      // Ignite the starting tile immediately when moving with Hero FX
-      if (activeMoveTrailStyle && activeMovePalette && forwardCoords.length > 1) {
-        const [startR, startC] = forwardCoords[0];
-        fxCanvasRef.current?.emitStepTileEffect(
-          (startC + 0.5) * CELL,
-          (startR + 0.5) * CELL,
-          activeMoveTrailStyle,
-          activeMovePalette,
-          1.05
-        );
-      }
-
-      for (let seg = 0; seg < forwardCoords.length - 1; seg++) {
-        if (isCancelled()) return;
-        const [r0, c0] = forwardCoords[seg];
-        const [r1, c1] = forwardCoords[seg + 1];
-        const vx = (c1 - c0) * CELL;
-        const vy = (r1 - r0) * CELL;
-
-        await animateFrameLoop(hopDuration, (t) => {
-          const eased = 1 - Math.pow(1 - t, 2);
-          const row = r0 + (r1 - r0) * eased;
-          const col = c0 + (c1 - c0) * eased;
-          const hopLift = Math.sin(t * Math.PI) * peakLift;
-          const scaleBoost = 1 + Math.sin(t * Math.PI) * 0.22;
-
-          setAnimOverrides({
-            ...frozenCaptured,
-            [moverKey]: {
-              row,
-              col,
-              hopLift,
-              scaleBoost,
-              shakeX: 0,
-              isRetreating: false,
-            },
-          });
-
-          if (activeMoveTrailStyle && activeMovePalette) {
-            const mf = moveFxRes.tier === 1 ? moveFxRes.pack.moveFx : undefined;
-            setMoveFxTrail({
-              style: activeMoveTrailStyle,
-              primary: activeMovePalette.primary,
-              secondary: activeMovePalette.secondary,
-              glow: activeMovePalette.glow,
-              core: activeMovePalette.core,
-              points: [...trailHistory.slice(-4), [row, col]],
-              progress: t,
-              afterburnerScale: mf?.afterburnerScale ?? 1.35,
-              smokePuffs: mf?.smokePuffs ?? activeMoveTrailStyle === 'flame',
-              smokeColor: mf?.smokeColor ?? '#E2E8F0',
-              particleCount: mf?.particleCount ?? 8,
-            });
-
-            fxCanvasRef.current?.emitMoveTrailBurst(
-              (col + 0.5) * CELL,
-              (row + 0.5) * CELL - hopLift * 0.35,
-              vx,
-              vy,
-              activeMoveTrailStyle,
-              activeMovePalette,
-              1.05
-            );
+        const forwardCoords: [number, number][] = [];
+        if (mover.from === -1 && mover.to === 0) {
+          forwardCoords.push(YARD_SLOTS[mover.color][mover.idx]);
+          forwardCoords.push(getTokenBoardCoord(mover.color, 0, mover.idx));
+        } else {
+          for (let s = mover.from; s <= mover.to; s++) {
+            forwardCoords.push(getTokenBoardCoord(mover.color, s, mover.idx));
           }
+        }
+
+        // Freeze mover at start tile & captured pins at their capture square in a SINGLE React commit
+        const frozenCoords: Record<string, [number, number]> = {
+          [moverKey]: forwardCoords[0],
+        };
+        const animatingKeys = new Set<string>([moverKey]);
+        for (const cap of captured) {
+          const capKey = tokenKey(cap.color, cap.idx);
+          frozenCoords[capKey] = getTokenBoardCoord(cap.color, cap.from, cap.idx);
+          animatingKeys.add(capKey);
+        }
+        setAnimSession({
+          frozenCoords,
+          animatingKeys,
+          retreatingKeys: new Set(),
         });
 
-        if (isCancelled()) return;
-        trailHistory.push([r1, c1]);
-        tabletopAudio.playHopStep(seg);
+        // Apply exact start transform immediately on next animation frame
+        const isDeployment = mover.from === -1 && mover.to === 0;
+        const hopDuration = isDeployment ? 260 : 165;
+        const peakLift = isDeployment ? 28 : 19;
 
-        // Leave persistent fire / portal vortex / electric static on every stepped tile!
-        if (activeMoveTrailStyle && activeMovePalette) {
+        const moverCosmetics = seatCosmeticsRef.current?.[mover.color];
+        const moveFxRes = resolveFxWithFallback('move', moverCosmetics?.moveFxId);
+        const moverColorMeta = PLAYER_COLOR_META[mover.color];
+        const activeMoveTrailStyle: MoveFxTrailState['style'] | null =
+          moveFxRes.tier === 1
+            ? moveFxRes.pack.moveFx?.trailStyle || 'flame'
+            : moveFxRes.tier === 2
+              ? moveFxRes.fallbackCategory === 'warp'
+                ? 'warp'
+                : 'energy'
+              : null;
+        const activeMovePalette =
+          moveFxRes.tier === 1
+            ? moveFxRes.pack.palette
+            : moveFxRes.tier === 2
+              ? {
+                  primary: moveFxRes.catalogItem?.swatchPrimary || moverColorMeta.fill,
+                  secondary: moveFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
+                  glow: moveFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
+                  core: '#FFFFFF',
+                }
+              : null;
+
+        const trailHistory: [number, number][] = forwardCoords.length > 0 ? [forwardCoords[0]] : [];
+
+        if (activeMoveTrailStyle && activeMovePalette && forwardCoords.length > 1) {
+          const [startR, startC] = forwardCoords[0];
           fxCanvasRef.current?.emitStepTileEffect(
-            (c1 + 0.5) * CELL,
-            (r1 + 0.5) * CELL,
+            (startC + 0.5) * CELL,
+            (startR + 0.5) * CELL,
             activeMoveTrailStyle,
             activeMovePalette,
-            1.1
+            1.05
           );
         }
 
-        setStepRipple({
-          id: performance.now() + seg,
-          row: r1,
-          col: c1,
-          color: mover.color,
-          kind: 'ripple',
-          accentColor: activeMovePalette?.primary,
-        });
-      }
+        // Phase 1: Pure DOM-ref 60/120fps buoyant square-by-square hops (ZERO LudoBoard React re-renders!)
+        for (let seg = 0; seg < forwardCoords.length - 1; seg++) {
+          if (isCancelled()) return;
+          const [r0, c0] = forwardCoords[seg];
+          const [r1, c1] = forwardCoords[seg + 1];
+          const vx = (c1 - c0) * CELL;
+          const vy = (r1 - r0) * CELL;
+          let lastFxEmitTs = 0;
 
-      if (!isCancelled()) {
-        setMoveFxTrail(null);
-      }
+          await animateFrameLoop(hopDuration, (t) => {
+            const eased = isDeployment
+              ? t < 0.5
+                ? 2 * t * t
+                : 1 - Math.pow(-2 * t + 2, 2) / 2
+              : 0.35 * t + 0.65 * (0.5 - 0.5 * Math.cos(Math.PI * t));
+            const row = r0 + (r1 - r0) * eased;
+            const col = c0 + (c1 - c0) * eased;
+            const hopLift = Math.sin(t * Math.PI) * peakLift;
+            const scaleBoost = 1 + Math.sin(t * Math.PI) * 0.2;
 
-      // Celebratory star burst when reaching Home Finish (step 56)
-      if (mover.to === 56 && !isCancelled()) {
-        const [hr, hc] = forwardCoords[forwardCoords.length - 1];
-        setCaptureBurst({
-          id: performance.now(),
-          row: hr,
-          col: hc,
-          color: mover.color,
-          kind: 'home',
-        });
-        await waitMs(440);
-      }
+            applyTokenDomFrame(moverKey, row, col, hopLift, scaleBoost, 0);
 
-      // Phase 2: Hero Capture Finisher FX (Tier 1 remote / Tier 2 built-in / Tier 3 classic) + trace backward to yard
-      if (captured.length > 0 && !isCancelled()) {
-        const [impactRow, impactCol] = forwardCoords[forwardCoords.length - 1];
-        const [rawLaunchRow, rawLaunchCol] =
-          forwardCoords.length >= 2
-            ? forwardCoords[forwardCoords.length - 2]
-            : [Math.max(0, impactRow - 1.5), Math.max(0, impactCol - 1.5)];
-        const capFxRes = resolveFxWithFallback('capture', moverCosmetics?.captureFxId);
+            if (activeMoveTrailStyle && activeMovePalette) {
+              const nowTs = performance.now();
+              if (nowTs - lastFxEmitTs >= 32 || t >= 1) {
+                lastFxEmitTs = nowTs;
+                const mf = moveFxRes.tier === 1 ? moveFxRes.pack.moveFx : undefined;
+                transientFxRef.current?.setMoveFxTrail({
+                  style: activeMoveTrailStyle,
+                  primary: activeMovePalette.primary,
+                  secondary: activeMovePalette.secondary,
+                  glow: activeMovePalette.glow,
+                  core: activeMovePalette.core,
+                  points: [...trailHistory.slice(-4), [row, col]],
+                  progress: t,
+                  afterburnerScale: mf?.afterburnerScale ?? 1.35,
+                  smokePuffs: mf?.smokePuffs ?? activeMoveTrailStyle === 'flame',
+                  smokeColor: mf?.smokeColor ?? '#E2E8F0',
+                  particleCount: mf?.particleCount ?? 8,
+                });
 
-        if (capFxRes.tier === 1 || capFxRes.tier === 2) {
-          const delivery: CaptureFinisherState['delivery'] =
-            capFxRes.tier === 1
-              ? capFxRes.pack.captureFx?.delivery || 'projectile'
-              : 'fallback_burst';
-          const finisherPalette =
-            capFxRes.tier === 1
-              ? capFxRes.pack.palette
-              : {
-                  primary: capFxRes.catalogItem?.swatchPrimary || moverColorMeta.fill,
-                  secondary: capFxRes.catalogItem?.swatchSecondary || '#FFE033',
-                  glow: capFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
-                  core: '#FFFFFF',
-                };
-          const finisherDuration =
-            capFxRes.tier === 1 ? Math.min(600, Math.max(220, capFxRes.pack.durationMs)) : 240;
-          const arcHeight = capFxRes.tier === 1 ? capFxRes.pack.captureFx?.arcHeight ?? 34 : 18;
-          const showReticle = capFxRes.tier === 1 ? Boolean(capFxRes.pack.captureFx?.showReticle) : true;
-          const cf = capFxRes.tier === 1 ? capFxRes.pack.captureFx : undefined;
-          const maxShakePx = cf?.boardShakePx ?? 2.5;
-
-          const x1 = (rawLaunchCol + 0.5) * CELL;
-          const y1 = (rawLaunchRow + 0.5) * CELL;
-          const x2 = (impactCol + 0.5) * CELL;
-          const y2 = (impactRow + 0.5) * CELL;
-          let impactedTriggered = false;
-
-          await animateFrameLoop(finisherDuration, (t) => {
-            setCaptureFinisher({
-              fromRow: rawLaunchRow,
-              fromCol: rawLaunchCol,
-              toRow: impactRow,
-              toCol: impactCol,
-              progress: t,
-              delivery,
-              arcHeight,
-              showReticle,
-              primary: finisherPalette.primary,
-              secondary: finisherPalette.secondary,
-              glow: finisherPalette.glow,
-              core: finisherPalette.core,
-              rayCount: cf?.rayCount ?? 10,
-              shockwaveRadius: cf?.shockwaveRadius ?? 42,
-              smokePlume: cf?.smokePlume ?? delivery === 'projectile',
-              shrapnelCount: cf?.shrapnelCount ?? 8,
-            });
-
-            if (delivery === 'projectile' && t <= 0.56) {
-              const ft = t / 0.56;
-              const px = x1 + (x2 - x1) * ft;
-              const py = y1 - 8 + (y2 - y1) * ft - Math.sin(ft * Math.PI) * arcHeight;
-              fxCanvasRef.current?.emitCaptureFlightSpark(px, py, delivery, finisherPalette, 1.05);
-            } else if (delivery === 'shield_ricochet') {
-              const out = t <= 0.52;
-              const u = out ? t / 0.52 : (t - 0.52) / 0.48;
-              const sx = out ? x1 + (x2 - x1) * u : x2 + (x1 - x2) * u;
-              const sy = (out ? y1 + (y2 - y1) * u : y2 + (y1 - y2) * u) - Math.sin(u * Math.PI) * arcHeight;
-              fxCanvasRef.current?.emitCaptureFlightSpark(sx, sy - 10, delivery, finisherPalette, 1.05);
-            } else if (delivery === 'beam' && t >= 0.25 && t <= 0.82) {
-              fxCanvasRef.current?.emitCaptureFlightSpark(x2, y2 - 10, delivery, finisherPalette, 1.05);
-            }
-
-            const impactMoment =
-              (delivery === 'projectile' && t >= 0.56) ||
-              (delivery === 'shield_ricochet' && t >= 0.5) ||
-              (delivery === 'beam' && t >= 0.28) ||
-              (delivery === 'fallback_burst' && t >= 0.2);
-            if (impactMoment && !impactedTriggered) {
-              impactedTriggered = true;
-              fxCanvasRef.current?.emitCaptureImpact(x2, y2, delivery, finisherPalette, 1.15);
-            }
-
-            // Subtle crisp micro-shake at moment of blast / beam lock / shield bounce
-            const impactWindow =
-              delivery === 'projectile'
-                ? t > 0.56
-                  ? (t - 0.56) / 0.44
-                  : 0
-                : delivery === 'shield_ricochet'
-                  ? t > 0.45 && t < 0.78
-                    ? (t - 0.45) / 0.33
-                    : 0
-                  : t > 0.28 && t < 0.82
-                    ? (t - 0.28) / 0.54
-                    : 0;
-
-            if (impactWindow > 0) {
-              const decay = 1 - impactWindow;
-              setBoardShake({
-                x: Math.sin(t * Math.PI * 14) * maxShakePx * decay,
-                y: Math.cos(t * Math.PI * 12) * maxShakePx * 0.7 * decay,
-              });
-            } else {
-              setBoardShake({ x: 0, y: 0 });
+                fxCanvasRef.current?.emitMoveTrailBurst(
+                  (col + 0.5) * CELL,
+                  (row + 0.5) * CELL - hopLift * 0.35,
+                  vx,
+                  vy,
+                  activeMoveTrailStyle,
+                  activeMovePalette,
+                  1.05
+                );
+              }
             }
           });
 
-          if (!isCancelled()) {
-            setCaptureFinisher(null);
-            setBoardShake({ x: 0, y: 0 });
+          if (isCancelled()) return;
+          trailHistory.push([r1, c1]);
+          tabletopAudio.playHopStep(seg);
+
+          if (activeMoveTrailStyle && activeMovePalette) {
+            fxCanvasRef.current?.emitStepTileEffect(
+              (c1 + 0.5) * CELL,
+              (r1 + 0.5) * CELL,
+              activeMoveTrailStyle,
+              activeMovePalette,
+              1.1
+            );
           }
+
+          transientFxRef.current?.setStepRipple({
+            id: performance.now() + seg,
+            row: r1,
+            col: c1,
+            color: mover.color,
+            kind: 'ripple',
+            accentColor: activeMovePalette?.primary,
+          });
         }
 
-        if (isCancelled()) return;
-        tabletopAudio.playCapture();
-        setCaptureBurst({
-          id: performance.now(),
-          row: impactRow,
-          col: impactCol,
-          color: mover.color,
-          kind: 'capture',
-          accentColor:
-            capFxRes.tier === 1
-              ? capFxRes.pack.palette.primary
-              : capFxRes.tier === 2
-                ? capFxRes.catalogItem?.swatchPrimary
-                : undefined,
-        });
+        if (!isCancelled()) {
+          transientFxRef.current?.setMoveFxTrail(null);
+        }
 
-        await animateFrameLoop(210, (t) => {
-          const shake = Math.sin(t * Math.PI * 6) * 5 * (1 - t);
-          const nextMap: Record<string, AnimOverride> = {};
-          for (const cap of captured) {
-            const [r, c] = getTokenBoardCoord(cap.color, cap.from, cap.idx);
-            nextMap[tokenKey(cap.color, cap.idx)] = {
-              row: r,
-              col: c,
-              hopLift: Math.sin(t * Math.PI) * 7,
-              scaleBoost: 1.1,
-              shakeX: shake,
-              isRetreating: true,
-            };
+        // Celebratory star burst when reaching Home Finish (step 56)
+        if (mover.to === 56 && !isCancelled()) {
+          const [hr, hc] = forwardCoords[forwardCoords.length - 1];
+          transientFxRef.current?.setCaptureBurst({
+            id: performance.now(),
+            row: hr,
+            col: hc,
+            color: mover.color,
+            kind: 'home',
+          });
+          await waitMs(400);
+        }
+
+        // Phase 2: Hero Capture Finisher FX + trace backward to yard
+        if (captured.length > 0 && !isCancelled()) {
+          const [impactRow, impactCol] = forwardCoords[forwardCoords.length - 1];
+          const [rawLaunchRow, rawLaunchCol] =
+            forwardCoords.length >= 2
+              ? forwardCoords[forwardCoords.length - 2]
+              : [Math.max(0, impactRow - 1.5), Math.max(0, impactCol - 1.5)];
+          const capFxRes = resolveFxWithFallback('capture', moverCosmetics?.captureFxId);
+
+          if (capFxRes.tier === 1 || capFxRes.tier === 2) {
+            const delivery: CaptureFinisherState['delivery'] =
+              capFxRes.tier === 1
+                ? capFxRes.pack.captureFx?.delivery || 'projectile'
+                : 'fallback_burst';
+            const finisherPalette =
+              capFxRes.tier === 1
+                ? capFxRes.pack.palette
+                : {
+                    primary: capFxRes.catalogItem?.swatchPrimary || moverColorMeta.fill,
+                    secondary: capFxRes.catalogItem?.swatchSecondary || '#FFE033',
+                    glow: capFxRes.catalogItem?.swatchSecondary || moverColorMeta.ring,
+                    core: '#FFFFFF',
+                  };
+            const finisherDuration =
+              capFxRes.tier === 1 ? Math.min(560, Math.max(220, capFxRes.pack.durationMs)) : 230;
+            const arcHeight = capFxRes.tier === 1 ? capFxRes.pack.captureFx?.arcHeight ?? 34 : 18;
+            const showReticle =
+              capFxRes.tier === 1 ? Boolean(capFxRes.pack.captureFx?.showReticle) : true;
+            const cf = capFxRes.tier === 1 ? capFxRes.pack.captureFx : undefined;
+            const maxShakePx = cf?.boardShakePx ?? 2.5;
+
+            const x1 = (rawLaunchCol + 0.5) * CELL;
+            const y1 = (rawLaunchRow + 0.5) * CELL;
+            const x2 = (impactCol + 0.5) * CELL;
+            const y2 = (impactRow + 0.5) * CELL;
+            let impactedTriggered = false;
+
+            await animateFrameLoop(finisherDuration, (t) => {
+              transientFxRef.current?.setCaptureFinisher({
+                fromRow: rawLaunchRow,
+                fromCol: rawLaunchCol,
+                toRow: impactRow,
+                toCol: impactCol,
+                progress: t,
+                delivery,
+                arcHeight,
+                showReticle,
+                primary: finisherPalette.primary,
+                secondary: finisherPalette.secondary,
+                glow: finisherPalette.glow,
+                core: finisherPalette.core,
+                rayCount: cf?.rayCount ?? 10,
+                shockwaveRadius: cf?.shockwaveRadius ?? 42,
+                smokePlume: cf?.smokePlume ?? delivery === 'projectile',
+                shrapnelCount: cf?.shrapnelCount ?? 8,
+              });
+
+              if (delivery === 'projectile' && t <= 0.56) {
+                const ft = t / 0.56;
+                const px = x1 + (x2 - x1) * ft;
+                const py = y1 - 8 + (y2 - y1) * ft - Math.sin(ft * Math.PI) * arcHeight;
+                fxCanvasRef.current?.emitCaptureFlightSpark(px, py, delivery, finisherPalette, 1.05);
+              } else if (delivery === 'shield_ricochet') {
+                const out = t <= 0.52;
+                const u = out ? t / 0.52 : (t - 0.52) / 0.48;
+                const sx = out ? x1 + (x2 - x1) * u : x2 + (x1 - x2) * u;
+                const sy =
+                  (out ? y1 + (y2 - y1) * u : y2 + (y1 - y2) * u) -
+                  Math.sin(u * Math.PI) * arcHeight;
+                fxCanvasRef.current?.emitCaptureFlightSpark(
+                  sx,
+                  sy - 10,
+                  delivery,
+                  finisherPalette,
+                  1.05
+                );
+              } else if (delivery === 'beam' && t >= 0.25 && t <= 0.82) {
+                fxCanvasRef.current?.emitCaptureFlightSpark(
+                  x2,
+                  y2 - 10,
+                  delivery,
+                  finisherPalette,
+                  1.05
+                );
+              }
+
+              const impactMoment =
+                (delivery === 'projectile' && t >= 0.56) ||
+                (delivery === 'shield_ricochet' && t >= 0.5) ||
+                (delivery === 'beam' && t >= 0.28) ||
+                (delivery === 'fallback_burst' && t >= 0.2);
+              if (impactMoment && !impactedTriggered) {
+                impactedTriggered = true;
+                fxCanvasRef.current?.emitCaptureImpact(x2, y2, delivery, finisherPalette, 1.15);
+              }
+
+              const impactWindow =
+                delivery === 'projectile'
+                  ? t > 0.56
+                    ? (t - 0.56) / 0.44
+                    : 0
+                  : delivery === 'shield_ricochet'
+                    ? t > 0.45 && t < 0.78
+                      ? (t - 0.45) / 0.33
+                      : 0
+                    : t > 0.28 && t < 0.82
+                      ? (t - 0.28) / 0.54
+                      : 0;
+
+              if (impactWindow > 0) {
+                const decay = 1 - impactWindow;
+                applyBoardShakeDom(
+                  Math.sin(t * Math.PI * 14) * maxShakePx * decay,
+                  Math.cos(t * Math.PI * 12) * maxShakePx * 0.7 * decay
+                );
+              } else {
+                applyBoardShakeDom(0, 0);
+              }
+            });
+
+            if (!isCancelled()) {
+              transientFxRef.current?.setCaptureFinisher(null);
+              applyBoardShakeDom(0, 0);
+            }
           }
-          setAnimOverrides(nextMap);
-        });
 
-        for (const cap of captured) {
           if (isCancelled()) return;
-          const capKey = tokenKey(cap.color, cap.idx);
-          const retreatCoords: [number, number][] = [];
-          for (let s = cap.from; s >= 0; s--) {
-            retreatCoords.push(getTokenBoardCoord(cap.color, s, cap.idx));
+          tabletopAudio.playCapture();
+          transientFxRef.current?.setCaptureBurst({
+            id: performance.now(),
+            row: impactRow,
+            col: impactCol,
+            color: mover.color,
+            kind: 'capture',
+            accentColor:
+              capFxRes.tier === 1
+                ? capFxRes.pack.palette.primary
+                : capFxRes.tier === 2
+                  ? capFxRes.catalogItem?.swatchPrimary
+                  : undefined,
+          });
+
+          // Mark captured tokens as retreating (shows dizzy ring) and release mover to settled spot
+          const capFrozen: Record<string, [number, number]> = {};
+          const retreatingSet = new Set<string>();
+          for (const cap of captured) {
+            const k = tokenKey(cap.color, cap.idx);
+            capFrozen[k] = getTokenBoardCoord(cap.color, cap.from, cap.idx);
+            retreatingSet.add(k);
           }
-          retreatCoords.push(YARD_SLOTS[cap.color][cap.idx]);
+          setAnimSession({
+            frozenCoords: capFrozen,
+            animatingKeys: retreatingSet,
+            retreatingKeys: retreatingSet,
+          });
 
-          const totalSegments = Math.max(1, retreatCoords.length - 1);
-          const stepMs = Math.max(24, Math.min(60, 1140 / totalSegments));
-          const visited: [number, number][] = [retreatCoords[0]];
+          await animateFrameLoop(190, (t) => {
+            const shake = Math.sin(t * Math.PI * 6) * 5 * (1 - t);
+            const lift = Math.sin(t * Math.PI) * 7;
+            for (const cap of captured) {
+              const k = tokenKey(cap.color, cap.idx);
+              const [r, c] = capFrozen[k];
+              applyTokenDomFrame(k, r, c, lift, 1.1, shake);
+            }
+          });
 
-          for (let seg = 0; seg < retreatCoords.length - 1; seg++) {
+          for (const cap of captured) {
             if (isCancelled()) return;
-            const [r0, c0] = retreatCoords[seg];
-            const [r1, c1] = retreatCoords[seg + 1];
-            const isFinalYardJump = seg === retreatCoords.length - 2;
-            const segMs = isFinalYardJump ? 220 : stepMs;
-            const segLift = isFinalYardJump ? 20 : 8;
+            const capKey = tokenKey(cap.color, cap.idx);
+            const retreatCoords: [number, number][] = [];
+            for (let s = cap.from; s >= 0; s--) {
+              retreatCoords.push(getTokenBoardCoord(cap.color, s, cap.idx));
+            }
+            retreatCoords.push(YARD_SLOTS[cap.color][cap.idx]);
 
-            if (seg % Math.max(1, Math.floor(totalSegments / 12)) === 0) {
-              tabletopAudio.playRetreatTick(seg / totalSegments);
+            const totalSegments = Math.max(1, retreatCoords.length - 1);
+            const stepMs = Math.max(22, Math.min(54, 1020 / totalSegments));
+            const visited: [number, number][] = [retreatCoords[0]];
+
+            for (let seg = 0; seg < retreatCoords.length - 1; seg++) {
+              if (isCancelled()) return;
+              const [r0, c0] = retreatCoords[seg];
+              const [r1, c1] = retreatCoords[seg + 1];
+              const isFinalYardJump = seg === retreatCoords.length - 2;
+              const segMs = isFinalYardJump ? 200 : stepMs;
+              const segLift = isFinalYardJump ? 20 : 8;
+
+              if (seg % Math.max(1, Math.floor(totalSegments / 12)) === 0) {
+                tabletopAudio.playRetreatTick(seg / totalSegments);
+              }
+
+              await animateFrameLoop(segMs, (t) => {
+                const row = r0 + (r1 - r0) * t;
+                const col = c0 + (c1 - c0) * t;
+                const hopLift = Math.sin(t * Math.PI) * segLift;
+                const scaleBoost = isFinalYardJump ? 1 - t * 0.08 : 0.94;
+                applyTokenDomFrame(capKey, row, col, hopLift, scaleBoost, 0);
+              });
+
+              visited.push([r1, c1]);
+              if (seg % 2 === 0 || isFinalYardJump) {
+                transientFxRef.current?.setRetreatTrail({
+                  color: cap.color,
+                  points: visited.slice(-14),
+                });
+              }
             }
 
-            await animateFrameLoop(segMs, (t) => {
-              const row = r0 + (r1 - r0) * t;
-              const col = c0 + (c1 - c0) * t;
-              const hopLift = Math.sin(t * Math.PI) * segLift;
-              setAnimOverrides({
-                [capKey]: {
-                  row,
-                  col,
-                  hopLift,
-                  scaleBoost: isFinalYardJump ? 1 - t * 0.08 : 0.94,
-                  shakeX: 0,
-                  isRetreating: true,
-                },
+            if (!isCancelled()) {
+              const [yr, yc] = YARD_SLOTS[cap.color][cap.idx];
+              transientFxRef.current?.setStepRipple({
+                id: performance.now() + 99,
+                row: yr,
+                col: yc,
+                color: cap.color,
+                kind: 'ripple',
               });
-            });
-
-            visited.push([r1, c1]);
-            setRetreatTrail({
-              color: cap.color,
-              points: visited.slice(-14),
-            });
-          }
-
-          if (!isCancelled()) {
-            const [yr, yc] = YARD_SLOTS[cap.color][cap.idx];
-            setStepRipple({
-              id: performance.now() + 99,
-              row: yr,
-              col: yc,
-              color: cap.color,
-              kind: 'ripple',
-            });
-            await waitMs(160);
+              await waitMs(140);
+            }
           }
         }
-      }
-
       } finally {
         if (!isCancelled()) {
-          setAnimOverrides({});
-          setRetreatTrail(null);
-          setCaptureBurst(null);
-          setMoveFxTrail(null);
-          setCaptureFinisher(null);
-          setBoardShake({ x: 0, y: 0 });
+          tokenDomRefs.current.forEach((h) => {
+            if (h.lift) h.lift.setAttribute('transform', 'translate(0, 0)');
+            if (h.shadow) {
+              h.shadow.setAttribute('rx', '14.5');
+              h.shadow.setAttribute('ry', '6.2');
+              h.shadow.setAttribute('fill', 'rgba(12, 20, 45, 0.42)');
+            }
+            if (h.baseRing) h.baseRing.style.opacity = '0.75';
+          });
+          setAnimSession(null);
+          transientFxRef.current?.clearAll();
+          applyBoardShakeDom(0, 0);
           onAnimChangeRef.current?.(false);
         }
       }
@@ -733,32 +1399,6 @@ export function LudoBoard({
 
     runSequence();
   }, [tokensSignature]);
-
-  const trackMap = useMemo(() => {
-    const map = new Map<string, { trackIdx: number; startColor?: PlayerColor; isStar: boolean }>();
-    MAIN_TRACK.forEach(([r, c], idx) => {
-      let startColor: PlayerColor | undefined;
-      for (const color of ALL_COLORS) {
-        if (START_TRACK_INDEX[color] === idx) startColor = color;
-      }
-      map.set(`${r},${c}`, {
-        trackIdx: idx,
-        startColor,
-        isStar: STAR_ONLY_INDICES.has(idx),
-      });
-    });
-    return map;
-  }, []);
-
-  const homeColMap = useMemo(() => {
-    const map = new Map<string, PlayerColor>();
-    for (const color of ALL_COLORS) {
-      HOME_COLUMNS[color].forEach(([r, c]) => {
-        map.set(`${r},${c}`, color);
-      });
-    }
-    return map;
-  }, []);
 
   const previewPath = useMemo(() => {
     if (
@@ -800,19 +1440,31 @@ export function LudoBoard({
       dest: coords[coords.length - 1],
       willCapture,
     };
-  }, [canInteract, hoveredTokenIdx, movableTokenIndices, diceValue, tokens, currentTurnColor, activeColors]);
+  }, [
+    canInteract,
+    hoveredTokenIdx,
+    movableTokenIndices,
+    diceValue,
+    tokens,
+    currentTurnColor,
+    activeColors,
+  ]);
 
   const positionedTokens = useMemo(() => {
     const list: RenderedToken[] = [];
+    const hasActiveAnim = Boolean(animSession);
+
     for (const color of activeColors) {
       for (let i = 0; i < 4; i++) {
         const key = tokenKey(color, i);
-        const override = animOverrides[key];
+        const frozen = animSession?.frozenCoords[key];
         const step = tokens[color][i];
-        const [baseRow, baseCol] = getTokenBoardCoord(color, step, i);
+        const [baseRow, baseCol] = frozen ?? getTokenBoardCoord(color, step, i);
+        const isAnimating = Boolean(animSession?.animatingKeys.has(key));
+        const isRetreating = Boolean(animSession?.retreatingKeys.has(key));
         const isMovable =
           canInteract &&
-          Object.keys(animOverrides).length === 0 &&
+          !hasActiveAnim &&
           color === currentTurnColor &&
           movableTokenIndices.includes(i);
 
@@ -820,13 +1472,10 @@ export function LudoBoard({
           color,
           tokenIndex: i,
           step,
-          row: override ? override.row : baseRow,
-          col: override ? override.col : baseCol,
-          hopLift: override ? override.hopLift : 0,
-          scaleBoost: override ? override.scaleBoost : 1,
-          shakeX: override ? override.shakeX : 0,
-          isRetreating: Boolean(override?.isRetreating),
-          isAnimating: Boolean(override),
+          row: baseRow,
+          col: baseCol,
+          isRetreating,
+          isAnimating,
           isMovable,
         });
       }
@@ -884,773 +1533,302 @@ export function LudoBoard({
       return a.row + a.offsetY - (b.row + b.offsetY);
     });
     return result;
-  }, [tokens, activeColors, animOverrides, canInteract, currentTurnColor, movableTokenIndices]);
-
-  const renderYard = (color: PlayerColor, originRow: number, originCol: number) => {
-    const meta = PLAYER_COLOR_META[color];
-    const isActiveTurn = currentTurnColor === color;
-    const isPresent = activeColors.includes(color);
-    const isEliminated = Boolean(noMercyState?.eliminated?.[color]);
-    const isFrozen = Boolean((noMercyState?.frozenTurns?.[color] || 0) > 0);
-    const isCrownedLeader = Boolean(
-      noMercyState?.variant === 'chase_leader' &&
-        noMercyState.leaderPhaseActive &&
-        noMercyState.leaderColor === color
-    );
-    const isMyYard = myColor === color;
-    const x = originCol * CELL;
-    const y = originRow * CELL;
-    const size = 6 * CELL;
-    const yardName = playerNames?.[color];
-
-    return (
-      <g key={`yard-${color}`} opacity={!isPresent ? 0.45 : isEliminated ? 0.32 : 1}>
-        {/* Vivid classic solid colored yard base */}
-        <rect
-          x={x}
-          y={y}
-          width={size}
-          height={size}
-          fill={`url(#yard-grad-${color})`}
-          stroke={isCrownedLeader ? '#FACC15' : isFrozen ? '#38BDF8' : theme.yardStroke}
-          strokeWidth={isCrownedLeader || isFrozen ? 3 : 1.8}
-        />
-
-        {/* Edition-specific subtle decorative corner motif */}
-        {theme.patternStyle === 'palace' && (
-          <rect
-            x={x + 10}
-            y={y + 10}
-            width={size - 20}
-            height={size - 20}
-            rx={14}
-            fill="none"
-            stroke="#FDE68A"
-            strokeOpacity={0.55}
-            strokeWidth={2}
-            strokeDasharray="6 4"
-          />
-        )}
-        {theme.patternStyle === 'midnight' && (
-          <rect
-            x={x + 8}
-            y={y + 8}
-            width={size - 16}
-            height={size - 16}
-            rx={14}
-            fill="none"
-            stroke="#38BDF8"
-            strokeOpacity={0.5}
-            strokeWidth={2}
-          />
-        )}
-        {theme.patternStyle === 'crystal' && (
-          <g opacity={0.4} stroke="#FFFFFF" strokeWidth={1.5} fill="none">
-            <polygon points={`${x + 16},${y + 8} ${x + 24},${y + 16} ${x + 16},${y + 24} ${x + 8},${y + 16}`} />
-            <polygon points={`${x + size - 16},${y + 8} ${x + size - 8},${y + 16} ${x + size - 16},${y + 24} ${x + size - 24},${y + 16}`} />
-          </g>
-        )}
-
-        {/* Pulsing golden spotlight border on the active player's corner yard */}
-        {isActiveTurn && (
-          <g className="animate-yard-pulse">
-            <rect
-              x={x + 5}
-              y={y + 5}
-              width={size - 10}
-              height={size - 10}
-              rx={14}
-              fill="none"
-              stroke="#FFE44D"
-              strokeWidth={6}
-            />
-            <rect
-              x={x + 11}
-              y={y + 11}
-              width={size - 22}
-              height={size - 22}
-              rx={10}
-              fill="none"
-              stroke="#FFFFFF"
-              strokeOpacity={0.9}
-              strokeWidth={2}
-            />
-          </g>
-        )}
-
-        {/* Crisp player label right along the top edge of the yard */}
-        {isPresent && yardName && (
-          <text
-            x={x + size / 2}
-            y={y + 21}
-            textAnchor="middle"
-            fill={color === 'yellow' ? '#2B1600' : '#FFFFFF'}
-            fontSize="12.5"
-            fontWeight="800"
-            fontFamily="Outfit, system-ui, sans-serif"
-            style={{ letterSpacing: '0.02em' }}
-          >
-            {yardName.length > 13 ? `${yardName.slice(0, 12)}…` : yardName}
-          </text>
-        )}
-
-        {/* Edition-tinted inner home yard courtyard */}
-        <rect
-          x={x + 28}
-          y={y + 30}
-          width={size - 56}
-          height={size - 58}
-          rx={18}
-          fill={theme.yardInnerBg}
-          stroke={meta.dark}
-          strokeOpacity={0.5}
-          strokeWidth={2.2}
-        />
-
-        {/* Active Turn Tag tucked on the bottom lip of the active yard */}
-        {isActiveTurn && (
-          <g transform={`translate(${x + size / 2}, ${y + size - 14})`}>
-            <rect
-              x={-44}
-              y={-9.5}
-              width={88}
-              height={19}
-              rx={9.5}
-              fill="#FFE033"
-              stroke="#7A4900"
-              strokeWidth={1.5}
-            />
-            <text
-              x={0}
-              y={4}
-              textAnchor="middle"
-              fill="#2B1600"
-              fontSize="10.5"
-              fontWeight="900"
-              fontFamily="Outfit, system-ui, sans-serif"
-            >
-              {isMyYard ? '★ YOUR TURN' : '● PLAYING'}
-            </text>
-          </g>
-        )}
-
-        {/* 4 vivid colored circular token pads inside the courtyard */}
-        {YARD_SLOTS[color].map(([r, c], idx) => {
-          const cx = (c + 0.5) * CELL;
-          const cy = (r + 0.5) * CELL;
-          return (
-            <g key={`cradle-${color}-${idx}`}>
-              <circle
-                cx={cx}
-                cy={cy}
-                r={20}
-                fill={meta.fill}
-                stroke={meta.dark}
-                strokeWidth={2}
-              />
-              <circle
-                cx={cx}
-                cy={cy}
-                r={14}
-                fill="none"
-                stroke="rgba(255,255,255,0.45)"
-                strokeWidth={1.6}
-              />
-            </g>
-          );
-        })}
-
-        {isEliminated && (
-          <g transform={`translate(${x + size / 2}, ${y + size / 2})`}>
-            <rect
-              x={-48}
-              y={-15}
-              width={96}
-              height={30}
-              rx={10}
-              fill="rgba(15,23,42,0.9)"
-              stroke="#F43F5E"
-              strokeWidth={2.2}
-            />
-            <text
-              x={0}
-              y={5}
-              textAnchor="middle"
-              fill="#FDA4AF"
-              fontSize="12.5"
-              fontWeight="900"
-              fontFamily="Outfit, system-ui, sans-serif"
-            >
-              KO · OUT
-            </text>
-          </g>
-        )}
-      </g>
-    );
-  };
+  }, [tokens, activeColors, animSession, canInteract, currentTurnColor, movableTokenIndices]);
 
   return (
     <div
-      className="relative w-full h-full aspect-square mx-auto rounded-[22px] p-[8px] sm:p-[11px] shadow-[0_18px_48px_rgba(6,18,64,0.52)] select-none transition-shadow duration-300"
+      ref={boardContainerRef}
+      className="relative w-full h-full aspect-square mx-auto rounded-[22px] p-[8px] sm:p-[11px] shadow-[0_18px_48px_rgba(6,18,64,0.45)] select-none"
       style={{
         background: theme.outerBezelGradient,
-        transform:
-          boardShake.x !== 0 || boardShake.y !== 0
-            ? `translate3d(${boardShake.x.toFixed(2)}px, ${boardShake.y.toFixed(2)}px, 0)`
-            : undefined,
+        contain: 'layout style paint',
+        willChange: 'transform',
       }}
     >
       <div
-        className="w-full h-full rounded-[16px] p-[4px] shadow-inner transition-colors duration-300"
+        className="w-full h-full rounded-[16px] p-[4px] shadow-inner"
         style={{ backgroundColor: theme.frameBg }}
       >
         <div className="relative w-full h-full">
-        <svg
-          viewBox="0 0 600 600"
-          className="w-full h-full block overflow-visible"
-          role="img"
-          aria-label={`Ludo Crown 15 by 15 game board — ${theme.name}`}
-        >
-          <defs>
-            <clipPath id="board-rounded-clip">
-              <rect x={0} y={0} width={600} height={600} rx={12} ry={12} />
-            </clipPath>
-            {ALL_COLORS.map((c) => {
-              const meta = PLAYER_COLOR_META[c];
-              return (
-                <React.Fragment key={`defs-${c}`}>
-                  <linearGradient id={`yard-grad-${c}`} x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor={meta.fill} />
-                    <stop offset="100%" stopColor={meta.dark} />
-                  </linearGradient>
-                  <radialGradient id={`pin-jewel-${c}`} cx="34%" cy="28%" r="70%">
-                    <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.78" />
-                    <stop offset="28%" stopColor={meta.ring} />
-                    <stop offset="68%" stopColor={meta.fill} />
-                    <stop offset="100%" stopColor={meta.dark} />
-                  </radialGradient>
-                </React.Fragment>
-              );
-            })}
-            <linearGradient id="pin-shell-metal" x1="0.15" y1="0" x2="0.85" y2="1">
-              <stop offset="0%" stopColor="#FFFFFF" />
-              <stop offset="55%" stopColor="#F1F5F9" />
-              <stop offset="100%" stopColor="#CBD5E1" />
-            </linearGradient>
-            <radialGradient id="center-crown-bg" cx="35%" cy="30%" r="70%">
-              <stop offset="0%" stopColor={theme.centerGradientStart} />
-              <stop offset="100%" stopColor={theme.centerBg} />
-            </radialGradient>
-          </defs>
-
-          <g clipPath="url(#board-rounded-clip)">
-          {/* Board edition track canvas */}
-          <rect x={0} y={0} width={600} height={600} fill={theme.tileBg} />
-
-          {/* 15x15 Track and Colored Home Column Tiles */}
-          {Array.from({ length: 15 }).map((_, row) =>
-            Array.from({ length: 15 }).map((__, col) => {
-              const inTop = row < 6;
-              const inBottom = row > 8;
-              const inLeft = col < 6;
-              const inRight = col > 8;
-              if ((inTop || inBottom) && (inLeft || inRight)) return null;
-              if (row >= 6 && row <= 8 && col >= 6 && col <= 8) return null;
-
-              const key = `${row},${col}`;
-              const trackInfo = trackMap.get(key);
-              const homeColor = homeColMap.get(key);
-
-              let fill = theme.tileBg;
-              if (homeColor) {
-                fill = PLAYER_COLOR_META[homeColor].fill;
-              } else if (trackInfo?.startColor) {
-                fill = PLAYER_COLOR_META[trackInfo.startColor].fill;
-              } else if (trackInfo?.isStar) {
-                fill = theme.safeBg;
-              }
-
-              const cx = col * CELL;
-              const cy = row * CELL;
-              const entryArrow = HOME_ENTRY_ARROWS.find((a) => a.row === row && a.col === col);
-
-              return (
-                <g key={key}>
-                  <rect
-                    x={cx}
-                    y={cy}
-                    width={CELL}
-                    height={CELL}
-                    fill={fill}
-                    stroke={theme.tileBorder}
-                    strokeWidth={1.35}
-                  />
-
-                  {/* Start square bright white star badge */}
-                  {trackInfo?.startColor && (
-                    <g>
-                      <circle
-                        cx={cx + 20}
-                        cy={cy + 20}
-                        r={13.5}
-                        fill="rgba(255,255,255,0.22)"
-                        stroke="rgba(255,255,255,0.75)"
-                        strokeWidth={1.5}
-                      />
-                      <path
-                        d={`M ${cx + 20} ${cy + 9.5} L ${cx + 23.1} ${cy + 16.4} L ${cx + 30.6} ${cy + 17.2} L ${cx + 24.9} ${cy + 22.1} L ${cx + 26.6} ${cy + 29.6} L ${cx + 20} ${cy + 25.6} L ${cx + 13.4} ${cy + 29.6} L ${cx + 15.1} ${cy + 22.1} L ${cx + 9.4} ${cy + 17.2} L ${cx + 16.9} ${cy + 16.4} Z`}
-                        fill="#FFFFFF"
-                      />
-                    </g>
-                  )}
-
-                  {/* Neutral Safe Star Tile */}
-                  {trackInfo?.isStar && (
-                    <g>
-                      <path
-                        d={`M ${cx + 20} ${cy + 8.5} L ${cx + 23.4} ${cy + 16} L ${cx + 31.6} ${cy + 16.9} L ${cx + 25.4} ${cy + 22.4} L ${cx + 27.2} ${cy + 30.5} L ${cx + 20} ${cy + 26.2} L ${cx + 12.8} ${cy + 30.5} L ${cx + 14.6} ${cy + 22.4} L ${cx + 8.4} ${cy + 16.9} L ${cx + 16.6} ${cy + 16} Z`}
-                        fill={theme.starFill}
-                        stroke={theme.starStroke}
-                        strokeWidth={1.4}
-                        strokeLinejoin="round"
-                      />
-                    </g>
-                  )}
-
-                  {/* Bold Colored Directional Home-Lane Entry Arrow */}
-                  {entryArrow && (
-                    <g transform={`translate(${cx + 20}, ${cy + 20}) rotate(${entryArrow.rotation})`}>
-                      <path
-                        d="M -10 -3.5 L 1 -3.5 L 1 -8.5 L 11 0 L 1 8.5 L 1 3.5 L -10 3.5 Z"
-                        fill={PLAYER_COLOR_META[entryArrow.color].fill}
-                        stroke={PLAYER_COLOR_META[entryArrow.color].dark}
-                        strokeWidth={0.9}
-                        strokeLinejoin="round"
-                      />
-                    </g>
-                  )}
-                </g>
-              );
-            })
-          )}
-
-          {/* Four Vivid Corner Yards */}
-          {renderYard('red', 0, 0)}
-          {renderYard('green', 0, 9)}
-          {renderYard('yellow', 9, 9)}
-          {renderYard('blue', 9, 0)}
-
-          {/* Center Home Finish Sanctuary */}
-          <g>
-            <polygon
-              points="240,240 240,360 300,300"
-              fill={PLAYER_COLOR_META.red.fill}
-              stroke="#1E293B"
-              strokeWidth={1.6}
-            />
-            <polygon
-              points="240,240 360,240 300,300"
-              fill={PLAYER_COLOR_META.green.fill}
-              stroke="#1E293B"
-              strokeWidth={1.6}
-            />
-            <polygon
-              points="360,240 360,360 300,300"
-              fill={PLAYER_COLOR_META.yellow.fill}
-              stroke="#1E293B"
-              strokeWidth={1.6}
-            />
-            <polygon
-              points="240,360 360,360 300,300"
-              fill={PLAYER_COLOR_META.blue.fill}
-              stroke="#1E293B"
-              strokeWidth={1.6}
-            />
-            <rect
-              x={240}
-              y={240}
-              width={120}
-              height={120}
-              fill="none"
-              stroke="#FFE047"
-              strokeWidth={2.4}
-            />
-            {/* Royal Gold Crown Center Medallion */}
-            <circle
-              cx={300}
-              cy={300}
-              r={21}
-              fill="url(#center-crown-bg)"
-              stroke="#FFE047"
-              strokeWidth={3}
-            />
-            <path
-              d="M 289.5 306 L 291.8 293.5 L 297.2 299 L 300 291.5 L 302.8 299 L 308.2 293.5 L 310.5 306 Z"
-              fill="#FFE047"
-              stroke="#9A5B00"
-              strokeWidth={1}
-              strokeLinejoin="round"
-            />
-            <rect x={289.5} y={307} width={21} height={2.6} rx={1.3} fill="#FFCA28" />
-          </g>
-          </g>
-
-          {/* Interactive Hover / Focus Step-by-Step Path & Destination Preview */}
-          {previewPath && (
-            <g className="pointer-events-none">
-              {previewPath.coords.slice(0, -1).map(([r, c], idx) => (
-                <circle
-                  key={`preview-step-${idx}`}
-                  cx={(c + 0.5) * CELL}
-                  cy={(r + 0.5) * CELL}
-                  r={6}
-                  fill={previewPath.willCapture ? '#EF4444' : '#FFB800'}
-                  stroke="#FFFFFF"
-                  strokeWidth={1.8}
-                />
-              ))}
-              {previewPath.dest && (
-                <g
-                  transform={`translate(${(previewPath.dest[1] + 0.5) * CELL}, ${(previewPath.dest[0] + 0.5) * CELL})`}
-                >
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={16}
-                    fill={previewPath.willCapture ? 'rgba(239,68,68,0.28)' : 'rgba(255,184,0,0.32)'}
-                    stroke={previewPath.willCapture ? '#EF4444' : '#FF9900'}
-                    strokeWidth={3}
-                    strokeDasharray="5 3"
-                    className="animate-token-ready"
-                  />
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={5}
-                    fill={previewPath.willCapture ? '#EF4444' : '#FFB800'}
-                  />
-                </g>
-              )}
-            </g>
-          )}
-
-          {/* Capture Retreat Trace Path */}
-          {retreatTrail && retreatTrail.points.length > 1 && (
-            <g className="pointer-events-none">
-              <polyline
-                points={retreatTrail.points
-                  .map(([r, c]) => `${(c + 0.5) * CELL},${(r + 0.5) * CELL}`)
-                  .join(' ')}
-                fill="none"
-                stroke={PLAYER_COLOR_META[retreatTrail.color].fill}
-                strokeWidth={7}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeDasharray="6 8"
-                opacity={0.85}
-              />
-              {retreatTrail.points.map(([r, c], idx) => {
-                const alpha = ((idx + 1) / retreatTrail.points.length) * 0.9;
+          <svg
+            viewBox="0 0 600 600"
+            className="w-full h-full block overflow-visible"
+            role="img"
+            aria-label={`Ludo Crown 15 by 15 game board — ${theme.name}`}
+          >
+            <defs>
+              <clipPath id="board-rounded-clip">
+                <rect x={0} y={0} width={600} height={600} rx={12} ry={12} />
+              </clipPath>
+              {ALL_COLORS.map((c) => {
+                const meta = PLAYER_COLOR_META[c];
                 return (
+                  <React.Fragment key={`defs-${c}`}>
+                    <linearGradient id={`yard-grad-${c}`} x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor={meta.fill} />
+                      <stop offset="100%" stopColor={meta.dark} />
+                    </linearGradient>
+                    <radialGradient id={`pin-jewel-${c}`} cx="34%" cy="28%" r="70%">
+                      <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.78" />
+                      <stop offset="28%" stopColor={meta.ring} />
+                      <stop offset="68%" stopColor={meta.fill} />
+                      <stop offset="100%" stopColor={meta.dark} />
+                    </radialGradient>
+                  </React.Fragment>
+                );
+              })}
+              <linearGradient id="pin-shell-metal" x1="0.15" y1="0" x2="0.85" y2="1">
+                <stop offset="0%" stopColor="#FFFFFF" />
+                <stop offset="55%" stopColor="#F1F5F9" />
+                <stop offset="100%" stopColor="#CBD5E1" />
+              </linearGradient>
+              <radialGradient id="center-crown-bg" cx="35%" cy="30%" r="70%">
+                <stop offset="0%" stopColor={theme.centerGradientStart} />
+                <stop offset="100%" stopColor={theme.centerBg} />
+              </radialGradient>
+            </defs>
+
+            <g clipPath="url(#board-rounded-clip)">
+              <StaticBoardTrack boardThemeId={boardThemeId} />
+              <BoardYardsLayer
+                boardThemeId={boardThemeId}
+                activeColors={activeColors}
+                currentTurnColor={currentTurnColor}
+                myColor={myColor}
+                playerNames={playerNames}
+                noMercyState={noMercyState}
+              />
+            </g>
+
+            {/* Interactive Hover / Focus Step-by-Step Path & Destination Preview */}
+            {previewPath && (
+              <g className="pointer-events-none">
+                {previewPath.coords.slice(0, -1).map(([r, c], idx) => (
                   <circle
-                    key={`trail-dot-${idx}`}
+                    key={`preview-step-${idx}`}
                     cx={(c + 0.5) * CELL}
                     cy={(r + 0.5) * CELL}
-                    r={3.5 + (idx / retreatTrail.points.length) * 3.5}
-                    fill={PLAYER_COLOR_META[retreatTrail.color].ring}
-                    opacity={alpha}
+                    r={6}
+                    fill={previewPath.willCapture ? '#EF4444' : '#FFB800'}
+                    stroke="#FFFFFF"
+                    strokeWidth={1.8}
                   />
-                );
-              })}
-            </g>
-          )}
-
-          {/* Hero Move FX Trail Overlay (Shared v2 Choreography Renderer) */}
-          {moveFxTrail && moveFxTrail.points.length >= 2 && (
-            <MoveFxTrailLayer
-              style={moveFxTrail.style}
-              pointsPx={moveFxTrail.points.map(([r, c]) => [(c + 0.5) * CELL, (r + 0.5) * CELL])}
-              progress={moveFxTrail.progress}
-              primary={moveFxTrail.primary}
-              secondary={moveFxTrail.secondary}
-              glow={moveFxTrail.glow}
-              core={moveFxTrail.core}
-              afterburnerScale={moveFxTrail.afterburnerScale}
-              smokePuffs={moveFxTrail.smokePuffs}
-              smokeColor={moveFxTrail.smokeColor}
-              particleCount={moveFxTrail.particleCount}
-            />
-          )}
-
-          {/* Crisp Tile Landing Ripple on each Hop */}
-          {stepRipple && (
-            <g
-              key={`ripple-${stepRipple.id}`}
-              transform={`translate(${(stepRipple.col + 0.5) * CELL}, ${(stepRipple.row + 0.5) * CELL})`}
-              className="pointer-events-none"
-            >
-              <circle
-                cx={0}
-                cy={0}
-                r={14}
-                fill="none"
-                stroke={stepRipple.accentColor || PLAYER_COLOR_META[stepRipple.color].fill}
-                strokeWidth={3.5}
-                className="animate-tile-ripple"
-              />
-            </g>
-          )}
-
-          {/* Capture Finisher FX Overlay (Shared v2 Choreography Renderer) */}
-          {captureFinisher && (
-            <CaptureFinisherLayer
-              fromPx={[(captureFinisher.fromCol + 0.5) * CELL, (captureFinisher.fromRow + 0.5) * CELL]}
-              toPx={[(captureFinisher.toCol + 0.5) * CELL, (captureFinisher.toRow + 0.5) * CELL]}
-              progress={captureFinisher.progress}
-              delivery={captureFinisher.delivery}
-              arcHeight={captureFinisher.arcHeight}
-              showReticle={captureFinisher.showReticle}
-              primary={captureFinisher.primary}
-              secondary={captureFinisher.secondary}
-              glow={captureFinisher.glow}
-              core={captureFinisher.core}
-              rayCount={captureFinisher.rayCount}
-              shockwaveRadius={captureFinisher.shockwaveRadius}
-              smokePlume={captureFinisher.smokePlume}
-              shrapnelCount={captureFinisher.shrapnelCount}
-            />
-          )}
-
-          {/* Capture / Home Finish Starburst Shockwave */}
-          {captureBurst && (
-            <g
-              key={`burst-${captureBurst.id}`}
-              transform={`translate(${(captureBurst.col + 0.5) * CELL}, ${(captureBurst.row + 0.5) * CELL})`}
-              className="pointer-events-none"
-            >
-              <g className="animate-capture-burst">
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={18}
-                  fill={captureBurst.kind === 'home' ? 'rgba(43,226,114,0.42)' : 'rgba(255,210,38,0.45)'}
-                  stroke={captureBurst.accentColor || '#FFE44D'}
-                  strokeWidth={4}
-                />
-                {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-                  <g key={deg} transform={`rotate(${deg})`}>
-                    <line
-                      x1={0}
-                      y1={-12}
-                      x2={0}
-                      y2={-26}
-                      stroke={deg % 90 === 0 ? captureBurst.accentColor || '#FFE44D' : '#FFFFFF'}
-                      strokeWidth={3}
-                      strokeLinecap="round"
-                    />
-                    <circle cx={0} cy={-29} r={2.8} fill={captureBurst.accentColor || '#FFE44D'} />
-                  </g>
                 ))}
-              </g>
-            </g>
-          )}
-
-          {/* No Mercy Mystery Boxes (? Crates), Barricade Walls & Track Targeting Layer */}
-          {noMercyState && (
-            <g>
-              {noMercyState.mysteryTiles.map((tIdx) => {
-                const coord = MAIN_TRACK[tIdx];
-                if (!coord) return null;
-                const cx = (coord[1] + 0.5) * CELL;
-                const cy = (coord[0] + 0.5) * CELL;
-                return (
+                {previewPath.dest && (
                   <g
-                    key={`nm-crate-${tIdx}`}
-                    transform={`translate(${cx}, ${cy})`}
-                    className="pointer-events-none"
+                    transform={`translate(${(previewPath.dest[1] + 0.5) * CELL}, ${(previewPath.dest[0] + 0.5) * CELL})`}
                   >
-                    <g className="animate-nm-crate">
-                      <rect
-                        x={-13}
-                        y={-13}
-                        width={26}
-                        height={26}
-                        rx={7}
-                        fill="#1E1B4B"
-                        stroke="#FACC15"
-                        strokeWidth={2.4}
-                      />
-                      <rect
-                        x={-9}
-                        y={-9}
-                        width={18}
-                        height={18}
-                        rx={4}
-                        fill="#F59E0B"
-                      />
-                      <text
-                        x={0}
-                        y={5}
-                        textAnchor="middle"
-                        fill="#111827"
-                        fontSize="14"
-                        fontWeight="900"
-                        fontFamily="Outfit, system-ui, sans-serif"
-                      >
-                        ?
-                      </text>
-                    </g>
-                  </g>
-                );
-              })}
-
-              {noMercyState.walls.map((wall) => {
-                const coord = MAIN_TRACK[wall.trackIdx];
-                if (!coord) return null;
-                const cx = (coord[1] + 0.5) * CELL;
-                const cy = (coord[0] + 0.5) * CELL;
-                const wallMeta = PLAYER_COLOR_META[wall.ownerColor];
-                return (
-                  <g
-                    key={wall.id}
-                    transform={`translate(${cx}, ${cy})`}
-                    className="pointer-events-none"
-                  >
-                    <rect
-                      x={-17}
-                      y={-17}
-                      width={34}
-                      height={34}
-                      rx={7}
-                      fill="rgba(15, 23, 42, 0.85)"
-                      stroke={wallMeta.fill}
-                      strokeWidth={2.8}
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={16}
+                      fill={
+                        previewPath.willCapture ? 'rgba(239,68,68,0.28)' : 'rgba(255,184,0,0.32)'
+                      }
+                      stroke={previewPath.willCapture ? '#EF4444' : '#FF9900'}
+                      strokeWidth={3}
+                      strokeDasharray="5 3"
+                      className="animate-token-ready"
                     />
-                    <line x1={-12} y1={-6} x2={12} y2={-6} stroke="#94A3B8" strokeWidth={2.2} />
-                    <line x1={-12} y1={2} x2={12} y2={2} stroke="#94A3B8" strokeWidth={2.2} />
-                    <line x1={-12} y1={10} x2={12} y2={10} stroke="#94A3B8" strokeWidth={2.2} />
-                    <circle cx={12} cy={-12} r={7.5} fill={wallMeta.fill} stroke="#0F172A" strokeWidth={1.5} />
-                    <text
-                      x={12}
-                      y={-8.5}
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontSize="9"
-                      fontWeight="900"
-                    >
-                      {wall.turnsRemaining}
-                    </text>
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={5}
+                      fill={previewPath.willCapture ? '#EF4444' : '#FFB800'}
+                    />
                   </g>
-                );
-              })}
+                )}
+              </g>
+            )}
 
-              {activeTargeting?.stage === 'pick_track_tile' &&
-                onNoMercyTrackSelect &&
-                MAIN_TRACK.map(([r, c], idx) => {
-                  const disabledForWall =
-                    activeTargeting.powerId === 'blocker_wall' && SAFE_TRACK_INDICES.has(idx);
-                  if (disabledForWall) return null;
-                  const cx = (c + 0.5) * CELL;
-                  const cy = (r + 0.5) * CELL;
+            {/* Isolated Transient SVG FX Layer (ripples, retreat trail, Hero FX, capture burst) */}
+            <TransientSvgFxLayer ref={transientFxRef} />
+
+            {/* No Mercy Mystery Boxes (? Crates), Barricade Walls & Track Targeting Layer */}
+            {noMercyState && (
+              <g>
+                {noMercyState.mysteryTiles.map((tIdx) => {
+                  const coord = MAIN_TRACK[tIdx];
+                  if (!coord) return null;
+                  const cx = (coord[1] + 0.5) * CELL;
+                  const cy = (coord[0] + 0.5) * CELL;
                   return (
                     <g
-                      key={`nm-target-tile-${idx}`}
+                      key={`nm-crate-${tIdx}`}
                       transform={`translate(${cx}, ${cy})`}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => onNoMercyTrackSelect(idx)}
+                      className="pointer-events-none"
                     >
-                      <circle
-                        cx={0}
-                        cy={0}
-                        r={16}
-                        fill={
-                          activeTargeting.powerId === 'cluster_grenade'
-                            ? 'rgba(249,115,22,0.28)'
-                            : 'rgba(56,189,248,0.28)'
-                        }
-                        stroke={
-                          activeTargeting.powerId === 'cluster_grenade' ? '#F97316' : '#38BDF8'
-                        }
-                        strokeWidth={2.2}
-                        strokeDasharray="4 3"
-                        className="animate-nm-reticle"
-                      />
+                      <g className="animate-nm-crate">
+                        <rect
+                          x={-13}
+                          y={-13}
+                          width={26}
+                          height={26}
+                          rx={7}
+                          fill="#1E1B4B"
+                          stroke="#FACC15"
+                          strokeWidth={2.4}
+                        />
+                        <rect
+                          x={-9}
+                          y={-9}
+                          width={18}
+                          height={18}
+                          rx={4}
+                          fill="#F59E0B"
+                        />
+                        <text
+                          x={0}
+                          y={5}
+                          textAnchor="middle"
+                          fill="#111827"
+                          fontSize="14"
+                          fontWeight="900"
+                          fontFamily="Outfit, system-ui, sans-serif"
+                        >
+                          ?
+                        </text>
+                      </g>
                     </g>
                   );
                 })}
-            </g>
-          )}
 
-          {/* Iconic Glossy Metallic Teardrop Pin Ludo Tokens */}
-          {positionedTokens.map((token) => {
-            const meta = PLAYER_COLOR_META[token.color];
-            const x = (token.col + 0.5 + token.offsetX) * CELL + token.shakeX;
-            const y = (token.row + 0.5 + token.offsetY) * CELL;
-            const shadowScale = Math.max(0.55, 1 - token.hopLift / 48);
-            const shadowOpacity = Math.max(0.16, 0.42 - token.hopLift / 65);
-            const finalScale = token.scale * token.scaleBoost;
+                {noMercyState.walls.map((wall) => {
+                  const coord = MAIN_TRACK[wall.trackIdx];
+                  if (!coord) return null;
+                  const cx = (coord[1] + 0.5) * CELL;
+                  const cy = (coord[0] + 0.5) * CELL;
+                  const wallMeta = PLAYER_COLOR_META[wall.ownerColor];
+                  return (
+                    <g
+                      key={wall.id}
+                      transform={`translate(${cx}, ${cy})`}
+                      className="pointer-events-none"
+                    >
+                      <rect
+                        x={-17}
+                        y={-17}
+                        width={34}
+                        height={34}
+                        rx={7}
+                        fill="rgba(15, 23, 42, 0.85)"
+                        stroke={wallMeta.fill}
+                        strokeWidth={2.8}
+                      />
+                      <line x1={-12} y1={-6} x2={12} y2={-6} stroke="#94A3B8" strokeWidth={2.2} />
+                      <line x1={-12} y1={2} x2={12} y2={2} stroke="#94A3B8" strokeWidth={2.2} />
+                      <line x1={-12} y1={10} x2={12} y2={10} stroke="#94A3B8" strokeWidth={2.2} />
+                      <circle
+                        cx={12}
+                        cy={-12}
+                        r={7.5}
+                        fill={wallMeta.fill}
+                        stroke="#0F172A"
+                        strokeWidth={1.5}
+                      />
+                      <text
+                        x={12}
+                        y={-8.5}
+                        textAnchor="middle"
+                        fill="#FFFFFF"
+                        fontSize="9"
+                        fontWeight="900"
+                      >
+                        {wall.turnsRemaining}
+                      </text>
+                    </g>
+                  );
+                })}
 
-            const isOuterTrackPin = token.step >= 0 && token.step <= 50;
-            const isEnemyTargetPin = Boolean(
-              activeTargeting?.stage === 'pick_enemy_pin' &&
-                token.color !== currentTurnColor &&
-                isOuterTrackPin &&
-                !noMercyState?.eliminated?.[token.color]
-            );
-            const isOwnSwapTargetPin = Boolean(
-              activeTargeting?.stage === 'pick_own_pin' &&
-                token.color === currentTurnColor &&
-                isOuterTrackPin
-            );
-            const isPowerTargetable = isEnemyTargetPin || isOwnSwapTargetPin;
-            const isPinClickable = token.isMovable || isPowerTargetable;
+                {activeTargeting?.stage === 'pick_track_tile' &&
+                  onNoMercyTrackSelect &&
+                  MAIN_TRACK.map(([r, c], idx) => {
+                    const disabledForWall =
+                      activeTargeting.powerId === 'blocker_wall' && SAFE_TRACK_INDICES.has(idx);
+                    if (disabledForWall) return null;
+                    const cx = (c + 0.5) * CELL;
+                    const cy = (r + 0.5) * CELL;
+                    return (
+                      <g
+                        key={`nm-target-tile-${idx}`}
+                        transform={`translate(${cx}, ${cy})`}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => onNoMercyTrackSelect(idx)}
+                      >
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={16}
+                          fill={
+                            activeTargeting.powerId === 'cluster_grenade'
+                              ? 'rgba(249,115,22,0.28)'
+                              : 'rgba(56,189,248,0.28)'
+                          }
+                          stroke={
+                            activeTargeting.powerId === 'cluster_grenade' ? '#F97316' : '#38BDF8'
+                          }
+                          strokeWidth={2.2}
+                          strokeDasharray="4 3"
+                          className="animate-nm-reticle"
+                        />
+                      </g>
+                    );
+                  })}
+              </g>
+            )}
 
-            const tokenFrozen = Boolean(noMercyState && (noMercyState.frozenTurns[token.color] || 0) > 0 && isOuterTrackPin);
-            const hasShieldBuff = Boolean(noMercyState && (noMercyState.shields[token.color] || 0) > 0 && isOuterTrackPin);
-            const hasDodgeBuff = Boolean(noMercyState && (noMercyState.dodges[token.color] || 0) > 0 && isOuterTrackPin);
+            {/* Iconic Glossy Metallic Teardrop Pin Ludo Tokens (animated directly via DOM refs at 60/120fps) */}
+            {positionedTokens.map((token) => {
+              const key = tokenKey(token.color, token.tokenIndex);
+              const meta = PLAYER_COLOR_META[token.color];
+              const x = (token.col + 0.5 + token.offsetX) * CELL;
+              const y = (token.row + 0.5 + token.offsetY) * CELL;
 
-            return (
-              <g
-                key={tokenKey(token.color, token.tokenIndex)}
-                transform={`translate(${x}, ${y}) scale(${finalScale})`}
-                style={{
-                  cursor: isPinClickable ? 'pointer' : 'default',
-                }}
-                onClick={() => {
-                  if (isPowerTargetable && onNoMercyPinSelect) {
-                    onNoMercyPinSelect(token.color, token.tokenIndex);
-                    return;
-                  }
-                  if (token.isMovable) {
-                    setHoveredTokenIdx(null);
-                    onSelectToken(token.tokenIndex);
-                  }
-                }}
-                onMouseEnter={() => {
-                  if (token.isMovable) setHoveredTokenIdx(token.tokenIndex);
-                }}
-                onMouseLeave={() => {
-                  if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
-                }}
-                onFocus={() => {
-                  if (token.isMovable) setHoveredTokenIdx(token.tokenIndex);
-                }}
-                onBlur={() => {
-                  if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
-                }}
-                role={isPinClickable ? 'button' : undefined}
-                tabIndex={isPinClickable ? 0 : undefined}
-                aria-label={`${meta.label} pawn ${token.tokenIndex + 1}${
-                  isPowerTargetable
-                    ? ' (tap to target power)'
-                    : token.isMovable
-                      ? ' (tap to move)'
-                      : ''
-                }`}
-                onKeyDown={(e: React.KeyboardEvent) => {
-                  if (!isPinClickable) return;
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
+              const isOuterTrackPin = token.step >= 0 && token.step <= 50;
+              const isEnemyTargetPin = Boolean(
+                activeTargeting?.stage === 'pick_enemy_pin' &&
+                  token.color !== currentTurnColor &&
+                  isOuterTrackPin &&
+                  !noMercyState?.eliminated?.[token.color]
+              );
+              const isOwnSwapTargetPin = Boolean(
+                activeTargeting?.stage === 'pick_own_pin' &&
+                  token.color === currentTurnColor &&
+                  isOuterTrackPin
+              );
+              const isPowerTargetable = isEnemyTargetPin || isOwnSwapTargetPin;
+              const isPinClickable = token.isMovable || isPowerTargetable;
+
+              const tokenFrozen = Boolean(
+                noMercyState && (noMercyState.frozenTurns[token.color] || 0) > 0 && isOuterTrackPin
+              );
+              const hasShieldBuff = Boolean(
+                noMercyState && (noMercyState.shields[token.color] || 0) > 0 && isOuterTrackPin
+              );
+              const hasDodgeBuff = Boolean(
+                noMercyState && (noMercyState.dodges[token.color] || 0) > 0 && isOuterTrackPin
+              );
+
+              const ensureHandle = (): TokenDomHandle => {
+                let h = tokenDomRefs.current.get(key);
+                if (!h) {
+                  h = { root: null, lift: null, shadow: null, baseRing: null };
+                  tokenDomRefs.current.set(key, h);
+                }
+                return h;
+              };
+
+              return (
+                <g
+                  key={key}
+                  ref={(el) => {
+                    ensureHandle().root = el;
+                  }}
+                  transform={`translate(${x}, ${y}) scale(${token.scale})`}
+                  style={{
+                    cursor: isPinClickable ? 'pointer' : 'default',
+                  }}
+                  onClick={() => {
                     if (isPowerTargetable && onNoMercyPinSelect) {
                       onNoMercyPinSelect(token.color, token.tokenIndex);
                       return;
@@ -1659,57 +1837,91 @@ export function LudoBoard({
                       setHoveredTokenIdx(null);
                       onSelectToken(token.tokenIndex);
                     }
-                  }
-                }}
-              >
-                {/* Generous touch target */}
-                {isPinClickable && <circle cx={0} cy={-8} r={29} fill="transparent" />}
+                  }}
+                  onMouseEnter={() => {
+                    if (token.isMovable) setHoveredTokenIdx(token.tokenIndex);
+                  }}
+                  onMouseLeave={() => {
+                    if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
+                  }}
+                  onFocus={() => {
+                    if (token.isMovable) setHoveredTokenIdx(token.tokenIndex);
+                  }}
+                  onBlur={() => {
+                    if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
+                  }}
+                  role={isPinClickable ? 'button' : undefined}
+                  tabIndex={isPinClickable ? 0 : undefined}
+                  aria-label={`${meta.label} pawn ${token.tokenIndex + 1}${
+                    isPowerTargetable
+                      ? ' (tap to target power)'
+                      : token.isMovable
+                        ? ' (tap to move)'
+                        : ''
+                  }`}
+                  onKeyDown={(e: React.KeyboardEvent) => {
+                    if (!isPinClickable) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (isPowerTargetable && onNoMercyPinSelect) {
+                        onNoMercyPinSelect(token.color, token.tokenIndex);
+                        return;
+                      }
+                      if (token.isMovable) {
+                        setHoveredTokenIdx(null);
+                        onSelectToken(token.tokenIndex);
+                      }
+                    }
+                  }}
+                >
+                  {isPinClickable && <circle cx={0} cy={-8} r={29} fill="transparent" />}
 
-                {/* Interactive No Mercy Power Target Reticle */}
-                {isPowerTargetable && (
-                  <g className="animate-nm-reticle">
-                    <circle
-                      cx={0}
-                      cy={-14}
-                      r={24}
-                      fill={isEnemyTargetPin ? 'rgba(244,63,94,0.22)' : 'rgba(217,70,239,0.22)'}
-                      stroke={isEnemyTargetPin ? '#F43F5E' : '#E879F9'}
-                      strokeWidth={3}
-                      strokeDasharray="5 3"
-                    />
-                    <line x1={-28} y1={-14} x2={-18} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
-                    <line x1={18} y1={-14} x2={28} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
-                  </g>
-                )}
+                  {isPowerTargetable && (
+                    <g className="animate-nm-reticle">
+                      <circle
+                        cx={0}
+                        cy={-14}
+                        r={24}
+                        fill={isEnemyTargetPin ? 'rgba(244,63,94,0.22)' : 'rgba(217,70,239,0.22)'}
+                        stroke={isEnemyTargetPin ? '#F43F5E' : '#E879F9'}
+                        strokeWidth={3}
+                        strokeDasharray="5 3"
+                      />
+                      <line x1={-28} y1={-14} x2={-18} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
+                      <line x1={18} y1={-14} x2={28} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
+                    </g>
+                  )}
 
-                {/* Bright pulsing golden ring beneath movable pawns */}
-                {token.isMovable && !activeTargeting && (
-                  <g transform="translate(0, 8)">
-                    <ellipse
-                      cx={0}
-                      cy={0}
-                      rx={20}
-                      ry={13}
-                      fill="rgba(255, 212, 38, 0.36)"
-                      stroke="#FF9900"
-                      strokeWidth={3.4}
-                      className="animate-token-ready"
-                    />
-                  </g>
-                )}
+                  {token.isMovable && !activeTargeting && (
+                    <g transform="translate(0, 8)">
+                      <ellipse
+                        cx={0}
+                        cy={0}
+                        rx={20}
+                        ry={13}
+                        fill="rgba(255, 212, 38, 0.36)"
+                        stroke="#FF9900"
+                        strokeWidth={3.4}
+                        className="animate-token-ready"
+                      />
+                    </g>
+                  )}
 
-                {/* Grounded dark contact shadow */}
-                <ellipse
-                  cx={0}
-                  cy={10.5}
-                  rx={14.5 * shadowScale}
-                  ry={6.2 * shadowScale}
-                  fill={`rgba(12, 20, 45, ${shadowOpacity.toFixed(2)})`}
-                />
-
-                {/* Grounded colored concentric base ring */}
-                {token.hopLift < 2 && (
                   <ellipse
+                    ref={(el) => {
+                      ensureHandle().shadow = el;
+                    }}
+                    cx={0}
+                    cy={10.5}
+                    rx={14.5}
+                    ry={6.2}
+                    fill="rgba(12, 20, 45, 0.42)"
+                  />
+
+                  <ellipse
+                    ref={(el) => {
+                      ensureHandle().baseRing = el;
+                    }}
                     cx={0}
                     cy={8.5}
                     rx={12.2}
@@ -1717,118 +1929,120 @@ export function LudoBoard({
                     fill="none"
                     stroke={meta.dark}
                     strokeWidth={2.4}
-                    opacity={0.75}
+                    style={{ opacity: 0.75 }}
                   />
-                )}
 
-                {/* Larger Glossy Teardrop Map-Pin Token (lifts vertically on hops) */}
-                <g transform={`translate(0, ${-token.hopLift})`}>
-                  <g className={token.isMovable && !activeTargeting ? 'animate-pawn-ready' : undefined}>
-                    {/* Floating golden downward pointer arrow over movable pawns */}
-                    {token.isMovable && !activeTargeting && (
-                      <g transform="translate(0, -40)" className="animate-turn-drop">
-                        <path
-                          d="M -7 -7 L 7 -7 L 0 2.5 Z"
-                          fill="#FFE033"
-                          stroke="#8A4B00"
-                          strokeWidth={1.8}
-                          strokeLinejoin="round"
+                  <g
+                    ref={(el) => {
+                      ensureHandle().lift = el;
+                    }}
+                    transform="translate(0, 0)"
+                  >
+                    <g
+                      className={
+                        token.isMovable && !activeTargeting ? 'animate-pawn-ready' : undefined
+                      }
+                    >
+                      {token.isMovable && !activeTargeting && (
+                        <g transform="translate(0, -40)" className="animate-turn-drop">
+                          <path
+                            d="M -7 -7 L 7 -7 L 0 2.5 Z"
+                            fill="#FFE033"
+                            stroke="#8A4B00"
+                            strokeWidth={1.8}
+                            strokeLinejoin="round"
+                          />
+                        </g>
+                      )}
+
+                      <path
+                        d="M 0 9.5 C -4.8 2.2 -15.6 -6.8 -15.6 -16.4 C -15.6 -25.4 -8.6 -32.2 0 -32.2 C 8.6 -32.2 15.6 -25.4 15.6 -16.4 C 15.6 -6.8 4.8 2.2 0 9.5 Z"
+                        fill="url(#pin-shell-metal)"
+                        stroke="#111827"
+                        strokeWidth={2.3}
+                        strokeLinejoin="round"
+                      />
+
+                      <path
+                        d="M 0 5.5 C -3.6 -0.8 -12.6 -8.4 -12.6 -16.4 C -12.6 -23.6 -6.9 -29.2 0 -29.2 C 6.9 -29.2 12.6 -23.6 12.6 -16.4 C 12.6 -8.4 3.6 -0.8 0 5.5 Z"
+                        fill="none"
+                        stroke="#FFFFFF"
+                        strokeWidth={1.6}
+                      />
+
+                      <circle
+                        cx={0}
+                        cy={-16.6}
+                        r={9.8}
+                        fill={`url(#pin-jewel-${token.color})`}
+                        stroke={meta.dark}
+                        strokeWidth={1.8}
+                      />
+
+                      <PinSkinEmblem
+                        pinSkinId={seatCosmetics?.[token.color]?.pinSkin}
+                        cx={0}
+                        cy={-16.6}
+                      />
+
+                      {(!FEATURE_FLAGS.HERO_FX_PHASE_1 ||
+                        !seatCosmetics?.[token.color]?.pinSkin ||
+                        seatCosmetics?.[token.color]?.pinSkin === 'pin_classic') && (
+                        <ellipse
+                          cx={-3.3}
+                          cy={-20.1}
+                          rx={3.4}
+                          ry={2}
+                          transform="rotate(-30 -3.3 -20.1)"
+                          fill="#FFFFFF"
+                          opacity={0.94}
                         />
-                      </g>
-                    )}
+                      )}
 
-                    {/* Larger bright metallic pearl-white teardrop silhouette (~22% bigger) */}
-                    <path
-                      d="M 0 9.5 C -4.8 2.2 -15.6 -6.8 -15.6 -16.4 C -15.6 -25.4 -8.6 -32.2 0 -32.2 C 8.6 -32.2 15.6 -25.4 15.6 -16.4 C 15.6 -6.8 4.8 2.2 0 9.5 Z"
-                      fill="url(#pin-shell-metal)"
-                      stroke="#111827"
-                      strokeWidth={2.3}
-                      strokeLinejoin="round"
-                    />
+                      {(hasShieldBuff || hasDodgeBuff) && (
+                        <circle
+                          cx={0}
+                          cy={-16.6}
+                          r={17}
+                          fill="none"
+                          stroke={hasDodgeBuff ? '#2DD4BF' : '#38BDF8'}
+                          strokeWidth={2.4}
+                          strokeDasharray={hasDodgeBuff ? '4 3' : undefined}
+                        />
+                      )}
+                      {tokenFrozen && (
+                        <polygon
+                          points="0,-34 15,-16 0,2 -15,-16"
+                          fill="rgba(56,189,248,0.28)"
+                          stroke="#67E8F9"
+                          strokeWidth={2}
+                        />
+                      )}
 
-                    {/* Crisp inner white highlight rim */}
-                    <path
-                      d="M 0 5.5 C -3.6 -0.8 -12.6 -8.4 -12.6 -16.4 C -12.6 -23.6 -6.9 -29.2 0 -29.2 C 6.9 -29.2 12.6 -23.6 12.6 -16.4 C 12.6 -8.4 3.6 -0.8 0 5.5 Z"
-                      fill="none"
-                      stroke="#FFFFFF"
-                      strokeWidth={1.6}
-                    />
-
-                    {/* Larger vivid jewel-colored center orb */}
-                    <circle
-                      cx={0}
-                      cy={-16.6}
-                      r={9.8}
-                      fill={`url(#pin-jewel-${token.color})`}
-                      stroke={meta.dark}
-                      strokeWidth={1.8}
-                    />
-
-                    {/* Phase 1 Optional Hero Pin Skin Crest */}
-                    <PinSkinEmblem pinSkinId={seatCosmetics?.[token.color]?.pinSkin} cx={0} cy={-16.6} />
-
-                    {/* Crisp glossy top-left specular gleam (classic skin only so emblems stay crisp) */}
-                    {(!FEATURE_FLAGS.HERO_FX_PHASE_1 ||
-                      !seatCosmetics?.[token.color]?.pinSkin ||
-                      seatCosmetics?.[token.color]?.pinSkin === 'pin_classic') && (
-                      <ellipse
-                        cx={-3.3}
-                        cy={-20.1}
-                        rx={3.4}
-                        ry={2}
-                        transform="rotate(-30 -3.3 -20.1)"
-                        fill="#FFFFFF"
-                        opacity={0.94}
-                      />
-                    )}
-
-                    {/* No Mercy Active Defense / Frozen Auras */}
-                    {(hasShieldBuff || hasDodgeBuff) && (
-                      <circle
-                        cx={0}
-                        cy={-16.6}
-                        r={17}
-                        fill="none"
-                        stroke={hasDodgeBuff ? '#2DD4BF' : '#38BDF8'}
-                        strokeWidth={2.4}
-                        strokeDasharray={hasDodgeBuff ? '4 3' : undefined}
-                      />
-                    )}
-                    {tokenFrozen && (
-                      <polygon
-                        points="0,-34 15,-16 0,2 -15,-16"
-                        fill="rgba(56,189,248,0.28)"
-                        stroke="#67E8F9"
-                        strokeWidth={2}
-                      />
-                    )}
-
-                    {/* Retreat dizzy ring when captured */}
-                    {token.isRetreating && (
-                      <circle
-                        cx={0}
-                        cy={-16.6}
-                        r={13.8}
-                        fill="none"
-                        stroke="#FFE033"
-                        strokeWidth={2.5}
-                        strokeDasharray="4 3"
-                      />
-                    )}
+                      {token.isRetreating && (
+                        <circle
+                          cx={0}
+                          cy={-16.6}
+                          r={13.8}
+                          fill="none"
+                          stroke="#FFE033"
+                          strokeWidth={2.5}
+                          strokeDasharray="4 3"
+                        />
+                      )}
+                    </g>
                   </g>
                 </g>
-              </g>
-            );
-          })}
+              );
+            })}
 
-          {/* Creative Cel-Shaded No Mercy Power FX Layer (strict auto-expire) */}
-          {nmFxActive && <NoMercyBoardFx fx={nmFxActive} />}
-        </svg>
-        {FEATURE_FLAGS.HERO_FX_PHASE_1 && (
-          <HeroFxCanvasOverlay ref={fxCanvasRef} logicalWidth={600} logicalHeight={600} />
-        )}
+            {nmFxActive && <NoMercyBoardFx fx={nmFxActive} />}
+          </svg>
+          {FEATURE_FLAGS.HERO_FX_PHASE_1 && (
+            <HeroFxCanvasOverlay ref={fxCanvasRef} logicalWidth={600} logicalHeight={600} />
+          )}
         </div>
       </div>
     </div>
   );
-}
+});

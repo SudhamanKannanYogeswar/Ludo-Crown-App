@@ -109,11 +109,43 @@ interface MiniArc {
   maxAge: number;
 }
 
-const MAX_PARTICLES = 420;
+const MAX_PARTICLES = 180;
+
+const glowSpriteCache = new Map<string, HTMLCanvasElement>();
+
+function getGlowSprite(color: string, coreColor: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${coreColor}|${color}`;
+  const cached = glowSpriteCache.get(key);
+  if (cached) return cached;
+
+  const size = 32;
+  const half = size / 2;
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const octx = off.getContext('2d');
+  if (!octx) return null;
+
+  const grad = octx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0, coreColor);
+  grad.addColorStop(0.45, color);
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  octx.fillStyle = grad;
+  octx.fillRect(0, 0, size, size);
+
+  if (glowSpriteCache.size > 48) {
+    const firstKey = glowSpriteCache.keys().next().value;
+    if (firstKey) glowSpriteCache.delete(firstKey);
+  }
+  glowSpriteCache.set(key, off);
+  return off;
+}
 
 export const HeroFxCanvasOverlay = forwardRef<HeroFxCanvasHandle, HeroFxCanvasOverlayProps>(
   function HeroFxCanvasOverlay({ logicalWidth, logicalHeight, className = '' }, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const canvasSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
     const rafRef = useRef<number | null>(null);
     const lastTsRef = useRef<number>(0);
 
@@ -122,6 +154,23 @@ export const HeroFxCanvasOverlay = forwardRef<HeroFxCanvasHandle, HeroFxCanvasOv
     const shockwavesRef = useRef<Shockwave[]>([]);
     const flashesRef = useRef<Flash[]>([]);
     const arcsRef = useRef<MiniArc[]>([]);
+
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const syncSize = () => {
+        const rect = canvas.getBoundingClientRect();
+        canvasSizeRef.current = { width: rect.width, height: rect.height };
+      };
+      syncSize();
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(syncSize);
+        ro.observe(canvas);
+        return () => ro.disconnect();
+      }
+      window.addEventListener('resize', syncSize);
+      return () => window.removeEventListener('resize', syncSize);
+    }, []);
 
     const pushParticle = (p: Particle) => {
       const list = particlesRef.current;
@@ -178,15 +227,21 @@ export const HeroFxCanvasOverlay = forwardRef<HeroFxCanvasHandle, HeroFxCanvasOv
           return;
         }
 
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) {
+        let { width: rectW, height: rectH } = canvasSizeRef.current;
+        if (rectW <= 0 || rectH <= 0) {
+          const measured = canvas.getBoundingClientRect();
+          rectW = measured.width;
+          rectH = measured.height;
+          canvasSizeRef.current = { width: rectW, height: rectH };
+        }
+        if (rectW <= 0 || rectH <= 0) {
           rafRef.current = requestAnimationFrame(tick);
           return;
         }
 
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const targetW = Math.max(1, Math.round(rect.width * dpr));
-        const targetH = Math.max(1, Math.round(rect.height * dpr));
+        const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+        const targetW = Math.max(1, Math.round(rectW * dpr));
+        const targetH = Math.max(1, Math.round(rectH * dpr));
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
@@ -202,9 +257,9 @@ export const HeroFxCanvasOverlay = forwardRef<HeroFxCanvasHandle, HeroFxCanvasOv
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
         // Exact SVG preserveAspectRatio="xMidYMid meet" transform mapping
-        const scale = Math.min(rect.width / logicalWidth, rect.height / logicalHeight);
-        const offsetX = (rect.width - logicalWidth * scale) / 2;
-        const offsetY = (rect.height - logicalHeight * scale) / 2;
+        const scale = Math.min(rectW / logicalWidth, rectH / logicalHeight);
+        const offsetX = (rectW - logicalWidth * scale) / 2;
+        const offsetY = (rectH - logicalHeight * scale) / 2;
         ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offsetX, dpr * offsetY);
 
         // 1) Update & draw persistent tile emitters (scorches, burning fire beds, portal rifts, static fields)
@@ -450,7 +505,7 @@ export const HeroFxCanvasOverlay = forwardRef<HeroFxCanvasHandle, HeroFxCanvasOv
         }
         ctx.restore();
 
-        // Pass B: Additive light particles (fire, sparks, plasma, embers)
+        // Pass B: Additive light particles via cached glow sprite stamps (zero per-particle gradient allocations!)
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         for (const p of nextParticles) {
@@ -460,15 +515,16 @@ export const HeroFxCanvasOverlay = forwardRef<HeroFxCanvasHandle, HeroFxCanvasOv
           const alpha = (1 - t) * (1 - t * 0.35);
           if (r <= 0.2 || alpha <= 0.01) continue;
 
-          const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-          grad.addColorStop(0, p.coreColor || '#FFFFFF');
-          grad.addColorStop(0.45, p.color);
-          grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
           ctx.globalAlpha = alpha;
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-          ctx.fill();
+          const sprite = getGlowSprite(p.color, p.coreColor || '#FFFFFF');
+          if (sprite) {
+            ctx.drawImage(sprite, p.x - r, p.y - r, r * 2, r * 2);
+          } else {
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
         ctx.restore();
 

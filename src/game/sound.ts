@@ -337,6 +337,73 @@ class TabletopAudio {
       osc.stop(now + i * 0.05 + 0.2);
     });
   }
+
+  public playTauntSound(
+    id: 'nice' | 'love' | 'hehe' | 'haha' | 'whoa' | 'sigh' | 'sweat' | 'hug'
+  ) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const tone = (
+      type: OscillatorType,
+      f1: number,
+      f2: number,
+      offset: number,
+      dur: number,
+      vol = 0.075
+    ) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f1, now + offset);
+      if (f2 !== f1) {
+        osc.frequency.exponentialRampToValueAtTime(f2, now + offset + dur);
+      }
+      gain.gain.setValueAtTime(vol, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur + 0.02);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.03);
+    };
+
+    switch (id) {
+      case 'nice':
+        tone('triangle', 587.33, 587.33, 0, 0.09, 0.08);
+        tone('triangle', 880, 1046.5, 0.08, 0.16, 0.085);
+        break;
+      case 'love':
+        tone('sine', 523.25, 659.25, 0, 0.14, 0.07);
+        tone('sine', 659.25, 987.77, 0.09, 0.2, 0.075);
+        break;
+      case 'hehe':
+        tone('triangle', 540, 680, 0, 0.07, 0.075);
+        tone('triangle', 600, 760, 0.085, 0.07, 0.075);
+        tone('triangle', 660, 820, 0.17, 0.08, 0.07);
+        break;
+      case 'haha':
+        tone('triangle', 620, 480, 0, 0.07, 0.085);
+        tone('triangle', 680, 520, 0.09, 0.07, 0.085);
+        tone('triangle', 740, 560, 0.18, 0.09, 0.085);
+        break;
+      case 'whoa':
+        tone('sine', 330, 880, 0, 0.18, 0.085);
+        tone('triangle', 880, 740, 0.16, 0.09, 0.055);
+        break;
+      case 'sigh':
+        tone('sine', 420, 210, 0, 0.3, 0.075);
+        break;
+      case 'sweat':
+        tone('sine', 560, 320, 0, 0.13, 0.07);
+        tone('sine', 360, 440, 0.12, 0.11, 0.06);
+        break;
+      case 'hug':
+        tone('sine', 440, 440, 0, 0.16, 0.065);
+        tone('sine', 554.37, 659.25, 0.08, 0.22, 0.07);
+        break;
+    }
+  }
 }
 
 export const tabletopAudio = new TabletopAudio();

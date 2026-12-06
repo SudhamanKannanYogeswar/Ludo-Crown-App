@@ -407,6 +407,35 @@ export function isSeatFinished(seat: RoomSeat, tokens: TokenPositions): boolean 
   return typeof seat.finishRank === 'number' || isColorFinished(tokens, seat.color);
 }
 
+export function isSeatEliminated(
+  seat: RoomSeat,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+): boolean {
+  return Boolean(eliminatedColors?.[seat.color]);
+}
+
+export function isSeatContending(
+  seat: RoomSeat,
+  tokens: TokenPositions,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+): boolean {
+  if (seat.forfeited) return false;
+  if (isSeatEliminated(seat, eliminatedColors)) return false;
+  if (isSeatFinished(seat, tokens)) return false;
+  return true;
+}
+
+export function shouldMatchBeCompleted(
+  seats: RoomSeat[],
+  tokens: TokenPositions,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+): boolean {
+  if (seats.length === 0) return true;
+  const contendingSeats = seats.filter((s) => isSeatContending(s, tokens, eliminatedColors));
+  const contendingHumans = contendingSeats.filter((s) => !s.isBot);
+  return contendingSeats.length <= 1 || contendingHumans.length === 0;
+}
+
 export function computeSeatProgressScore(tokens: TokenPositions, color: PlayerColor): number {
   let finishedCount = 0;
   let stepSum = 0;
@@ -422,31 +451,162 @@ export function computeSeatProgressScore(tokens: TokenPositions, color: PlayerCo
 }
 
 /**
- * Finds the next seat index after `fromIndex` that has not yet finished all 4 tokens.
+ * Finds the next seat index after `fromIndex` that is still contending (not finished, not eliminated, not forfeited).
  */
 export function findNextActiveTurnIndex(
   seats: RoomSeat[],
   tokens: TokenPositions,
-  fromIndex: number
+  fromIndex: number,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
 ): number {
   if (seats.length === 0) return 0;
   for (let offset = 1; offset <= seats.length; offset++) {
     const idx = (fromIndex + offset) % seats.length;
-    if (!isSeatFinished(seats[idx], tokens)) {
+    if (isSeatContending(seats[idx], tokens, eliminatedColors)) {
+      return idx;
+    }
+  }
+  for (let offset = 1; offset <= seats.length; offset++) {
+    const idx = (fromIndex + offset) % seats.length;
+    if (!isSeatFinished(seats[idx], tokens) && !isSeatEliminated(seats[idx], eliminatedColors)) {
       return idx;
     }
   }
   return (fromIndex + 1) % seats.length;
 }
 
+export interface FinalizeMatchStandingsResult {
+  finalSeats: RoomSeat[];
+  seatsChanged: boolean;
+  winnerColor: string;
+  winnerUid: string;
+  winnerName: string;
+}
+
+/**
+ * Deterministically assigns final podium ranks to all remaining unranked seats
+ * while preserving any already-earned finishRank values (#1, #2, etc.).
+ */
+export function finalizeMatchStandings(params: {
+  seats: RoomSeat[];
+  tokens: TokenPositions;
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>;
+  scores?: Partial<Record<PlayerColor, number>>;
+  existingWinnerColor?: string;
+  existingWinnerUid?: string;
+  existingWinnerName?: string;
+  preferredChampion?: RoomSeat;
+}): FinalizeMatchStandingsResult {
+  const {
+    seats,
+    tokens,
+    eliminatedColors,
+    scores,
+    existingWinnerColor = '',
+    existingWinnerUid = '',
+    existingWinnerName = '',
+    preferredChampion,
+  } = params;
+
+  let nextRank =
+    seats.reduce(
+      (max, s) => (typeof s.finishRank === 'number' && s.finishRank > max ? s.finishRank : max),
+      0
+    ) + 1;
+
+  // First ensure any seat whose 4 tokens are already at 56 without a finishRank gets ranked ahead of incomplete seats
+  const unrankedSeats = seats.filter((s) => typeof s.finishRank !== 'number');
+
+  const orderedUnranked = [...unrankedSeats].sort((a, b) => {
+    const aDone = isColorFinished(tokens, a.color) ? 0 : 1;
+    const bDone = isColorFinished(tokens, b.color) ? 0 : 1;
+    if (aDone !== bDone) return aDone - bDone;
+
+    if (preferredChampion) {
+      const aPref = a.uid === preferredChampion.uid && a.color === preferredChampion.color ? 0 : 1;
+      const bPref = b.uid === preferredChampion.uid && b.color === preferredChampion.color ? 0 : 1;
+      if (aPref !== bPref) return aPref - bPref;
+    }
+
+    // Active contenders rank ahead of KO'd/eliminated seats, and forfeited seats rank last
+    const aStatusTier = a.forfeited ? 2 : isSeatEliminated(a, eliminatedColors) ? 1 : 0;
+    const bStatusTier = b.forfeited ? 2 : isSeatEliminated(b, eliminatedColors) ? 1 : 0;
+    if (aStatusTier !== bStatusTier) return aStatusTier - bStatusTier;
+
+    const aScore = scores?.[a.color] ?? 0;
+    const bScore = scores?.[b.color] ?? 0;
+    if (aScore !== bScore) return bScore - aScore;
+
+    return computeSeatProgressScore(tokens, b.color) - computeSeatProgressScore(tokens, a.color);
+  });
+
+  const assignedRankMap = new Map<string, number>();
+  for (const s of orderedUnranked) {
+    assignedRankMap.set(`${s.uid}:${s.color}`, nextRank);
+    nextRank += 1;
+  }
+
+  const finalSeats = seats.map((s) => {
+    const assigned = assignedRankMap.get(`${s.uid}:${s.color}`);
+    if (assigned !== undefined) {
+      const finishedViaAutoPlay =
+        !s.isBot && Boolean(s.completedWithAutoPlay || s.autoPlay || s.away || s.forfeited);
+      return {
+        ...s,
+        finishRank: assigned,
+        completedWithAutoPlay: finishedViaAutoPlay,
+        away: false,
+        autoPlay: false,
+        dryRolls: 0,
+        timedOutCurrentTurn: false,
+      };
+    }
+    if (s.away || s.autoPlay || s.timedOutCurrentTurn) {
+      return {
+        ...s,
+        away: false,
+        autoPlay: false,
+        timedOutCurrentTurn: false,
+      };
+    }
+    return s;
+  });
+
+  const seatsChanged = finalSeats.some((s, idx) => s !== seats[idx]);
+  const firstPlaceSeat = finalSeats.find((s) => s.finishRank === 1) || preferredChampion || finalSeats[0];
+
+  const winnerColor = existingWinnerColor || firstPlaceSeat?.color || '';
+  const winnerUid = existingWinnerUid || firstPlaceSeat?.uid || '';
+  const winnerName = existingWinnerName || firstPlaceSeat?.name || '';
+
+  return {
+    finalSeats,
+    seatsChanged,
+    winnerColor,
+    winnerUid,
+    winnerName,
+  };
+}
+
 export function buildFinalStandings(
   seats: RoomSeat[],
-  tokens: TokenPositions
+  tokens: TokenPositions,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>,
+  scores?: Partial<Record<PlayerColor, number>>
 ): FinalStandingEntry[] {
   const sorted = [...seats].sort((a, b) => {
     const aRank = typeof a.finishRank === 'number' ? a.finishRank : Number.POSITIVE_INFINITY;
     const bRank = typeof b.finishRank === 'number' ? b.finishRank : Number.POSITIVE_INFINITY;
     if (aRank !== bRank) return aRank - bRank;
+
+    const aStatusTier = a.forfeited ? 2 : isSeatEliminated(a, eliminatedColors) ? 1 : 0;
+    const bStatusTier = b.forfeited ? 2 : isSeatEliminated(b, eliminatedColors) ? 1 : 0;
+    if (aStatusTier !== bStatusTier) return aStatusTier - bStatusTier;
+
+    const aScore = scores?.[a.color] ?? 0;
+    const bScore = scores?.[b.color] ?? 0;
+    if (aScore !== bScore) return bScore - aScore;
+
     return computeSeatProgressScore(tokens, b.color) - computeSeatProgressScore(tokens, a.color);
   });
 
@@ -477,7 +637,7 @@ export interface MultiFinishResolution {
 
 /**
  * Resolves multi-player podium finishes so the match continues until all real (non-bot)
- * players complete it (or only 1 active seat remains on the board).
+ * contending players complete/exit/are eliminated (or only 1 contending seat remains on the board).
  */
 export function resolveSeatFinishState(params: {
   seats: RoomSeat[];
@@ -491,6 +651,8 @@ export function resolveSeatFinishState(params: {
   existingWinnerUid: string;
   existingWinnerName?: string;
   actorUsedAutoPlay?: boolean;
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>;
+  scores?: Partial<Record<PlayerColor, number>>;
 }): MultiFinishResolution {
   const {
     seats,
@@ -504,6 +666,8 @@ export function resolveSeatFinishState(params: {
     existingWinnerUid,
     existingWinnerName,
     actorUsedAutoPlay = false,
+    eliminatedColors,
+    scores,
   } = params;
 
   const actorJustFinished =
@@ -537,59 +701,42 @@ export function resolveSeatFinishState(params: {
     return s;
   });
 
-  const remainingSeats = updatedSeats.filter((s) => !isSeatFinished(s, nextTokens));
-  const remainingHumans = remainingSeats.filter((s) => !s.isBot && !s.forfeited);
-  const matchCompleted = remainingSeats.length <= 1 || remainingHumans.length === 0;
+  const matchCompleted = shouldMatchBeCompleted(updatedSeats, nextTokens, eliminatedColors);
 
-  if (matchCompleted && remainingSeats.length > 0) {
-    // Assign final ranks to remaining unfinished seats (non-forfeited ordered by progress first, forfeited last)
-    const orderedRemaining = [...remainingSeats].sort((a, b) => {
-      const aForf = a.forfeited ? 1 : 0;
-      const bForf = b.forfeited ? 1 : 0;
-      if (aForf !== bForf) return aForf - bForf;
-      return (
-        computeSeatProgressScore(nextTokens, b.color) -
-        computeSeatProgressScore(nextTokens, a.color)
-      );
+  let winnerColor = existingWinnerColor;
+  let winnerUid = existingWinnerUid;
+  let winnerName = existingWinnerName || '';
+
+  if (matchCompleted) {
+    const finalized = finalizeMatchStandings({
+      seats: updatedSeats,
+      tokens: nextTokens,
+      eliminatedColors,
+      scores,
+      existingWinnerColor,
+      existingWinnerUid,
+      existingWinnerName,
     });
-    const assignedRankMap = new Map<string, number>();
-    for (const s of orderedRemaining) {
-      assignedRankMap.set(`${s.uid}:${s.color}`, nextRank);
-      nextRank += 1;
-    }
-    updatedSeats = updatedSeats.map((s) => {
-      const assigned = assignedRankMap.get(`${s.uid}:${s.color}`);
-      if (assigned !== undefined) {
-        const finishedViaAutoPlay =
-          !s.isBot && Boolean(s.completedWithAutoPlay || s.autoPlay || s.away || s.forfeited);
-        return {
-          ...s,
-          finishRank: assigned,
-          completedWithAutoPlay: finishedViaAutoPlay,
-          away: false,
-          autoPlay: false,
-          dryRolls: 0,
-        };
-      }
-      return s;
-    });
+    updatedSeats = finalized.finalSeats;
+    winnerColor = finalized.winnerColor;
+    winnerUid = finalized.winnerUid;
+    winnerName = finalized.winnerName;
+  } else {
+    const firstPlaceSeat =
+      updatedSeats.find((s) => s.finishRank === 1) ||
+      (actorJustFinished && actorFinishRank === 1 ? actorSeat : undefined);
+    winnerColor = existingWinnerColor || firstPlaceSeat?.color || '';
+    winnerUid = existingWinnerUid || firstPlaceSeat?.uid || '';
+    winnerName = existingWinnerName || firstPlaceSeat?.name || '';
   }
 
   const seatsChanged = updatedSeats.some((s, idx) => s !== seats[idx]);
-
-  const firstPlaceSeat =
-    updatedSeats.find((s) => s.finishRank === 1) ||
-    (actorJustFinished && actorFinishRank === 1 ? actorSeat : undefined);
-
-  const winnerColor = existingWinnerColor || firstPlaceSeat?.color || '';
-  const winnerUid = existingWinnerUid || firstPlaceSeat?.uid || '';
-  const winnerName = existingWinnerName || firstPlaceSeat?.name || '';
 
   const nextTurnIndex = matchCompleted
     ? turnIndex
     : bonusTurn && !actorJustFinished
       ? turnIndex
-      : findNextActiveTurnIndex(updatedSeats, nextTokens, turnIndex);
+      : findNextActiveTurnIndex(updatedSeats, nextTokens, turnIndex, eliminatedColors);
 
   let actionText = baseActionText;
   if (actorJustFinished && actorFinishRank !== null) {
@@ -604,6 +751,8 @@ export function resolveSeatFinishState(params: {
     } else {
       actionText = `${actorDisplayName} finished ${rankLabel}! Match continues for remaining players.`;
     }
+  } else if (matchCompleted) {
+    actionText = `${baseActionText} Match complete!`.trim();
   }
 
   return {

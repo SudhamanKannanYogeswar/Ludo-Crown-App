@@ -657,6 +657,128 @@
   animation: nm-hint-pulse 1.5s ease-in-out infinite;
 }
 
+/* Cute Taunt Emoticon Sticker Animations (GPU transform/opacity only) */
+@keyframes taunt-stage {
+  0% { transform: scale(0.32) translateY(14px) rotate(-6deg); opacity: 0; }
+  14% { transform: scale(1.12) translateY(-4px) rotate(3deg); opacity: 1; }
+  22% { transform: scale(0.96) translateY(0px) rotate(-1.5deg); opacity: 1; }
+  29% { transform: scale(1) translateY(0px) rotate(0deg); opacity: 1; }
+  84% { transform: scale(1) translateY(-2px) rotate(0deg); opacity: 1; }
+  100% { transform: scale(0.76) translateY(-16px) rotate(2deg); opacity: 0; }
+}
+
+@keyframes taunt-bob {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-3.5px) scale(1.03); }
+}
+
+@keyframes taunt-thumb {
+  0%, 100% { transform: rotate(0deg) translateY(0px); }
+  35% { transform: rotate(-10deg) translateY(-3px); }
+  70% { transform: rotate(5deg) translateY(1px); }
+}
+
+@keyframes taunt-twinkle {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+@keyframes taunt-float-up {
+  0%, 100% { transform: translateY(0px) scale(1); opacity: 1; }
+  50% { transform: translateY(-5px) scale(1.08); opacity: 0.88; }
+}
+
+@keyframes taunt-heartbeat {
+  0%, 100% { transform: scale(1); }
+  25% { transform: scale(1.14); }
+  45% { transform: scale(0.96); }
+  65% { transform: scale(1.1); }
+}
+
+@keyframes taunt-giggle {
+  0%, 100% { transform: rotate(0deg) translateY(0px); }
+  25% { transform: rotate(-5deg) translateY(-3px); }
+  50% { transform: rotate(5deg) translateY(-1px); }
+  75% { transform: rotate(-4deg) translateY(-3px); }
+}
+
+@keyframes taunt-rofl {
+  0%, 100% { transform: rotate(-7deg) translateY(0px) scale(1); }
+  25% { transform: rotate(7deg) translateY(-4px) scale(1.05); }
+  50% { transform: rotate(-6deg) translateY(-1px) scale(1.02); }
+  75% { transform: rotate(6deg) translateY(-4px) scale(1.05); }
+}
+
+@keyframes taunt-shock {
+  0%, 100% { transform: translateX(0px) scale(1); }
+  20% { transform: translateX(-2.5px) scale(1.06); }
+  40% { transform: translateX(2.5px) scale(1.04); }
+  60% { transform: translateX(-2px) scale(1.05); }
+  80% { transform: translateX(2px) scale(1.02); }
+}
+
+@keyframes taunt-sigh {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(3.5px) rotate(-4deg); }
+}
+
+@keyframes taunt-shiver {
+  0%, 100% { transform: translateX(0px); }
+  25% { transform: translateX(-1.8px); }
+  75% { transform: translateX(1.8px); }
+}
+
+@keyframes taunt-sweat-drop {
+  0%, 100% { transform: translateY(0px); opacity: 1; }
+  70% { transform: translateY(4px); opacity: 0.9; }
+}
+
+@keyframes taunt-hug {
+  0%, 100% { transform: scaleX(1) scaleY(1); }
+  50% { transform: scaleX(0.94) scaleY(1.05); }
+}
+
+.animate-taunt-stage {
+  animation: taunt-stage 2650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+.animate-taunt-bob {
+  animation: taunt-bob 720ms ease-in-out infinite;
+}
+.animate-taunt-thumb {
+  animation: taunt-thumb 580ms ease-in-out infinite;
+}
+.animate-taunt-twinkle {
+  animation: taunt-twinkle 640ms ease-in-out infinite;
+}
+.animate-taunt-float-up {
+  animation: taunt-float-up 820ms ease-in-out infinite;
+}
+.animate-taunt-heartbeat {
+  animation: taunt-heartbeat 740ms ease-in-out infinite;
+}
+.animate-taunt-giggle {
+  animation: taunt-giggle 480ms ease-in-out infinite;
+}
+.animate-taunt-rofl {
+  animation: taunt-rofl 440ms ease-in-out infinite;
+}
+.animate-taunt-shock {
+  animation: taunt-shock 420ms ease-in-out infinite;
+}
+.animate-taunt-sigh {
+  animation: taunt-sigh 1100ms ease-in-out infinite;
+}
+.animate-taunt-shiver {
+  animation: taunt-shiver 320ms ease-in-out infinite;
+}
+.animate-taunt-sweat-drop {
+  animation: taunt-sweat-drop 900ms ease-in-out infinite;
+}
+.animate-taunt-hug {
+  animation: taunt-hug 760ms ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-dice-tumble,
   .animate-token-ready,
@@ -697,6 +819,19 @@
   .animate-nm-spin-pop,
   .animate-nm-fx-flash,
   .animate-nm-hint-pulse,
+  .animate-taunt-stage,
+  .animate-taunt-bob,
+  .animate-taunt-thumb,
+  .animate-taunt-twinkle,
+  .animate-taunt-float-up,
+  .animate-taunt-heartbeat,
+  .animate-taunt-giggle,
+  .animate-taunt-rofl,
+  .animate-taunt-shock,
+  .animate-taunt-sigh,
+  .animate-taunt-shiver,
+  .animate-taunt-sweat-drop,
+  .animate-taunt-hug,
   .btn-gloss-sheen::after {
     animation: none;
   }
