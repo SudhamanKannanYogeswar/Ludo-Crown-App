@@ -88,6 +88,7 @@ import {
   ensureUserDocs,
   fetchAllBlockingActiveRooms,
   fetchBlockingActiveRoom,
+  fetchFreshRoomDoc,
   fetchPublicLeaderboard,
   fetchPublicTournaments,
   findOrCreateQuickMatch,
@@ -110,6 +111,7 @@ import {
   sendRoomInviteDoc,
   sendRoomMessage,
   startMultiplayerRoom,
+  subscribeFriendProfiles,
   subscribeFriendships,
   subscribeIncomingRoomInvites,
   subscribeProfile,
@@ -185,7 +187,7 @@ export const MAX_REROLL_TOKENS = 3;
 
 export interface OfflineMatchConfig {
   mode: GameMode;
-  playerCount: 2 | 4;
+  playerCount: 2 | 3 | 4;
   difficulty: AiDifficulty;
   noMercy?: NoMercyConfig;
   passAndPlay?: {
@@ -325,13 +327,13 @@ interface AppContextValue {
   refreshOpenRooms: () => Promise<void>;
   startQuickMatchmaking: (opts: {
     mode: GameMode;
-    maxPlayers: 2 | 4;
+    maxPlayers: 2 | 3 | 4;
     entryStake: number;
     noMercy?: NoMercyConfig;
   }) => Promise<void>;
   createPrivateRoom: (opts: {
     mode: GameMode;
-    maxPlayers: 2 | 4;
+    maxPlayers: 2 | 3 | 4;
     entryStake: number;
     noMercy?: NoMercyConfig;
   }) => Promise<void>;
@@ -713,7 +715,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   });
 
-  const [leaderboard, setLeaderboard] = useState<PlayerProfile[]>([]);
+  const [rawLeaderboard, setRawLeaderboard] = useState<PlayerProfile[]>([]);
+  const [friendProfilesByUid, setFriendProfilesByUid] = useState<Record<string, PlayerProfile>>({});
+  const leaderboard = useMemo<PlayerProfile[]>(() => {
+    const byUid = new Map<string, PlayerProfile>();
+    for (const p of rawLeaderboard) {
+      byUid.set(p.uid, p);
+    }
+    for (const [uid, fp] of Object.entries(friendProfilesByUid)) {
+      const existing = byUid.get(uid);
+      if (!existing) {
+        byUid.set(uid, fp);
+      } else {
+        const existingFresh = Math.max(existing.serverUpdatedAtMs || 0, existing.lastActiveMs || 0);
+        const friendFresh = Math.max(fp.serverUpdatedAtMs || 0, fp.lastActiveMs || 0);
+        byUid.set(uid, friendFresh >= existingFresh ? fp : existing);
+      }
+    }
+    return Array.from(byUid.values());
+  }, [rawLeaderboard, friendProfilesByUid]);
   const [tournaments, setTournaments] = useState<TournamentDoc[]>([]);
   const [friendships, setFriendships] = useState<FriendshipDoc[]>([]);
   const [rawIncomingInvites, setRawIncomingInvites] = useState<RoomInviteDoc[]>([]);
@@ -799,7 +819,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setRoomMessages([]);
     setRawIncomingInvites([]);
     setFriendships([]);
-    setLeaderboard([]);
+    setRawLeaderboard([]);
+    setFriendProfilesByUid({});
     setTournaments([]);
     setAdModal(null);
     friendsInitializedRef.current = false;
@@ -954,7 +975,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     const unsubPublicProfiles = subscribePublicProfiles((rows) => {
       if (!isSessionStillValid()) return;
-      setLeaderboard(rows);
+      setRawLeaderboard(rows);
+      setPresenceNowMs(Date.now());
     });
     friendsInitializedRef.current = false;
     seenFriendStatusRef.current.clear();
@@ -1050,7 +1072,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user, userDocsReadyUid, pinActiveRoomId, showToast]);
 
+  // Direct real-time profile subscriptions for accepted friends so online/in-match presence
+  // stays accurate regardless of total player count (never clipped by the 80-player leaderboard cap).
+  const acceptedFriendUidsKey = useMemo(() => {
+    if (!user) return '';
+    return friendships
+      .filter((f) => f.status === 'accepted')
+      .map((f) => (f.requesterUid === user.uid ? f.recipientUid : f.requesterUid))
+      .filter((id) => id && id !== user.uid)
+      .sort()
+      .join(',');
+  }, [user, friendships]);
+
+  useEffect(() => {
+    if (!user || userDocsReadyUid !== user.uid || !acceptedFriendUidsKey) {
+      setFriendProfilesByUid({});
+      return;
+    }
+    const uids = acceptedFriendUidsKey.split(',').filter(Boolean);
+    return subscribeFriendProfiles(uids, (map) => {
+      setFriendProfilesByUid(map);
+      setPresenceNowMs(Date.now());
+    });
+  }, [user, userDocsReadyUid, acceptedFriendUidsKey]);
+
+  useEffect(() => {
+    if (activeTab === 'friends' || activeTab === 'lobby') {
+      setPresenceNowMs(Date.now());
+    }
+  }, [activeTab]);
+
   // Global Real-Time Friend Presence Heartbeat (online / in_match / offline)
+  // Uses a 60s heartbeat (quota-friendly) paired with a 3-minute freshness window and a 12s
+  // background grace delay so brief WhatsApp shares or notification checks never flicker you offline.
   const desiredPresenceStatus =
     activeTab === 'play' && (activeRoom?.status === 'playing' || Boolean(offlineMatch))
       ? 'in_match'
@@ -1059,33 +1113,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!user || userDocsReadyUid !== user.uid || !networkOnline) return;
     const uid = user.uid;
+    let offlineGraceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearOfflineGrace = () => {
+      if (offlineGraceTimer) {
+        clearTimeout(offlineGraceTimer);
+        offlineGraceTimer = null;
+      }
+    };
 
     const sendOnlineHeartbeat = () => {
+      clearOfflineGrace();
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       updateUserPresence(uid, desiredPresenceStatus);
+      setPresenceNowMs(Date.now());
     };
 
-    const sendOfflineMark = () => {
+    const sendOfflineMarkNow = () => {
+      clearOfflineGrace();
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       updateUserPresence(uid, 'offline');
     };
 
+    const scheduleOfflineMark = () => {
+      clearOfflineGrace();
+      offlineGraceTimer = setTimeout(() => {
+        offlineGraceTimer = null;
+        if (typeof document !== 'undefined' && !document.hidden) return;
+        sendOfflineMarkNow();
+      }, 12_000);
+    };
+
     sendOnlineHeartbeat();
-    const interval = setInterval(sendOnlineHeartbeat, 40_000);
+    const interval = setInterval(sendOnlineHeartbeat, 60_000);
 
     const handleVisibility = () => {
       if (document.hidden) {
-        sendOfflineMark();
+        scheduleOfflineMark();
       } else {
         sendOnlineHeartbeat();
       }
     };
+    const handleFocus = () => {
+      sendOnlineHeartbeat();
+    };
     const handleUnload = () => {
-      sendOfflineMark();
+      sendOfflineMarkNow();
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
     window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
 
@@ -1095,7 +1173,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (isActive) {
           sendOnlineHeartbeat();
         } else {
-          sendOfflineMark();
+          scheduleOfflineMark();
         }
       })
         .then((handle) => {
@@ -1105,8 +1183,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     return () => {
+      clearOfflineGrace();
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
       capacitorPresenceHandle?.remove().catch(() => {});
@@ -1263,6 +1343,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (activeRoom && activeRoom.id === activeRoomId) {
       if (activeRoom.status === 'finished') {
         unpinActiveRoomId(user.uid, activeRoomId);
+        setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== activeRoomId));
+        if (blockingActiveRoomRef.current?.id === activeRoomId) {
+          blockingActiveRoomRef.current = null;
+        }
       } else if (isRoomActiveForUser(activeRoom, user.uid)) {
         pinActiveRoomId(user.uid, activeRoomId);
         setPinnedRoomDocs((prev) => ({ ...prev, [activeRoomId]: activeRoom }));
@@ -1300,29 +1384,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user, activeRoomId, unpinActiveRoomId]);
 
-  // Waiting-room host heartbeat (every 15s) so live public lobbies stay fresh & abandoned ones auto-expire
+  // Waiting-room host heartbeat (every 20s) + instant refresh when returning from WhatsApp/other apps.
+  // IMPORTANT: Never delete the waiting room on beforeunload/pagehide — switching apps to share an
+  // invite on WhatsApp or Android WebView suspension must keep the table alive until explicitly exited.
   useEffect(() => {
     if (!user || !activeRoom || activeRoom.status !== 'waiting' || activeRoom.hostUid !== user.uid) {
       return;
     }
     const roomId = activeRoom.id;
-    touchWaitingRoomHeartbeat(roomId);
-    const interval = setInterval(() => {
-      if (navigator.onLine) {
-        touchWaitingRoomHeartbeat(roomId);
-      }
-    }, 15_000);
-
-    const handleBeforeUnload = () => {
-      leaveWaitingRoom(activeRoom, user.uid, profile.displayName).catch(() => {});
+    const pulseWaitingRoom = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      touchWaitingRoomHeartbeat(roomId);
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    pulseWaitingRoom();
+    const interval = setInterval(pulseWaitingRoom, 20_000);
+
+    const handleResume = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      reconnectFirestore().catch(() => {});
+      pulseWaitingRoom();
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+
+    let capacitorWaitingHandle: { remove: () => Promise<void> } | null = null;
+    if (isCapacitorNativeApp()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          reconnectFirestore().catch(() => {});
+          pulseWaitingRoom();
+        }
+      })
+        .then((handle) => {
+          capacitorWaitingHandle = handle;
+        })
+        .catch(() => {});
+    }
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+      capacitorWaitingHandle?.remove().catch(() => {});
     };
-  }, [user, activeRoom?.id, activeRoom?.status, activeRoom?.hostUid, profile.displayName]);
+  }, [user, activeRoom?.id, activeRoom?.status, activeRoom?.hostUid]);
+
+  // Tracks whether the player explicitly toggled Auto-Play ON manually for the current match
+  const manualAutoPlayRoomRef = React.useRef<{ roomId: string; enabled: boolean }>({
+    roomId: '',
+    enabled: false,
+  });
 
   // Playing-room seat presence heartbeat + mobile background/foreground auto-play handover
   useEffect(() => {
@@ -1331,30 +1443,68 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     const roomId = activeRoom.id;
     const uid = user.uid;
+    if (manualAutoPlayRoomRef.current.roomId !== roomId) {
+      manualAutoPlayRoomRef.current = { roomId, enabled: false };
+    }
+
+    const PLAYING_BG_AUTOPLAY_GRACE_MS = 12_000;
+    let backgroundGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    let foregroundRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const cancelBackgroundGrace = () => {
+      if (backgroundGraceTimer) {
+        clearTimeout(backgroundGraceTimer);
+        backgroundGraceTimer = null;
+      }
+    };
+
+    const isSeatCompletedOrDone = () => {
+      const latestRoom = activeRoomRef.current;
+      const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
+      const elim = latestRoom?.noMercy?.enabled ? latestRoom.noMercyState?.eliminated : undefined;
+      return Boolean(
+        mySeatNow &&
+          latestRoom &&
+          (isSeatFinished(mySeatNow, latestRoom.tokens) ||
+            Boolean(elim?.[mySeatNow.color]) ||
+            shouldMatchBeCompleted(latestRoom.seats, latestRoom.tokens, elim))
+      );
+    };
 
     const sendHeartbeat = () => {
+      if (disposed) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (typeof document !== 'undefined' && document.hidden) return;
+      const latestRoom = activeRoomRef.current;
+      const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
+      const isManuallyAuto =
+        manualAutoPlayRoomRef.current.roomId === roomId && manualAutoPlayRoomRef.current.enabled;
+
+      // Self-heal if player is actively viewing the board and did NOT manually enable Auto-Play
+      if (mySeatNow && !isManuallyAuto && mySeatNow.away) {
+        updateRoomSeatPresence(roomId, uid, {
+          away: false,
+          autoPlay: false,
+          missedTurns: 0,
+          timedOutCurrentTurn: false,
+          lastSeenMs: Date.now(),
+        }).catch(() => {});
+        return;
+      }
+
       updateRoomSeatPresence(roomId, uid, { away: false, lastSeenMs: Date.now() }).catch(() => {});
     };
 
     sendHeartbeat();
     const interval = setInterval(sendHeartbeat, 20_000);
 
-    const markBackgrounded = () => {
+    const commitBackgrounded = () => {
+      backgroundGraceTimer = null;
+      if (disposed) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      const latestRoom = activeRoomRef.current;
-      const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
-      const elim = latestRoom?.noMercy?.enabled ? latestRoom.noMercyState?.eliminated : undefined;
-      if (
-        mySeatNow &&
-        latestRoom &&
-        (isSeatFinished(mySeatNow, latestRoom.tokens) ||
-          Boolean(elim?.[mySeatNow.color]) ||
-          shouldMatchBeCompleted(latestRoom.seats, latestRoom.tokens, elim))
-      ) {
-        return;
-      }
+      if (typeof document !== 'undefined' && !document.hidden) return;
+      if (isSeatCompletedOrDone()) return;
       updateRoomSeatPresence(
         roomId,
         uid,
@@ -1363,55 +1513,90 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ).catch(() => {});
     };
 
-    const markForegrounded = () => {
+    // Wait 12 seconds before handing over to Auto-Play so notification shades, share sheets,
+    // permission dialogs, volume sliders, or quick app glances NEVER flip Auto-Play ON.
+    const scheduleBackgrounded = () => {
+      if (disposed || isSeatCompletedOrDone()) return;
+      if (backgroundGraceTimer) return;
+      backgroundGraceTimer = setTimeout(commitBackgrounded, PLAYING_BG_AUTOPLAY_GRACE_MS);
+    };
+
+    const markForegrounded = (allowRetry = true) => {
+      cancelBackgroundGrace();
+      if (foregroundRetryTimer) {
+        clearTimeout(foregroundRetryTimer);
+        foregroundRetryTimer = null;
+      }
+      if (disposed) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      reconnectFirestore().catch(() => {});
+
+      const isManuallyAuto =
+        manualAutoPlayRoomRef.current.roomId === roomId && manualAutoPlayRoomRef.current.enabled;
       const latestRoom = activeRoomRef.current;
       const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
-      const elim = latestRoom?.noMercy?.enabled ? latestRoom.noMercyState?.eliminated : undefined;
-      if (
-        mySeatNow &&
-        latestRoom &&
-        (isSeatFinished(mySeatNow, latestRoom.tokens) ||
-          Boolean(elim?.[mySeatNow.color]) ||
-          shouldMatchBeCompleted(latestRoom.seats, latestRoom.tokens, elim))
-      ) {
-        updateRoomSeatPresence(roomId, uid, { away: false, autoPlay: false, missedTurns: 0, timedOutCurrentTurn: false, lastSeenMs: Date.now() }).catch(
-          () => {}
-        );
-        return;
-      }
-      updateRoomSeatPresence(
-        roomId,
-        uid,
-        { away: false, autoPlay: false, missedTurns: 0, timedOutCurrentTurn: false, lastSeenMs: Date.now() },
-        `${profileDisplayNameRef.current} is back in control!`
-      ).catch(() => {});
+      const shouldRestoreControl = !isManuallyAuto && Boolean(mySeatNow?.autoPlay || mySeatNow?.away);
+
+      const updates = isManuallyAuto
+        ? { away: false, lastSeenMs: Date.now() }
+        : {
+            away: false,
+            autoPlay: false,
+            missedTurns: 0,
+            timedOutCurrentTurn: false,
+            lastSeenMs: Date.now(),
+          };
+
+      const actionText =
+        shouldRestoreControl && !isSeatCompletedOrDone()
+          ? `${profileDisplayNameRef.current} is back in control!`
+          : undefined;
+
+      updateRoomSeatPresence(roomId, uid, updates, actionText)
+        .then((ok) => {
+          // On mobile wake-up, the first Firestore write may race socket resume — retry once cleanly
+          if (!ok && allowRetry && !disposed && shouldRestoreControl) {
+            foregroundRetryTimer = setTimeout(() => {
+              if (!disposed && typeof document !== 'undefined' && !document.hidden) {
+                markForegrounded(false);
+              }
+            }, 1600);
+          }
+        })
+        .catch(() => {});
     };
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        markBackgrounded();
+        scheduleBackgrounded();
       } else {
         setNetworkOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
-        markForegrounded();
+        markForegrounded(true);
       }
     };
 
+    const handleWindowFocus = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      cancelBackgroundGrace();
+      markForegrounded(true);
+    };
+
     const handlePageHide = () => {
-      markBackgrounded();
+      scheduleBackgrounded();
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('pagehide', handlePageHide);
 
     let capacitorHandle: { remove: () => Promise<void> } | null = null;
     if (isCapacitorNativeApp()) {
       CapacitorApp.addListener('appStateChange', ({ isActive }) => {
         if (!isActive) {
-          markBackgrounded();
+          scheduleBackgrounded();
         } else {
           setNetworkOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
-          markForegrounded();
+          markForegrounded(true);
         }
       })
         .then((handle) => {
@@ -1421,8 +1606,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     return () => {
+      disposed = true;
+      cancelBackgroundGrace();
+      if (foregroundRetryTimer) {
+        clearTimeout(foregroundRetryTimer);
+        foregroundRetryTimer = null;
+      }
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('pagehide', handlePageHide);
       capacitorHandle?.remove().catch(() => {});
     };
@@ -1453,14 +1645,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const seatStale =
           !currentSeat.isBot &&
           currentSeat.lastSeenMs !== undefined &&
-          now - currentSeat.lastSeenMs > 30_000;
+          now - currentSeat.lastSeenMs > 90_000;
         const otherHumanActivelyInRoom = room.seats.some(
           (s) =>
             !s.isBot &&
             s.uid !== user.uid &&
             !s.away &&
             !s.autoPlay &&
-            (s.lastSeenMs === undefined || now - s.lastSeenMs < 34_000)
+            (s.lastSeenMs === undefined || now - s.lastSeenMs < 95_000)
         );
         return [
           room.id,
@@ -1508,7 +1700,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const seatStale =
         !currentSeatSnap.isBot &&
         currentSeatSnap.lastSeenMs !== undefined &&
-        now - currentSeatSnap.lastSeenMs > 30_000;
+        now - currentSeatSnap.lastSeenMs > 90_000;
       const turnNeedsAutoPlay =
         matchAlreadyDoneSnap ||
         currentAlreadyFinishedSnap ||
@@ -1526,7 +1718,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           s.uid !== user.uid &&
           !s.away &&
           !s.autoPlay &&
-          (s.lastSeenMs === undefined || now - s.lastSeenMs < 34_000)
+          (s.lastSeenMs === undefined || now - s.lastSeenMs < 95_000)
       );
 
       // If another human is currently inside MatchArena, let them drive immediately;
@@ -1626,10 +1818,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
 
           const isGraceMoveTimeout = Boolean(currentSeat.timedOutCurrentTurn);
+          const shouldEnablePersistentAuto =
+            currentSeat.uid === user.uid ||
+            Boolean(currentSeat.autoPlay) ||
+            Boolean(currentSeat.away) ||
+            (currentSeat.missedTurns || 0) >= 1;
           const updatedSeatsForAuto: RoomSeat[] = room.seats.map((s) => {
             if (s.isBot || s.uid !== currentSeat.uid || isSeatFinished(s, room.tokens)) return s;
             if (isGraceMoveTimeout) {
               return s.timedOutCurrentTurn ? { ...s, timedOutCurrentTurn: false } : s;
+            }
+            if (!shouldEnablePersistentAuto) {
+              // Give a 1-turn grace instead of immediately locking another player into Auto-Play
+              return { ...s, missedTurns: Math.max(1, (s.missedTurns || 0) + 1), timedOutCurrentTurn: false };
             }
             if (!s.autoPlay || s.timedOutCurrentTurn) {
               return { ...s, autoPlay: true, away: true, timedOutCurrentTurn: false };
@@ -2917,7 +3118,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const startQuickMatchmaking = useCallback(
     async (opts: {
       mode: GameMode;
-      maxPlayers: 2 | 4;
+      maxPlayers: 2 | 3 | 4;
       entryStake: number;
       noMercy?: NoMercyConfig;
     }) => {
@@ -2955,7 +3156,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const createPrivateRoom = useCallback(
     async (opts: {
       mode: GameMode;
-      maxPlayers: 2 | 4;
+      maxPlayers: 2 | 3 | 4;
       entryStake: number;
       noMercy?: NoMercyConfig;
     }) => {
@@ -3001,11 +3202,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         try {
           const effectiveProfile = profile.uid === user.uid ? profile : { ...profile, uid: user.uid };
           const room = await joinRoomByCode(code, effectiveProfile);
+          setArenaMode(room.noMercy?.enabled ? 'no_mercy' : 'classic');
           replacePinnedActiveRoomId(user.uid, room.id);
           setOfflineMatch(null);
           setActiveRoomId(room.id);
           setActiveTab('play');
-          showToast(`Joined table ${room.roomCode}!`, 'success');
+          showToast(
+            room.noMercy?.enabled
+              ? `Joined No Mercy table ${room.roomCode}!`
+              : `Joined Classic table ${room.roomCode}!`,
+            'success'
+          );
         } catch (err) {
           showToast(err instanceof Error ? err.message : 'Unable to join table.', 'error');
         }
@@ -3020,7 +3227,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         matchEntryLockRef.current = false;
       }
     },
-    [user, profile, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
+    [user, profile, setArenaMode, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
   );
 
   const clearPendingDeepLinkRoom = useCallback(() => {
@@ -3063,21 +3270,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         showToast('Sign in with Google to rejoin your live table.', 'info');
         return;
       }
+      // Always verify authoritative server status BEFORE pinning or opening the room
+      // so a returning player can NEVER resurrect or re-enter a match that already finished on Auto-Play.
+      const freshRoom = await fetchFreshRoomDoc(roomId);
+      if (!freshRoom || freshRoom.status === 'finished') {
+        unpinActiveRoomId(user.uid, roomId);
+        setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomId));
+        if (blockingActiveRoomRef.current?.id === roomId) {
+          blockingActiveRoomRef.current = null;
+        }
+        showToast(
+          freshRoom
+            ? `Table ${freshRoom.roomCode} has already finished.`
+            : 'That table is no longer active.',
+          'info'
+        );
+        return;
+      }
+
+      setArenaMode(freshRoom.noMercy?.enabled ? 'no_mercy' : 'classic');
       replacePinnedActiveRoomId(user.uid, roomId);
       forfeitAllBlockingActiveRooms(roomId).catch(() => {});
       setOfflineMatch(null);
+      setActiveRoom(freshRoom);
       setActiveRoomId(roomId);
       setActiveTab('play');
       notifiedActiveRoomIdsRef.current.add(roomId);
-      const target = rawActiveRooms.find((r) => r.id === roomId) || pinnedRoomDocs[roomId];
-      const mySeatInTarget = target?.seats.find((s) => !s.isBot && s.uid === user.uid);
-      const elimInTarget = target?.noMercy?.enabled ? target.noMercyState?.eliminated : undefined;
+      const mySeatInTarget = freshRoom.seats.find((s) => !s.isBot && s.uid === user.uid);
+      const elimInTarget = freshRoom.noMercy?.enabled
+        ? freshRoom.noMercyState?.eliminated
+        : undefined;
       const alreadyFinished = Boolean(
-        target &&
-          mySeatInTarget &&
-          (isSeatFinished(mySeatInTarget, target.tokens) || Boolean(elimInTarget?.[mySeatInTarget.color]))
+        mySeatInTarget &&
+          (isSeatFinished(mySeatInTarget, freshRoom.tokens) ||
+            Boolean(elimInTarget?.[mySeatInTarget.color]))
       );
-      if (!target || target.status === 'playing') {
+      if (freshRoom.status === 'playing') {
         await updateRoomSeatPresence(
           roomId,
           user.uid,
@@ -3086,16 +3314,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ).catch(() => {});
       }
       showToast(
-        alreadyFinished
-          ? `Rejoined table ${roomId} — spectating the live finish!`
-          : `Rejoined table ${roomId} — you're back in control!`,
+        freshRoom.status === 'waiting'
+          ? `Returned to waiting table ${freshRoom.roomCode}!`
+          : alreadyFinished
+            ? `Rejoined table ${freshRoom.roomCode} — spectating the live finish!`
+            : `Rejoined table ${freshRoom.roomCode} — you're back in control!`,
         'success'
       );
     },
     [
       user,
-      rawActiveRooms,
-      pinnedRoomDocs,
+      setArenaMode,
+      unpinActiveRoomId,
       replacePinnedActiveRoomId,
       forfeitAllBlockingActiveRooms,
       profile.displayName,
@@ -3106,23 +3336,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setMySeatAutoPlay = useCallback(
     async (enabled: boolean) => {
       if (!activeRoom || !user || activeRoom.status !== 'playing') return;
-      await updateRoomSeatPresence(
-        activeRoom.id,
-        user.uid,
-        {
-          autoPlay: enabled,
-          away: enabled,
-          lastSeenMs: Date.now(),
-          ...(enabled ? {} : { missedTurns: 0, timedOutCurrentTurn: false }),
-        },
-        enabled
-          ? `${profile.displayName} enabled Auto-Play.`
-          : `${profile.displayName} took back manual control!`
-      );
-      showToast(
-        enabled ? 'Auto-Play enabled for your turns.' : "You're back in manual control!",
-        enabled ? 'info' : 'success'
-      );
+      manualAutoPlayRoomRef.current = { roomId: activeRoom.id, enabled };
+      const updates = {
+        autoPlay: enabled,
+        away: enabled,
+        lastSeenMs: Date.now(),
+        ...(enabled ? {} : { missedTurns: 0, timedOutCurrentTurn: false }),
+      };
+      const actionText = enabled
+        ? `${profile.displayName} enabled Auto-Play.`
+        : `${profile.displayName} took back manual control!`;
+
+      let ok = await updateRoomSeatPresence(activeRoom.id, user.uid, updates, actionText);
+      if (!ok) {
+        await reconnectFirestore().catch(() => {});
+        await new Promise((r) => setTimeout(r, 550));
+        ok = await updateRoomSeatPresence(activeRoom.id, user.uid, updates, actionText);
+      }
+      if (ok) {
+        showToast(
+          enabled ? 'Auto-Play enabled for your turns.' : "You're back in manual control!",
+          enabled ? 'info' : 'success'
+        );
+      } else {
+        showToast(
+          'Could not sync Auto-Play right now — retrying once connection stabilizes.',
+          'error'
+        );
+      }
     },
     [activeRoom, user, profile.displayName, showToast]
   );
@@ -3338,6 +3579,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         } else if (roomToExit.status === 'finished') {
           unpinActiveRoomId(user.uid, roomToExit.id);
+          setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
           if (blockingActiveRoomRef.current?.id === roomToExit.id) {
             blockingActiveRoomRef.current = null;
           }
@@ -3603,7 +3845,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshLeaderboard = useCallback(async () => {
     if (!user) return;
     const rows = await fetchPublicLeaderboard();
-    setLeaderboard(rows);
+    setRawLeaderboard(rows);
+    setPresenceNowMs(Date.now());
   }, [user]);
 
   const refreshTournaments = useCallback(async () => {
@@ -3819,13 +4062,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         try {
           const effectiveProfile = profile.uid === user.uid ? profile : { ...profile, uid: user.uid };
           const room = await joinRoomByCode(invite.roomCode, effectiveProfile);
+          setArenaMode(room.noMercy?.enabled ? 'no_mercy' : 'classic');
           replacePinnedActiveRoomId(user.uid, room.id);
           await respondToRoomInviteDoc(invite.id, 'accepted').catch(() => {});
           setOfflineMatch(null);
           setActiveRoomId(room.id);
           setActiveTab('play');
           tabletopAudio.playSafeStar();
-          showToast(`Joined ${invite.fromName}'s table (${room.roomCode})!`, 'success');
+          showToast(
+            `Joined ${invite.fromName}'s ${room.noMercy?.enabled ? 'No Mercy ' : ''}table (${room.roomCode})!`,
+            'success'
+          );
         } catch (err) {
           // Room already started, closed, or full — clear stale invite cleanly
           await deleteRoomInviteDoc(invite.id).catch(() => {});
@@ -3847,7 +4094,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         matchEntryLockRef.current = false;
       }
     },
-    [user, profile, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
+    [user, profile, setArenaMode, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
   );
 
   const declineRoomInvite = useCallback(

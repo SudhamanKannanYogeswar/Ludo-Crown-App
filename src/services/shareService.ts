@@ -104,7 +104,7 @@ export function listenForIncomingDeepLinks(onRoomCode: (code: string) => void): 
 export function buildRoomInviteShareText(opts: {
   roomCode: string;
   hostName: string;
-  maxPlayers: 2 | 4;
+  maxPlayers: 2 | 3 | 4;
   mode: GameMode;
 }): string {
   const modeLabel = opts.mode === 'quick' ? 'Quick' : 'Classic';
@@ -143,6 +143,37 @@ export function buildPostMatchShareText(opts: {
 
 export function buildWhatsAppShareUrl(text: string): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+/**
+ * Safely shares an invite or match result to WhatsApp without unloading Android/iOS WebViews.
+ * On Capacitor native apps, invokes the OS native Share sheet (with WhatsApp pinned at the top)
+ * so the WebView never navigates away or triggers beforeunload. On web browsers, opens wa.me in a new tab.
+ */
+export async function shareViaWhatsApp(opts: {
+  title: string;
+  text: string;
+  dialogTitle?: string;
+}): Promise<'shared' | 'copied' | 'cancelled'> {
+  if (Capacitor.isNativePlatform()) {
+    return shareInviteOrResult({
+      title: opts.title,
+      text: opts.text,
+      dialogTitle: opts.dialogTitle || 'Share via WhatsApp or Chat',
+    });
+  }
+  try {
+    const a = document.createElement('a');
+    a.href = buildWhatsAppShareUrl(opts.text);
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return 'shared';
+  } catch {
+    return shareInviteOrResult(opts);
+  }
 }
 
 export async function shareInviteOrResult(opts: {

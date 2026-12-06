@@ -245,7 +245,23 @@ export function applyTokenMove(
     blue: [...tokens.blue],
   };
 
-  const currentStep = nextTokens[color][tokenIndex];
+  const currentStep = nextTokens[color]?.[tokenIndex];
+  if (
+    currentStep === undefined ||
+    currentStep < -1 ||
+    currentStep >= 56 ||
+    (currentStep >= 0 && currentStep + dice > 56)
+  ) {
+    return {
+      nextTokens: tokens,
+      capturedColors: [],
+      landedSafe: false,
+      reachedHome: false,
+      wonGame: nextTokens[color].every((s) => s === 56),
+      bonusTurn: false,
+      actionText: `${playerName} could not move token ${tokenIndex + 1}.`,
+    };
+  }
   const newStep = currentStep === -1 ? 0 : currentStep + dice;
   nextTokens[color][tokenIndex] = newStep;
 
@@ -253,6 +269,7 @@ export function applyTokenMove(
   let landedSafe = false;
   const reachedHome = newStep === 56;
 
+  // Yard (-1), Home Column (51..55), Home Finish (56) return null; all 8 Start & Star squares are in SAFE_TRACK_INDICES
   const globalIdx = getGlobalTrackIndex(color, newStep);
   if (globalIdx !== null) {
     if (SAFE_TRACK_INDICES.has(globalIdx)) {
@@ -262,7 +279,7 @@ export function applyTokenMove(
         if (oppColor === color) continue;
         for (let t = 0; t < 4; t++) {
           const oppGlobal = getGlobalTrackIndex(oppColor, nextTokens[oppColor][t]);
-          if (oppGlobal === globalIdx) {
+          if (oppGlobal !== null && oppGlobal === globalIdx && !SAFE_TRACK_INDICES.has(oppGlobal)) {
             nextTokens[oppColor][t] = -1;
             capturedColors.push(oppColor);
           }

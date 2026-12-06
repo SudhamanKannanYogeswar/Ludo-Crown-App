@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   AlertTriangle,
   BarChart3,
@@ -31,6 +32,7 @@ import { RewardsView } from './components/RewardsView';
 import { SuperUserPanel } from './components/SuperUserPanel';
 import { TournamentsView } from './components/TournamentsView';
 import { AppProvider, useApp } from './contexts/AppContext';
+import { isCapacitorNativeApp } from './firebase';
 import { ActiveTab } from './types';
 
 const MENU_TABS: { id: ActiveTab; label: string; icon: typeof Home }[] = [
@@ -59,6 +61,7 @@ function LudoCrownShell() {
     dismissActiveMatchConflict,
     confirmExitAndStartNewMatch,
     rejoinActiveRoom,
+    forfeitActiveRoom,
     offlineMatch,
     pausedOfflineSnapshot,
     resumeOfflineMatch,
@@ -73,6 +76,9 @@ function LudoCrownShell() {
   const [policyOpen, setPolicyOpen] = useState(false);
   const [qaOpen, setQaOpen] = useState(false);
   const [conflictBusy, setConflictBusy] = useState(false);
+  const [resumePromptRoomId, setResumePromptRoomId] = useState<string | null>(null);
+  const [resumePromptBusy, setResumePromptBusy] = useState(false);
+  const promptedResumeRoomIdsRef = useRef<Set<string>>(new Set());
 
   const isPlaying = activeTab === 'play';
 
@@ -87,7 +93,103 @@ function LudoCrownShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeMatchConflict, conflictBusy, dismissActiveMatchConflict]);
 
+  // Android hardware back button handling when browsing Home, Friends, Ranks, Cups, Rewards, or Atelier
+  const shellBackStateRef = useRef({
+    isPlaying,
+    activeTab,
+    wheelOpen,
+    policyOpen,
+    qaOpen,
+    resumePromptRoomId,
+    resumePromptBusy,
+    activeMatchConflict,
+    conflictBusy,
+    dismissActiveMatchConflict,
+    setActiveTab,
+  });
+  shellBackStateRef.current = {
+    isPlaying,
+    activeTab,
+    wheelOpen,
+    policyOpen,
+    qaOpen,
+    resumePromptRoomId,
+    resumePromptBusy,
+    activeMatchConflict,
+    conflictBusy,
+    dismissActiveMatchConflict,
+    setActiveTab,
+  };
+
+  useEffect(() => {
+    if (!isCapacitorNativeApp()) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    CapacitorApp.addListener('backButton', () => {
+      const s = shellBackStateRef.current;
+      // MatchArena owns the back button whenever the play tab is active
+      if (s.isPlaying) return;
+      if (s.activeMatchConflict) {
+        if (!s.conflictBusy) s.dismissActiveMatchConflict();
+        return;
+      }
+      if (s.resumePromptRoomId) {
+        if (!s.resumePromptBusy) setResumePromptRoomId(null);
+        return;
+      }
+      if (s.qaOpen) {
+        setQaOpen(false);
+        return;
+      }
+      if (s.policyOpen) {
+        setPolicyOpen(false);
+        return;
+      }
+      if (s.wheelOpen) {
+        setWheelOpen(false);
+        return;
+      }
+      const childBackEvent = new CustomEvent('ludo:hardware-back', { cancelable: true });
+      if (!window.dispatchEvent(childBackEvent)) {
+        return;
+      }
+      if (s.activeTab !== 'lobby') {
+        s.setActiveTab('lobby');
+        return;
+      }
+      CapacitorApp.minimizeApp().catch(() => {});
+    })
+      .then((h) => {
+        handle = h;
+      })
+      .catch(() => {});
+    return () => {
+      handle?.remove().catch(() => {});
+    };
+  }, []);
+
   const primaryRunningRoom = activeRoom || myActiveRooms[0] || null;
+
+  // When the user returns to the app after OS reload / switching away (e.g. sharing on WhatsApp),
+  // automatically prompt them to rejoin their active waiting or playing table.
+  const coldActiveRoom = !isPlaying && !activeRoom ? myActiveRooms[0] || null : null;
+  useEffect(() => {
+    if (!isSignedIn || !coldActiveRoom || activeMatchConflict) {
+      if (!coldActiveRoom && resumePromptRoomId) {
+        setResumePromptRoomId(null);
+      }
+      return;
+    }
+    if (!promptedResumeRoomIdsRef.current.has(coldActiveRoom.id)) {
+      promptedResumeRoomIdsRef.current.add(coldActiveRoom.id);
+      setResumePromptRoomId(coldActiveRoom.id);
+    }
+  }, [isSignedIn, coldActiveRoom, activeMatchConflict, resumePromptRoomId]);
+
+  const resumePromptRoom =
+    resumePromptRoomId && !isPlaying && !activeMatchConflict
+      ? myActiveRooms.find((r) => r.id === resumePromptRoomId) || null
+      : null;
+
   const hasPausedOffline = Boolean(
     pausedOfflineSnapshot && pausedOfflineSnapshot.status === 'playing'
   );
@@ -426,6 +528,125 @@ function LudoCrownShell() {
                       : `Exit Current Match & ${activeMatchConflict.actionLabel}`}
                   </span>
                 </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {resumePromptRoom &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[78] bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Active table available to rejoin"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !resumePromptBusy) {
+                setResumePromptRoomId(null);
+              }
+            }}
+          >
+            <div className="w-full max-w-sm rounded-3xl p-5 space-y-4 animate-pop-in bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] text-[#111827]">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-b from-[#34F59F] to-[#059669] border-2 border-[#111827] flex items-center justify-center text-white shrink-0">
+                    <Play className="w-5 h-5 fill-current" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-lg font-extrabold leading-tight text-[#111827]">
+                      {resumePromptRoom.status === 'waiting'
+                        ? 'Your Table Is Still Open'
+                        : 'Active Match Running'}
+                    </h2>
+                    <p className="text-[11px] font-mono font-bold text-[#1D4ED8]">
+                      Table {resumePromptRoom.roomCode} · {resumePromptRoom.maxPlayers}P{' '}
+                      {resumePromptRoom.mode === 'quick' ? 'Quick' : 'Classic'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={resumePromptBusy}
+                  onClick={() => setResumePromptRoomId(null)}
+                  className="min-h-[38px] min-w-[38px] p-1.5 rounded-xl border bg-[#F1F5F9] border-[#CBD5E1] text-[#334155] cursor-pointer disabled:opacity-50 flex items-center justify-center"
+                  aria-label="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-2xl p-3 text-xs leading-relaxed border bg-[#ECFDF5] border-[#34D399] text-[#065F46]">
+                {resumePromptRoom.status === 'waiting' ? (
+                  <>
+                    Table <strong>{resumePromptRoom.roomCode}</strong> is waiting with{' '}
+                    <strong>
+                      {resumePromptRoom.seats.length}/{resumePromptRoom.maxPlayers}
+                    </strong>{' '}
+                    seats joined. Jump back in to invite friends or start playing!
+                  </>
+                ) : (
+                  <>
+                    Your live match in table <strong>{resumePromptRoom.roomCode}</strong> is still
+                    in progress (Turn {resumePromptRoom.turnCount + 1}). Tap Rejoin to take back
+                    control!
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={resumePromptBusy}
+                  onClick={async () => {
+                    const roomId = resumePromptRoom.id;
+                    setResumePromptBusy(true);
+                    try {
+                      setResumePromptRoomId(null);
+                      await rejoinActiveRoom(roomId);
+                    } finally {
+                      setResumePromptBusy(false);
+                    }
+                  }}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 game-btn-blue"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>
+                    {resumePromptBusy
+                      ? 'Rejoining...'
+                      : `Rejoin Table ${resumePromptRoom.roomCode}`}
+                  </span>
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={resumePromptBusy}
+                    onClick={() => setResumePromptRoomId(null)}
+                    className="min-h-[40px] py-2 px-3 rounded-2xl border-2 border-[#CBD5E1] hover:border-[#111827] bg-[#F8FAFC] font-display font-extrabold text-xs text-[#334155] cursor-pointer disabled:opacity-60"
+                  >
+                    Stay on Home
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resumePromptBusy}
+                    onClick={async () => {
+                      const roomId = resumePromptRoom.id;
+                      setResumePromptBusy(true);
+                      try {
+                        await forfeitActiveRoom(roomId);
+                        setResumePromptRoomId(null);
+                      } finally {
+                        setResumePromptBusy(false);
+                      }
+                    }}
+                    className="min-h-[40px] py-2 px-3 rounded-2xl border-2 border-[#111827] bg-[#FEE2E2] hover:bg-[#FECACA] text-[#B91C1C] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>
+                      {resumePromptRoom.status === 'waiting' ? 'Close Table' : 'Exit Match'}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>,

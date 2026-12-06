@@ -412,6 +412,21 @@ function configureAndroid() {
   xml = ensurePermission(xml, 'com.google.android.gms.permission.AD_ID');
   xml = ensurePermission(xml, 'android.permission.POST_NOTIFICATIONS');
 
+  // Security hardening: disable ADB backup extraction and plaintext HTTP traffic
+  if (/android:allowBackup="[^"]*"/.test(xml)) {
+    xml = xml.replace(/android:allowBackup="[^"]*"/, 'android:allowBackup="false"');
+  } else {
+    xml = xml.replace('<application', '<application\n        android:allowBackup="false"');
+  }
+  if (/android:usesCleartextTraffic="[^"]*"/.test(xml)) {
+    xml = xml.replace(
+      /android:usesCleartextTraffic="[^"]*"/,
+      'android:usesCleartextTraffic="false"'
+    );
+  } else {
+    xml = xml.replace('<application', '<application\n        android:usesCleartextTraffic="false"');
+  }
+
   // Inject or update Google AdMob APPLICATION_ID meta-data inside <application>
   const metaTag = `        <meta-data\n            android:name="com.google.android.gms.ads.APPLICATION_ID"\n            android:value="${ANDROID_APP_ID}" />`;
   if (xml.includes('com.google.android.gms.ads.APPLICATION_ID')) {

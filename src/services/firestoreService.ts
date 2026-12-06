@@ -8,6 +8,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -98,7 +99,21 @@ export function createDefaultProfile(uid: string, rawName: string): PlayerProfil
   };
 }
 
-export const FRIEND_ONLINE_STALE_MS = 90_000;
+export const FRIEND_ONLINE_STALE_MS = 180_000;
+
+export function normalizeProfileDoc(raw: Record<string, unknown>): PlayerProfile {
+  const updatedAt = raw.updatedAt;
+  const serverUpdatedAtMs =
+    updatedAt instanceof Timestamp
+      ? updatedAt.toMillis()
+      : typeof raw.serverUpdatedAtMs === 'number' && Number.isFinite(raw.serverUpdatedAtMs)
+        ? raw.serverUpdatedAtMs
+        : undefined;
+  return {
+    ...(raw as unknown as PlayerProfile),
+    ...(serverUpdatedAtMs !== undefined ? { serverUpdatedAtMs } : {}),
+  };
+}
 
 export interface PlayerPresenceInfo {
   isOnline: boolean;
@@ -111,10 +126,22 @@ export function resolvePlayerPresence(
   profile: PlayerProfile | undefined,
   nowMs: number = Date.now()
 ): PlayerPresenceInfo {
-  const lastActive =
+  const clientLastActive =
     typeof profile?.lastActiveMs === 'number' && Number.isFinite(profile.lastActiveMs)
       ? profile.lastActiveMs
       : 0;
+  const serverUpdated =
+    typeof profile?.serverUpdatedAtMs === 'number' && Number.isFinite(profile.serverUpdatedAtMs)
+      ? profile.serverUpdatedAtMs
+      : 0;
+  // Prefer Firestore server timestamp when available to eliminate cross-device clock skew,
+  // while taking the fresher value if a local optimistic update just landed.
+  const lastActive =
+    serverUpdated > 0 && clientLastActive > 0
+      ? Math.max(serverUpdated, Math.min(clientLastActive, nowMs + 15_000))
+      : serverUpdated > 0
+        ? serverUpdated
+        : clientLastActive;
   const ageMs = lastActive > 0 ? Math.max(0, nowMs - lastActive) : Number.POSITIVE_INFINITY;
   const isFresh = ageMs <= FRIEND_ONLINE_STALE_MS;
 
@@ -286,12 +313,48 @@ export function subscribePublicProfiles(
   return onSnapshot(
     q,
     (snap) => {
-      onData(snap.docs.map((d) => d.data() as PlayerProfile));
+      onData(snap.docs.map((d) => normalizeProfileDoc(d.data() as Record<string, unknown>)));
     },
     (error) => {
       console.warn('Public profiles subscription warning:', error?.message || error);
     }
   );
+}
+
+/**
+ * Subscribes directly to each accepted friend's profile document (up to 30 friends) so
+ * friend online/in-match presence is always accurate even when total players exceed 80,
+ * with zero composite indexes and zero updates while friends are offline.
+ */
+export function subscribeFriendProfiles(
+  friendUids: string[],
+  onData: (profilesByUid: Record<string, PlayerProfile>) => void
+): Unsubscribe {
+  const uniqueUids = Array.from(new Set(friendUids.filter(Boolean))).slice(0, 30);
+  if (uniqueUids.length === 0) {
+    onData({});
+    return () => {};
+  }
+  const latest: Record<string, PlayerProfile> = {};
+  const unsubs = uniqueUids.map((friendUid) =>
+    onSnapshot(
+      doc(db, 'profiles', friendUid),
+      (snap) => {
+        if (snap.exists()) {
+          latest[friendUid] = normalizeProfileDoc(snap.data() as Record<string, unknown>);
+        } else {
+          delete latest[friendUid];
+        }
+        onData({ ...latest });
+      },
+      () => {
+        // Benign if a friend set profile private or deleted their account
+      }
+    )
+  );
+  return () => {
+    unsubs.forEach((u) => u());
+  };
 }
 
 function sanitizeCosmeticId(val: unknown, fallback: string): string {
@@ -447,8 +510,10 @@ export async function updateWalletAdReward(
 // REAL-TIME MULTIPLAYER ROOMS & SECURE MATCHMAKING
 // ============================================================================
 
-function seatColorsForMax(maxPlayers: 2 | 4): PlayerColor[] {
-  return maxPlayers === 2 ? ['red', 'yellow'] : ['red', 'green', 'yellow', 'blue'];
+function seatColorsForMax(maxPlayers: 2 | 3 | 4): PlayerColor[] {
+  if (maxPlayers === 2) return ['red', 'yellow'];
+  if (maxPlayers === 3) return ['red', 'green', 'yellow'];
+  return ['red', 'green', 'yellow', 'blue'];
 }
 
 export async function createMultiplayerRoom(
@@ -456,7 +521,7 @@ export async function createMultiplayerRoom(
   options: {
     visibility: 'public' | 'private';
     mode: GameMode;
-    maxPlayers: 2 | 4;
+    maxPlayers: 2 | 3 | 4;
     entryStake: number;
     noMercy?: NoMercyConfig;
   }
@@ -528,7 +593,7 @@ export async function createMultiplayerRoom(
   }
 }
 
-export const PUBLIC_ROOM_STALE_MS = 45_000;
+export const PUBLIC_ROOM_STALE_MS = 90_000;
 
 export async function listOpenPublicRooms(): Promise<RoomDoc[]> {
   const path = 'rooms';
@@ -596,6 +661,36 @@ export async function touchWaitingRoomHeartbeat(roomId: string): Promise<void> {
   }
 }
 
+export async function peekRoomByCode(roomCodeRaw: string): Promise<RoomDoc | null> {
+  const roomCode = roomCodeRaw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  if (roomCode.length !== 6) return null;
+  try {
+    const snap = await getDoc(doc(db, 'rooms', roomCode));
+    if (!snap.exists()) return null;
+    return normalizeRoomDocSnapshot(snap.id, snap.data() as Record<string, unknown>, Date.now());
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchFreshRoomDoc(roomId: string): Promise<RoomDoc | null> {
+  if (!roomId) return null;
+  const ref = doc(db, 'rooms', roomId);
+  try {
+    const snap = await getDocFromServer(ref);
+    if (!snap.exists()) return null;
+    return normalizeRoomDocSnapshot(snap.id, snap.data() as Record<string, unknown>, Date.now());
+  } catch {
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return null;
+      return normalizeRoomDocSnapshot(snap.id, snap.data() as Record<string, unknown>, Date.now());
+    } catch {
+      return null;
+    }
+  }
+}
+
 export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile): Promise<RoomDoc> {
   const roomCode = roomCodeRaw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (roomCode.length !== 6) {
@@ -609,6 +704,9 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
       throw new Error(`Table ${roomCode} was not found.`);
     }
     const room = { ...(snap.data() as Omit<RoomDoc, 'id'>), id: snap.id };
+    if (room.status === 'finished') {
+      throw new Error(`Table ${roomCode} has already finished.`);
+    }
     if (room.playerUids.includes(profile.uid)) {
       return room;
     }
@@ -653,6 +751,9 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
       throw new Error(`Table ${roomCode} was closed.`);
     }
     const freshRoom = { ...(freshSnap.data() as Omit<RoomDoc, 'id'>), id: freshSnap.id };
+    if (freshRoom.status === 'finished') {
+      throw new Error(`Table ${roomCode} has already finished.`);
+    }
     if (freshRoom.playerUids.includes(profile.uid)) {
       return freshRoom;
     }
@@ -688,7 +789,7 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
 
 export async function findOrCreateQuickMatch(
   profile: PlayerProfile,
-  options: { mode: GameMode; maxPlayers: 2 | 4; entryStake: number; noMercy?: NoMercyConfig }
+  options: { mode: GameMode; maxPlayers: 2 | 3 | 4; entryStake: number; noMercy?: NoMercyConfig }
 ): Promise<string> {
   // Clean up any abandoned waiting rooms left behind by this user first
   await cleanupOwnStaleWaitingRooms(profile.uid);
@@ -1034,9 +1135,10 @@ export async function updateMultiplayerTurn(
     turnCount: number;
     noMercyState?: NoMercyRoomState;
   }
-) {
+): Promise<boolean> {
   const path = `rooms/${roomId}`;
   try {
+    const incomingTurnCount = Math.max(0, Math.min(10000, Math.floor(payload.turnCount || 0)));
     const updateBody: Record<string, unknown> = {
       tokens: payload.tokens,
       turnIndex: Math.max(0, Math.min(3, Math.floor(payload.turnIndex || 0))),
@@ -1047,7 +1149,7 @@ export async function updateMultiplayerTurn(
       winnerColor: clampString(payload.winnerColor, 16),
       winnerUid: clampString(payload.winnerUid, 128),
       lastActionText: clampString(payload.lastActionText, 100),
-      turnCount: Math.max(0, Math.min(10000, Math.floor(payload.turnCount || 0))),
+      turnCount: incomingTurnCount,
       updatedAt: serverTimestamp(),
     };
     if (Array.isArray(payload.seats) && payload.seats.length > 0) {
@@ -1056,7 +1158,21 @@ export async function updateMultiplayerTurn(
     if (payload.noMercyState) {
       updateBody.noMercyState = sanitizeNoMercyStateForFirestore(payload.noMercyState);
     }
-    await updateDoc(doc(db, 'rooms', roomId), updateBody);
+
+    const ref = doc(db, 'rooms', roomId);
+    const committed = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return false;
+      const current = snap.data() as Partial<RoomDoc>;
+      // Hard invariant: NEVER resurrect a finished room or accept a stale turn from a rejoining device!
+      if (current.status !== 'playing') return false;
+      const serverTurnCount = typeof current.turnCount === 'number' ? current.turnCount : 0;
+      if (incomingTurnCount < serverTurnCount) return false;
+
+      tx.update(ref, updateBody);
+      return true;
+    });
+    return committed;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1077,55 +1193,59 @@ export async function updateRoomSeatPresence(
   if (!roomId || !targetUid) return false;
   try {
     const ref = doc(db, 'rooms', roomId);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return false;
-    const data = snap.data() as Omit<RoomDoc, 'id'>;
-    if (data.status !== 'playing' || !Array.isArray(data.seats)) return false;
+    const updated = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return false;
+      const data = snap.data() as Omit<RoomDoc, 'id'>;
+      if (data.status !== 'playing' || !Array.isArray(data.seats)) return false;
 
-    let changed = false;
-    const nextSeats: RoomSeat[] = data.seats.map((seat) => {
-      if (seat.uid !== targetUid || seat.isBot || seat.forfeited) return seat;
-      const nextSeat: RoomSeat = {
-        ...seat,
-        ...(updates.autoPlay !== undefined ? { autoPlay: updates.autoPlay } : {}),
-        ...(updates.away !== undefined ? { away: updates.away } : {}),
-        ...(updates.lastSeenMs !== undefined ? { lastSeenMs: updates.lastSeenMs } : {}),
-        ...(updates.missedTurns !== undefined ? { missedTurns: updates.missedTurns } : {}),
-        ...(updates.timedOutCurrentTurn !== undefined
-          ? { timedOutCurrentTurn: updates.timedOutCurrentTurn }
-          : {}),
+      let changed = false;
+      const nextSeats: RoomSeat[] = data.seats.map((seat) => {
+        if (seat.uid !== targetUid || seat.isBot || seat.forfeited) return seat;
+        const nextSeat: RoomSeat = {
+          ...seat,
+          ...(updates.autoPlay !== undefined ? { autoPlay: updates.autoPlay } : {}),
+          ...(updates.away !== undefined ? { away: updates.away } : {}),
+          ...(updates.lastSeenMs !== undefined ? { lastSeenMs: updates.lastSeenMs } : {}),
+          ...(updates.missedTurns !== undefined ? { missedTurns: updates.missedTurns } : {}),
+          ...(updates.timedOutCurrentTurn !== undefined
+            ? { timedOutCurrentTurn: updates.timedOutCurrentTurn }
+            : {}),
+        };
+        if (
+          nextSeat.autoPlay !== seat.autoPlay ||
+          nextSeat.away !== seat.away ||
+          nextSeat.lastSeenMs !== seat.lastSeenMs ||
+          nextSeat.missedTurns !== seat.missedTurns ||
+          nextSeat.timedOutCurrentTurn !== seat.timedOutCurrentTurn
+        ) {
+          changed = true;
+        }
+        return nextSeat;
+      });
+
+      if (!changed) return false;
+
+      const updateBody: Record<string, unknown> = {
+        seats: nextSeats,
+        updatedAt: serverTimestamp(),
       };
-      if (
-        nextSeat.autoPlay !== seat.autoPlay ||
-        nextSeat.away !== seat.away ||
-        nextSeat.lastSeenMs !== seat.lastSeenMs ||
-        nextSeat.missedTurns !== seat.missedTurns ||
-        nextSeat.timedOutCurrentTurn !== seat.timedOutCurrentTurn
-      ) {
-        changed = true;
+      if (actionText) {
+        updateBody.lastActionText = clampString(actionText, 100);
       }
-      return nextSeat;
+      tx.update(ref, updateBody);
+      return true;
     });
-
-    if (!changed) return false;
-
-    const updateBody: Record<string, unknown> = {
-      seats: nextSeats,
-      updatedAt: serverTimestamp(),
-    };
-    if (actionText) {
-      updateBody.lastActionText = clampString(actionText, 100);
-    }
-    await updateDoc(ref, updateBody);
-    return true;
+    return updated;
   } catch {
-    // Benign if offline, room already finished, or concurrent write occurred
+    // Benign if offline, room already finished, or transient contention occurred
     return false;
   }
 }
 
 export const ACTIVE_PLAYING_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
-export const PRIVATE_WAITING_ROOM_TTL_MS = 10 * 60 * 1000;
+export const PUBLIC_SELF_WAITING_ROOM_TTL_MS = 5 * 60 * 1000;
+export const PRIVATE_WAITING_ROOM_TTL_MS = 15 * 60 * 1000;
 
 function normalizeRoomDocSnapshot(id: string, data: Record<string, unknown>, nowMs: number): RoomDoc {
   const updatedAtMs =
@@ -1153,7 +1273,7 @@ export function isRoomActiveForUser(room: RoomDoc, uid: string, nowMs: number = 
   }
   if (room.status === 'waiting') {
     return room.visibility === 'public'
-      ? age <= PUBLIC_ROOM_STALE_MS * 2
+      ? age <= PUBLIC_SELF_WAITING_ROOM_TTL_MS
       : age <= PRIVATE_WAITING_ROOM_TTL_MS;
   }
   return false;
@@ -1525,7 +1645,7 @@ export async function fetchPublicLeaderboard(): Promise<PlayerProfile[]> {
   try {
     const q = query(collection(db, 'profiles'), where('isPublic', '==', true), limit(80));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as PlayerProfile);
+    return snap.docs.map((d) => normalizeProfileDoc(d.data() as Record<string, unknown>));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

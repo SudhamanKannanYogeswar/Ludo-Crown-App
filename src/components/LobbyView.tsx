@@ -55,6 +55,7 @@ import {
 import {
   formatInviteCountdown,
   getInviteRemainingMs,
+  peekRoomByCode,
   resolvePlayerPresence,
 } from '../services/firestoreService';
 import {
@@ -64,6 +65,7 @@ import {
   NoMercyPowerCategory,
   NoMercyPowerId,
   NoMercyVariant,
+  RoomDoc,
 } from '../types';
 import { NoMercyPowerIcon } from './NoMercyPowerHud';
 import { PinSkinEmblem } from './PinSkinEmblem';
@@ -161,7 +163,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   } = useApp();
 
   const [mode, setMode] = useState<GameMode>('quick');
-  const [playerCount, setPlayerCount] = useState<2 | 4>(4);
+  const [playerCount, setPlayerCount] = useState<2 | 3 | 4>(4);
   const [stake, setStake] = useState<100 | 250 | 500>(100);
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('tactical');
   const [noMercyConfig, setNoMercyConfig] = useState<NoMercyConfig>(() =>
@@ -173,7 +175,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   const [joinModalOpen, setJoinModalOpen] = useState(false);
   const [optionsModalOpen, setOptionsModalOpen] = useState(false);
   const [randomMatchModalOpen, setRandomMatchModalOpen] = useState(false);
-  const [randomMatchPlayers, setRandomMatchPlayers] = useState<2 | 4>(2);
+  const [randomMatchPlayers, setRandomMatchPlayers] = useState<2 | 3 | 4>(2);
   const [passPlayModalOpen, setPassPlayModalOpen] = useState(false);
   const [noMercyDeckModalOpen, setNoMercyDeckModalOpen] = useState(false);
   const [socialTablesModalOpen, setSocialTablesModalOpen] = useState(false);
@@ -187,6 +189,11 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   ]);
   const [passPlaySeatBot, setPassPlaySeatBot] = useState<boolean[]>([false, false, false, false]);
   const [joinCode, setJoinCode] = useState('');
+  const [joinPreview, setJoinPreview] = useState<{
+    code: string;
+    loading: boolean;
+    room: RoomDoc | null;
+  }>({ code: '', loading: false, room: null });
 
   const isNoMercyTab = arenaMode === 'no_mercy';
   const activeNoMercyConfig = isNoMercyTab ? noMercyConfig : undefined;
@@ -197,28 +204,62 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   };
 
   useEffect(() => {
-    if (
-      !joinModalOpen &&
-      !optionsModalOpen &&
-      !randomMatchModalOpen &&
-      !passPlayModalOpen &&
-      !noMercyDeckModalOpen &&
-      !socialTablesModalOpen
-    ) {
+    const cleaned = joinCode.trim().toUpperCase();
+    if (!joinModalOpen || !isSignedIn || cleaned.length !== 6) {
+      setJoinPreview({ code: cleaned, loading: false, room: null });
       return;
     }
+    let cancelled = false;
+    setJoinPreview({ code: cleaned, loading: true, room: null });
+    peekRoomByCode(cleaned)
+      .then((room) => {
+        if (!cancelled) {
+          setJoinPreview({ code: cleaned, loading: false, room });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setJoinPreview({ code: cleaned, loading: false, room: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [joinCode, joinModalOpen, isSignedIn]);
+
+  useEffect(() => {
+    const hasOpenModal =
+      joinModalOpen ||
+      optionsModalOpen ||
+      randomMatchModalOpen ||
+      passPlayModalOpen ||
+      noMercyDeckModalOpen ||
+      socialTablesModalOpen ||
+      Boolean(confirmExitRoomId);
+    if (!hasOpenModal) return;
+
+    const closeAllModals = () => {
+      setJoinModalOpen(false);
+      setOptionsModalOpen(false);
+      setRandomMatchModalOpen(false);
+      setPassPlayModalOpen(false);
+      setNoMercyDeckModalOpen(false);
+      setSocialTablesModalOpen(false);
+      setConfirmExitRoomId(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setJoinModalOpen(false);
-        setOptionsModalOpen(false);
-        setRandomMatchModalOpen(false);
-        setPassPlayModalOpen(false);
-        setNoMercyDeckModalOpen(false);
-        setSocialTablesModalOpen(false);
-      }
+      if (e.key === 'Escape') closeAllModals();
+    };
+    const onHardwareBack = (e: Event) => {
+      e.preventDefault();
+      closeAllModals();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('ludo:hardware-back', onHardwareBack);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('ludo:hardware-back', onHardwareBack);
+    };
   }, [
     joinModalOpen,
     optionsModalOpen,
@@ -226,6 +267,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     passPlayModalOpen,
     noMercyDeckModalOpen,
     socialTablesModalOpen,
+    confirmExitRoomId,
   ]);
 
   useEffect(() => {
@@ -334,7 +376,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   };
 
   const handleQuickOnlineMode = async (
-    targetPlayers: 2 | 4,
+    targetPlayers: 2 | 3 | 4,
     actionKey = 'random_online'
   ) => {
     if (!isSignedIn) {
@@ -406,7 +448,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     setPassPlayModalOpen(false);
     launchOfflinePractice({
       mode: passPlayMode,
-      playerCount: passPlayCount === 2 ? 2 : 4,
+      playerCount: passPlayCount,
       difficulty: aiDifficulty,
       ...(activeNoMercyConfig ? { noMercy: activeNoMercyConfig } : {}),
       passAndPlay: {
@@ -933,12 +975,12 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       className="flex items-center p-0.5 rounded-xl bg-white border-2 border-[#111827] shrink-0"
                       aria-label="Player count"
                     >
-                      {([2, 4] as const).map((cnt) => (
+                      {([2, 3, 4] as const).map((cnt) => (
                         <button
                           key={cnt}
                           type="button"
                           onClick={() => setPlayerCount(cnt)}
-                          className={`min-h-[30px] px-2.5 rounded-lg font-mono text-[11px] font-black cursor-pointer transition ${
+                          className={`min-h-[30px] px-2 rounded-lg font-mono text-[11px] font-black cursor-pointer transition ${
                             playerCount === cnt
                               ? 'bg-[#FACC15] text-[#111827]'
                               : 'text-[#475569] hover:text-[#111827]'
@@ -1229,7 +1271,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                           {busyAction === 'random_online' ? 'Matching...' : 'Classic Online'}
                         </div>
                         <div className="text-[10px] sm:text-[11px] font-bold text-[#047857] mt-0.5 truncate">
-                          Live players · 2P/4P
+                          Live players · 2P/3P/4P
                         </div>
                       </div>
                     </button>
@@ -1632,7 +1674,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                   ) : (
                     <>
                       No public tables waiting right now. Tap <strong>Classic Online</strong> to match with
-                      live 2P or 4P players, or <strong>Create room</strong> to host your own!
+                      live 2P, 3P, or 4P players, or <strong>Create room</strong> to host your own!
                     </>
                   )}
                 </p>
@@ -2003,12 +2045,19 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 <div>
                   <label
                     htmlFor="room-code-input"
-                    className={`block text-xs font-bold mb-1.5 ${
-                      isNoMercyTab ? 'text-slate-300' : 'text-[#475569]'
+                    className={`block text-xs font-bold mb-1 ${
+                      isNoMercyTab ? 'text-slate-200' : 'text-[#475569]'
                     }`}
                   >
                     Enter 6-character table code
                   </label>
+                  <p
+                    className={`text-[11px] font-semibold mb-2 ${
+                      isNoMercyTab ? 'text-slate-400' : 'text-[#64748B]'
+                    }`}
+                  >
+                    Works automatically for both Classic Ludo and No Mercy tables.
+                  </p>
                   <input
                     id="room-code-input"
                     type="text"
@@ -2020,16 +2069,97 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     placeholder="E.G. K7M4P2"
                     className="w-full px-4 py-3 rounded-2xl border-2 font-mono text-lg font-extrabold tracking-[0.2em] text-center uppercase focus:outline-none bg-[#F8FAFC] border-[#111827] text-[#111827] placeholder:text-[#94A3B8]"
                   />
+
+                  {joinCode.length === 6 && isSignedIn && (
+                    <div className="mt-2.5">
+                      {joinPreview.loading ? (
+                        <div
+                          className={`rounded-xl px-3 py-2 text-xs font-bold border text-center ${
+                            isNoMercyTab
+                              ? 'bg-white/10 border-white/15 text-slate-200'
+                              : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+                          }`}
+                        >
+                          Checking table {joinCode}...
+                        </div>
+                      ) : joinPreview.room ? (
+                        (() => {
+                          const preview = joinPreview.room;
+                          const previewNoMercy = Boolean(preview.noMercy?.enabled);
+                          const isFinished = preview.status === 'finished';
+                          const isFull =
+                            preview.status === 'waiting' &&
+                            preview.seats.length >= preview.maxPlayers &&
+                            !preview.playerUids.includes(profile.uid);
+                          return (
+                            <div
+                              className={`rounded-xl px-3 py-2 text-xs font-bold border-2 flex items-center justify-between gap-2 ${
+                                isFinished
+                                  ? 'bg-[#FEE2E2] border-[#EF4444] text-[#991B1B]'
+                                  : previewNoMercy
+                                    ? 'bg-[#FFE4E6] border-[#E11D48] text-[#9F1239]'
+                                    : 'bg-[#EFF6FF] border-[#2563EB] text-[#1E40AF]'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                                {previewNoMercy ? (
+                                  <Flame className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Crown className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {isFinished
+                                    ? 'This match has already finished'
+                                    : previewNoMercy
+                                      ? `No Mercy · ${getNoMercyVariantMeta(preview.noMercy!.variant).name}`
+                                      : `Classic Ludo · ${preview.mode === 'quick' ? 'Quick' : 'Standard'}`}
+                                </span>
+                              </span>
+                              {!isFinished && (
+                                <span className="font-mono text-[11px] font-extrabold shrink-0">
+                                  {isFull
+                                    ? 'Full'
+                                    : `${preview.seats.length}/${preview.maxPlayers} seats`}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <div className="rounded-xl px-3 py-2 text-xs font-bold border bg-[#FEF3C7] border-[#F59E0B] text-[#92400E] text-center">
+                          No table found for code {joinCode}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <button
                   type="submit"
-                  disabled={joinCode.length !== 6 || busyAction !== null}
+                  disabled={
+                    joinCode.length !== 6 ||
+                    busyAction !== null ||
+                    joinPreview.room?.status === 'finished'
+                  }
                   className={`min-h-[48px] w-full py-3 rounded-2xl font-display font-extrabold text-sm cursor-pointer disabled:opacity-50 ${
-                    isNoMercyTab ? 'game-btn-crimson' : 'game-btn-blue'
+                    joinPreview.room?.noMercy?.enabled
+                      ? 'game-btn-crimson'
+                      : joinPreview.room && !joinPreview.room.noMercy?.enabled
+                        ? 'game-btn-blue'
+                        : isNoMercyTab
+                          ? 'game-btn-crimson'
+                          : 'game-btn-blue'
                   }`}
                 >
-                  {busyAction === 'join' ? 'Joining table...' : 'Join room'}
+                  {busyAction === 'join'
+                    ? 'Joining table...'
+                    : joinPreview.room?.status === 'finished'
+                      ? 'Match Finished'
+                      : joinPreview.room?.noMercy?.enabled
+                        ? 'Join No Mercy Table'
+                        : joinPreview.room
+                          ? 'Join Classic Table'
+                          : 'Join room'}
                 </button>
               </form>
             </div>
@@ -2095,8 +2225,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 <div className={`text-xs font-bold mb-2 ${isNoMercyTab ? 'text-slate-300' : 'text-[#475569]'}`}>
                   Default players (Online, Private &amp; Bot)
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {([2, 4] as const).map((cnt) => (
+                <div className="grid grid-cols-3 gap-2">
+                  {([2, 3, 4] as const).map((cnt) => (
                     <button
                       key={cnt}
                       type="button"
@@ -2458,18 +2588,24 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
               <div className="space-y-4">
                 <div>
                   <div className="text-xs font-bold text-[#475569] mb-2">Choose your table</div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-3 gap-2">
                     {([
                       {
                         count: 2 as const,
                         title: '2 Players',
-                        sub: 'Head-to-head 1v1',
+                        sub: '1v1 Duel',
                         dots: ['#EC1C24', '#FACC15'],
+                      },
+                      {
+                        count: 3 as const,
+                        title: '3 Players',
+                        sub: '3-way brawl',
+                        dots: ['#EC1C24', '#10B981', '#FACC15'],
                       },
                       {
                         count: 4 as const,
                         title: '4 Players',
-                        sub: 'Classic 4-corner board',
+                        sub: '4-corner board',
                         dots: ['#EC1C24', '#10B981', '#FACC15', '#2563EB'],
                       },
                     ]).map((opt) => {
@@ -2479,7 +2615,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                           key={opt.count}
                           type="button"
                           onClick={() => setRandomMatchPlayers(opt.count)}
-                          className={`rounded-2xl p-3.5 text-left border-2 transition-all cursor-pointer ${
+                          className={`rounded-2xl p-3 text-left border-2 transition-all cursor-pointer ${
                             active
                               ? 'bg-gradient-to-b from-[#ECFFF6] to-[#A7F3D0] border-[#111827] shadow-[0_4px_0_#111827]'
                               : 'bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#111827]'

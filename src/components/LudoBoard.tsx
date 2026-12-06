@@ -803,8 +803,13 @@ export const LudoBoard = React.memo(function LudoBoard({
   const applyBoardShakeDom = (x: number, y: number) => {
     const el = boardContainerRef.current;
     if (!el) return;
-    el.style.transform =
-      x !== 0 || y !== 0 ? `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)` : '';
+    if (x !== 0 || y !== 0) {
+      el.style.willChange = 'transform';
+      el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+    } else {
+      el.style.transform = '';
+      el.style.willChange = '';
+    }
   };
 
   const applyTokenDomFrame = (
@@ -1542,7 +1547,7 @@ export const LudoBoard = React.memo(function LudoBoard({
       style={{
         background: theme.outerBezelGradient,
         contain: 'layout style paint',
-        willChange: 'transform',
+        touchAction: 'manipulation',
       }}
     >
       <div
@@ -1553,6 +1558,7 @@ export const LudoBoard = React.memo(function LudoBoard({
           <svg
             viewBox="0 0 600 600"
             className="w-full h-full block overflow-visible"
+            style={{ touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent' }}
             role="img"
             aria-label={`Ludo Crown 15 by 15 game board — ${theme.name}`}
           >
@@ -1785,10 +1791,21 @@ export const LudoBoard = React.memo(function LudoBoard({
               const y = (token.row + 0.5 + token.offsetY) * CELL;
 
               const isOuterTrackPin = token.step >= 0 && token.step <= 50;
+              const tokenGlobalIdx = getGlobalTrackIndex(token.color, token.step);
+              const isPinOnSafeSquare =
+                tokenGlobalIdx !== null && SAFE_TRACK_INDICES.has(tokenGlobalIdx);
               const isEnemyTargetPin = Boolean(
                 activeTargeting?.stage === 'pick_enemy_pin' &&
                   token.color !== currentTurnColor &&
                   isOuterTrackPin &&
+                  !isPinOnSafeSquare &&
+                  !noMercyState?.eliminated?.[token.color]
+              );
+              const isEnemySafeProtectedDuringTarget = Boolean(
+                activeTargeting?.stage === 'pick_enemy_pin' &&
+                  token.color !== currentTurnColor &&
+                  isOuterTrackPin &&
+                  isPinOnSafeSquare &&
                   !noMercyState?.eliminated?.[token.color]
               );
               const isOwnSwapTargetPin = Boolean(
@@ -1838,8 +1855,16 @@ export const LudoBoard = React.memo(function LudoBoard({
                       onSelectToken(token.tokenIndex);
                     }
                   }}
-                  onMouseEnter={() => {
-                    if (token.isMovable) setHoveredTokenIdx(token.tokenIndex);
+                  onMouseEnter={(e) => {
+                    // Skip hover path preview on touch-emulated mouse events to avoid sticky previews on mobile
+                    if (
+                      token.isMovable &&
+                      typeof window !== 'undefined' &&
+                      !window.matchMedia('(pointer: coarse)').matches &&
+                      (e.nativeEvent as PointerEvent | MouseEvent).detail === 0
+                    ) {
+                      setHoveredTokenIdx(token.tokenIndex);
+                    }
                   }}
                   onMouseLeave={() => {
                     if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
@@ -1875,6 +1900,20 @@ export const LudoBoard = React.memo(function LudoBoard({
                   }}
                 >
                   {isPinClickable && <circle cx={0} cy={-8} r={29} fill="transparent" />}
+
+                  {isEnemySafeProtectedDuringTarget && (
+                    <g className="pointer-events-none">
+                      <circle
+                        cx={0}
+                        cy={-14}
+                        r={21}
+                        fill="rgba(250,204,21,0.16)"
+                        stroke="#FACC15"
+                        strokeWidth={2.2}
+                        strokeDasharray="3 3"
+                      />
+                    </g>
+                  )}
 
                   {isPowerTargetable && (
                     <g className="animate-nm-reticle">

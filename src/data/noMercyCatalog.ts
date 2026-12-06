@@ -246,7 +246,7 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     category: 'control',
     name: 'Quantum Swap',
     shortName: 'Swap',
-    description: 'Pick one of your outer-track pins & an opponent pin to trade board spots!',
+    description: 'Pick one of your outer-track pins & an exposed opponent pin (outside Safe Zones) to swap!',
     targetType: 'swap_pair',
     badgeText: 'SWAP',
     accentHex: '#e879f9',

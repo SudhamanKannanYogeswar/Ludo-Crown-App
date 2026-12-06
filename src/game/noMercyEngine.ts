@@ -262,15 +262,42 @@ export function isStepBlockedByOpponentWall(
   return false;
 }
 
+/**
+ * Returns true ONLY if the pin is on the outer 52-tile track AND NOT standing on any of the
+ * 8 Safe Zones (4 colored start squares + 4 star safe tiles). Pins in Yard (-1), Safe Zones,
+ * Home Column (51..55), or Home Finish (56) are strictly protected.
+ */
+export function isPinExposedOnOuterTrack(color: PlayerColor, step: number): boolean {
+  const gIdx = getGlobalTrackIndex(color, step);
+  return gIdx !== null && !SAFE_TRACK_INDICES.has(gIdx);
+}
+
 export function getNoMercyMovableTokenIndices(
   tokens: TokenPositions,
   color: PlayerColor,
   diceValue: number,
-  walls: NoMercyWall[] = []
+  walls: NoMercyWall[] = [],
+  rawDiceValue?: number
 ): number[] {
-  const baseMovable = getMovableTokenIndices(tokens, color, diceValue);
   const positions = tokens[color] || [-1, -1, -1, -1];
-  return baseMovable.filter((idx) => !isStepBlockedByOpponentWall(color, positions[idx], diceValue, walls));
+  const effectiveRawDice = rawDiceValue ?? diceValue;
+  const movable: number[] = [];
+
+  for (let i = 0; i < 4; i++) {
+    const step = positions[i];
+    if (step === -1) {
+      if (effectiveRawDice === 6 && !isStepBlockedByOpponentWall(color, step, diceValue, walls)) {
+        movable.push(i);
+      }
+    } else if (
+      step < 56 &&
+      step + diceValue <= 56 &&
+      !isStepBlockedByOpponentWall(color, step, diceValue, walls)
+    ) {
+      movable.push(i);
+    }
+  }
+  return movable;
 }
 
 export function decrementWallsOnTurnEnd(state: NoMercyRoomState): void {
@@ -587,6 +614,11 @@ function applyPinStrikeToYard(
   targetColor: PlayerColor,
   tokenIdx: number
 ): { hit: boolean; blockedBy?: 'dodge' | 'shield'; eliminated: boolean } {
+  // Unconditional Safe Zone & Home Column immunity guard — no power or strike may ever KO a protected pin!
+  const targetStep = nextTokens[targetColor]?.[tokenIdx];
+  if (targetStep === undefined || !isPinExposedOnOuterTrack(targetColor, targetStep)) {
+    return { hit: false, eliminated: false };
+  }
   const blocked = tryAbsorbPowerHit(nextNoMercy, targetColor);
   if (blocked) {
     return { hit: false, blockedBy: blocked, eliminated: false };
@@ -660,6 +692,14 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     if (gIdx === null) {
       return { applied: false, nextTokens: tokens, nextNoMercy: noMercyState, message: 'Target must be on outer track!' };
     }
+    if (SAFE_TRACK_INDICES.has(gIdx)) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Safe Zone pins are immune to Orbital Strike!',
+      };
+    }
     const res = applyPinStrikeToYard(nextTokens, nextNoMercy, actorColor, targetColor, targetTokenIdx);
     fxEvent = {
       id: nowMs,
@@ -716,6 +756,14 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     const gIdx = getGlobalTrackIndex(targetColor, pos);
     if (gIdx === null) {
       return { applied: false, nextTokens: tokens, nextNoMercy: noMercyState, message: 'Target must be on outer track!' };
+    }
+    if (SAFE_TRACK_INDICES.has(gIdx)) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Safe Zone pins are immune to Shockwave -5!',
+      };
     }
     const blocked = tryAbsorbPowerHit(nextNoMercy, targetColor);
     if (blocked) {
@@ -922,6 +970,14 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     if (ownG === null || enemyG === null) {
       return { applied: false, nextTokens: tokens, nextNoMercy: noMercyState, message: 'Both pins must be on the outer track!' };
     }
+    if (SAFE_TRACK_INDICES.has(enemyG)) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Opponent pins on a Safe Zone cannot be swapped!',
+      };
+    }
     const blocked = tryAbsorbPowerHit(nextNoMercy, targetColor);
     if (blocked) {
       fxEvent = {
@@ -1017,7 +1073,7 @@ export function maybeTriggerSuddenDeathStorm(
       if (nextNoMercy.eliminated[s.color]) return;
       (nextTokens[s.color] || []).forEach((pos, idx) => {
         const g = getGlobalTrackIndex(s.color, pos);
-        if (g === tile) {
+        if (g === tile && !SAFE_TRACK_INDICES.has(g)) {
           const blocked = tryAbsorbPowerHit(nextNoMercy, s.color);
           if (!blocked) {
             nextTokens[s.color][idx] = -1;

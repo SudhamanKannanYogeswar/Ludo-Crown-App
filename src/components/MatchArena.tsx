@@ -15,6 +15,7 @@ import {
   Ghost,
   Hand,
   Heart,
+  Home,
   LogOut,
   MessageSquare,
   Palette,
@@ -39,7 +40,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { MAX_REROLL_TOKENS, PausedOfflineSnapshot, useApp } from '../contexts/AppContext';
-import { isCapacitorNativeApp } from '../firebase';
+import { isCapacitorNativeApp, reconnectFirestore } from '../firebase';
 import {
   BACKDROP_THEMES,
   BOARD_THEMES,
@@ -80,6 +81,7 @@ import {
   decrementWallsOnTurnEnd,
   findNextNoMercyTurnIndex,
   getNoMercyMovableTokenIndices,
+  isPinExposedOnOuterTrack,
   maybeTriggerChaseLeaderPhase,
   maybeTriggerSuddenDeathStorm,
   resolveNoMercyTokenMove,
@@ -89,8 +91,8 @@ import { prewarmTableFxPacks } from '../services/fxPackService';
 import {
   buildPostMatchShareText,
   buildRoomInviteShareText,
-  buildWhatsAppShareUrl,
   shareInviteOrResult,
+  shareViaWhatsApp,
 } from '../services/shareService';
 import {
   MatchSummary,
@@ -184,8 +186,8 @@ type RemoteQueueItem =
     };
 
 const PUBLIC_MATCH_WAIT_SECONDS = 30;
-const ONLINE_TURN_TIMEOUT_SECONDS = 18;
-const SEAT_STALE_MS = 30_000;
+const ONLINE_TURN_TIMEOUT_SECONDS = 22;
+const SEAT_STALE_MS = 90_000;
 const ALL_TOKEN_COLORS: PlayerColor[] = ['red', 'green', 'yellow', 'blue'];
 
 function withWriteTimeout<T>(promise: Promise<T>, ms = 8000): Promise<T> {
@@ -382,7 +384,12 @@ export function MatchArena() {
     }
 
     const count = offlineMatch?.playerCount || 4;
-    const colors: PlayerColor[] = count === 2 ? ['red', 'yellow'] : ['red', 'green', 'yellow', 'blue'];
+    const colors: PlayerColor[] =
+      count === 2
+        ? ['red', 'yellow']
+        : count === 3
+          ? ['red', 'green', 'yellow']
+          : ['red', 'green', 'yellow', 'blue'];
 
     const seats: RoomSeat[] = [
       {
@@ -1519,7 +1526,8 @@ export function MatchArena() {
 
   const tokensSig = useMemo(() => getTokensSig(tokens), [tokens]);
   const turnIdentityKey = `${activeRoom?.id || 'offline'}|${gameStatus}|${turnCount}|${turnIndex}|${turnPhase}|${rawDiceValue}|${tokensSig}`;
-  const isTurnAnimBusy = rollingAnim || boardAnimating || holdPause || remotePlayback.active;
+  const isTurnAnimBusy =
+    rollingAnim || boardAnimating || holdPause || remotePlayback.active || Boolean(crateRevealModal);
   const currentSeatUid = currentSeat?.uid || '';
   const currentSeatIsBot = Boolean(currentSeat?.isBot);
   const currentSeatAutoPlay = Boolean(currentSeat?.autoPlay);
@@ -1616,37 +1624,6 @@ export function MatchArena() {
     currentSeatAutoPlay,
     currentSeatTimedOutTurn,
     syncTurnClockElapsedMs,
-  ]);
-
-  // Intercept Android hardware back button during a live online match to offer graceful Auto-Play exit
-  useEffect(() => {
-    if (!isCapacitorNativeApp() || !isOnline || gameStatus !== 'playing' || Boolean(matchSummary)) {
-      return;
-    }
-    let handle: { remove: () => Promise<void> } | null = null;
-    CapacitorApp.addListener('backButton', () => {
-      if (myFinished || myEliminated || isSpectating || matchShouldCompleteNow) {
-        exitActiveRoom();
-        return;
-      }
-      setExitConfirmOpen((prev) => !prev);
-    })
-      .then((h) => {
-        handle = h;
-      })
-      .catch(() => {});
-    return () => {
-      handle?.remove().catch(() => {});
-    };
-  }, [
-    isOnline,
-    gameStatus,
-    matchSummary,
-    myFinished,
-    myEliminated,
-    isSpectating,
-    matchShouldCompleteNow,
-    exitActiveRoom,
   ]);
 
   // Auto-Fill Quick Match After ~30 Seconds (Public tables only; private friend rooms never auto-fill)
@@ -1777,7 +1754,8 @@ export function MatchArena() {
         tokens,
         currentSeat.color,
         rawDiceValue + nitro,
-        noMercyState.walls
+        noMercyState.walls,
+        rawDiceValue
       );
     }
     return getMovableTokenIndices(tokens, currentSeat.color, rawDiceValue);
@@ -2270,7 +2248,14 @@ export function MatchArena() {
         }
         return true;
       } catch {
-        // Snapshot listener will reconcile if network hiccups
+        // Revert optimistic board state and nudge Firestore reconnect cleanly
+        if (isOnline && activeRoom?.tokens) {
+          setOnlineDisplayTokens(cloneTokenPositions(activeRoom.tokens));
+          reconnectFirestore().catch(() => {});
+        }
+        if (source === 'human') {
+          showToast('Connection hiccup — syncing live board…', 'info');
+        }
         return false;
       } finally {
         turnActionLockRef.current = false;
@@ -2331,11 +2316,22 @@ export function MatchArena() {
           !noMercyState.eliminated[s.color] &&
           (tokens[s.color] || []).some((step) => step >= 0 && step <= 50)
       );
+      const hasExposedEnemyOuter = seats.some(
+        (s) =>
+          s.color !== currentSeat.color &&
+          !noMercyState.eliminated[s.color] &&
+          (tokens[s.color] || []).some((step) => isPinExposedOnOuterTrack(s.color, step))
+      );
       const hasOwnOuter = (tokens[currentSeat.color] || []).some((step) => step >= 0 && step <= 50);
 
       if (def.targetType === 'enemy_pin') {
-        if (!hasEnemyOuter) {
-          showToast('No enemy pins on the outer track to target yet!', 'info');
+        if (!hasExposedEnemyOuter) {
+          showToast(
+            hasEnemyOuter
+              ? 'All opponent pins are protected on Safe Zones!'
+              : 'No exposed opponent pins on the outer track yet!',
+            'info'
+          );
           return;
         }
         setActiveTargeting({ powerId, stage: 'pick_enemy_pin' });
@@ -2347,8 +2343,13 @@ export function MatchArena() {
           showToast('Deploy at least one of your pins onto the outer track first!', 'info');
           return;
         }
-        if (!hasEnemyOuter) {
-          showToast('No opponent pins on the outer track to swap with!', 'info');
+        if (!hasExposedEnemyOuter) {
+          showToast(
+            hasEnemyOuter
+              ? 'Opponent pins on Safe Zones cannot be swapped!'
+              : 'No exposed opponent pins on the outer track to swap with!',
+            'info'
+          );
           return;
         }
         setActiveTargeting({ powerId, stage: 'pick_own_pin' });
@@ -2534,18 +2535,13 @@ export function MatchArena() {
       const isHumanAction =
         source === 'human' && !actorSeat.isBot && (isPassAndPlay || actorSeat.uid === myUid);
 
-      const isSeatStaleNow =
-        isOnline &&
-        !actorSeat.isBot &&
-        actorSeat.lastSeenMs !== undefined &&
-        Date.now() - actorSeat.lastSeenMs > SEAT_STALE_MS;
       const prevMissedTurns = actorSeat.missedTurns || 0;
+      // Always honor 1-turn grace for active seats (never skip grace solely due to cross-device clock skew!)
       const isFirstMissGrace =
         isOnline &&
         source === 'autoplay' &&
         !actorSeat.autoPlay &&
         !actorSeat.away &&
-        !isSeatStaleNow &&
         !isSeatFinished(actorSeat, tokens) &&
         prevMissedTurns < 1;
 
@@ -2700,7 +2696,7 @@ export function MatchArena() {
         const effectiveSteps = rolled + nitroSteps;
         const legal =
           isNoMercy && noMercyState
-            ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls)
+            ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls, rolled)
             : getMovableTokenIndices(tokens, actorSeat.color, rolled);
 
         // No legal move — pause showing the rolled number & increment pity counter.
@@ -2857,7 +2853,13 @@ export function MatchArena() {
             }));
           }
         } catch {
-          // Network hiccup — snapshot listener will reconcile state cleanly
+          // Network hiccup — nudge reconnect & notify human cleanly
+          if (isOnline) {
+            reconnectFirestore().catch(() => {});
+          }
+          if (isHumanMe) {
+            showToast('Connection hiccup — syncing roll with table…', 'info');
+          }
         } finally {
           turnActionLockRef.current = false;
         }
@@ -2937,23 +2939,18 @@ export function MatchArena() {
       const effectiveSteps = rawDiceValue + nitroSteps;
       const legal =
         isNoMercy && noMercyState
-          ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls)
+          ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls, rawDiceValue)
           : getMovableTokenIndices(tokens, actorSeat.color, rawDiceValue);
       if (!legal.includes(tokenIdx)) return;
 
       const isGraceMoveTimeout = isOnline && source === 'autoplay' && Boolean(actorSeat.timedOutCurrentTurn);
-      const isSeatStaleNow =
-        isOnline &&
-        !actorSeat.isBot &&
-        actorSeat.lastSeenMs !== undefined &&
-        Date.now() - actorSeat.lastSeenMs > SEAT_STALE_MS;
+      // Always honor 1-turn grace for active seats (never skip grace solely due to cross-device clock skew!)
       const isSecondConsecutiveMissMove =
         isOnline &&
         source === 'autoplay' &&
         !isGraceMoveTimeout &&
         !actorSeat.autoPlay &&
         !actorSeat.away &&
-        !isSeatStaleNow &&
         !isSeatFinished(actorSeat, tokens) &&
         (actorSeat.missedTurns || 0) < 1;
 
@@ -3288,7 +3285,14 @@ export function MatchArena() {
           }));
         }
       } catch {
-        // Network hiccup — snapshot listener will reconcile cleanly
+        // Network hiccup — revert optimistic board display & nudge Firestore reconnect cleanly
+        if (isOnline && activeRoom?.tokens) {
+          setOnlineDisplayTokens(cloneTokenPositions(activeRoom.tokens));
+          reconnectFirestore().catch(() => {});
+        }
+        if (source === 'human') {
+          showToast('Connection hiccup — syncing move with table…', 'info');
+        }
       } finally {
         turnActionLockRef.current = false;
       }
@@ -3442,13 +3446,13 @@ export function MatchArena() {
         // 1st missed turn rolled a legal move — finish the pawn move promptly without another 18s wait
         targetDelayMs = myDriverRank === 0 ? 1100 : 2800 + myDriverRank * 900;
       } else if (currentSeatAway) {
-        // Player backgrounded app -> brief 5s grace then Auto-Play steps in
-        targetDelayMs = 5000 + myDriverRank * 2400;
+        // Player backgrounded app -> brief 5.5s grace then Auto-Play steps in
+        targetDelayMs = 5500 + myDriverRank * 2400;
       } else if (currentSeatStale) {
-        // Player's mobile network dropped without clean exit -> Auto-Play takes over after 6.5s
-        targetDelayMs = 6500 + myDriverRank * 2400;
+        // Player's mobile network silent for 90s+ -> Auto-Play takes over after 12s
+        targetDelayMs = 12_000 + myDriverRank * 2400;
       } else {
-        // Active human just idle/AFK -> grace timer (18s) then automatic move so opponents never stall
+        // Active human just idle/AFK -> comfortable 22s turn timer then automatic move so opponents never stall
         targetDelayMs = ONLINE_TURN_TIMEOUT_SECONDS * 1000 + myDriverRank * 2400;
       }
     }
@@ -3629,7 +3633,8 @@ export function MatchArena() {
             latest.tokens,
             seatNow.color,
             effectiveSteps,
-            latest.noMercyState.walls
+            latest.noMercyState.walls,
+            latest.rawDiceValue
           );
           chosen = legalNm.includes(chosen) ? chosen : (legalNm[0] ?? -1);
         }
@@ -3911,6 +3916,24 @@ export function MatchArena() {
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
+  const handleWhatsAppShareRoom = async () => {
+    if (!activeRoom) return;
+    const text = buildRoomInviteShareText({
+      roomCode: activeRoom.roomCode,
+      hostName: profile.displayName,
+      maxPlayers: activeRoom.maxPlayers,
+      mode: activeRoom.mode,
+    });
+    const result = await shareViaWhatsApp({
+      title: `Join my Ludo Crown Table (${activeRoom.roomCode})`,
+      text,
+      dialogTitle: 'Share table invite on WhatsApp',
+    });
+    if (result === 'copied') {
+      showToast('Invite message copied! Paste in WhatsApp or chat.', 'success');
+    }
+  };
+
   const handleNativeShareRoom = async () => {
     if (!activeRoom) return;
     const text = buildRoomInviteShareText({
@@ -3926,6 +3949,24 @@ export function MatchArena() {
     });
     if (result === 'copied') {
       showToast('Invite message + Play Store link copied! Paste in WhatsApp or chat.', 'success');
+    }
+  };
+
+  const handleWhatsAppShareSummary = async () => {
+    if (!matchSummary) return;
+    const text = buildPostMatchShareText({
+      summary: matchSummary,
+      playerName: profile.displayName,
+      isPassAndPlay,
+      roomCode: activeRoom?.roomCode,
+    });
+    const result = await shareViaWhatsApp({
+      title: 'Ludo Crown Match Result',
+      text,
+      dialogTitle: 'Share result on WhatsApp',
+    });
+    if (result === 'copied') {
+      showToast('Match result copied! Paste in WhatsApp or chat.', 'success');
     }
   };
 
@@ -4054,6 +4095,134 @@ export function MatchArena() {
       maybeShowInterstitialAfterMatch();
     }
   };
+
+  // Unified Android hardware back button & Escape handler covering Victory / Summary screen,
+  // all overlays, waiting rooms, and both online and offline matches.
+  const arenaBackStateRef = useRef({
+    crateRevealModal,
+    exitConfirmOpen,
+    offlineExitConfirmOpen,
+    inviteModalOpen,
+    waitingExtrasOpen,
+    tauntTrayOpen,
+    chatSheetOpen,
+    activeTargeting,
+    matchSummary,
+    gameStatus,
+    isPassAndPlay,
+    myFinished,
+    myEliminated,
+    isSpectating,
+    matchShouldCompleteNow,
+    isOnline,
+    handleLeaveMatch,
+  });
+  arenaBackStateRef.current = {
+    crateRevealModal,
+    exitConfirmOpen,
+    offlineExitConfirmOpen,
+    inviteModalOpen,
+    waitingExtrasOpen,
+    tauntTrayOpen,
+    chatSheetOpen,
+    activeTargeting,
+    matchSummary,
+    gameStatus,
+    isPassAndPlay,
+    myFinished,
+    myEliminated,
+    isSpectating,
+    matchShouldCompleteNow,
+    isOnline,
+    handleLeaveMatch,
+  };
+
+  useEffect(() => {
+    const dismissSummaryOrExit = () => {
+      const s = arenaBackStateRef.current;
+      if (s.crateRevealModal) {
+        setCrateRevealModal(null);
+        return;
+      }
+      if (s.exitConfirmOpen) {
+        setExitConfirmOpen(false);
+        return;
+      }
+      if (s.offlineExitConfirmOpen) {
+        setOfflineExitConfirmOpen(false);
+        return;
+      }
+      if (s.inviteModalOpen) {
+        setInviteModalOpen(false);
+        return;
+      }
+      if (s.waitingExtrasOpen) {
+        setWaitingExtrasOpen(false);
+        return;
+      }
+      if (s.tauntTrayOpen) {
+        setTauntTrayOpen(false);
+        return;
+      }
+      if (s.chatSheetOpen) {
+        setChatSheetOpen(false);
+        return;
+      }
+      if (s.activeTargeting) {
+        setActiveTargeting(null);
+        return;
+      }
+      if (s.matchSummary || s.gameStatus === 'finished') {
+        const isFinal = Boolean(s.matchSummary?.isFinalResults || s.gameStatus === 'finished');
+        if (isFinal) {
+          s.handleLeaveMatch(true);
+        } else {
+          if (!s.isPassAndPlay) setIsSpectating(true);
+          setMatchSummary(null);
+        }
+        return;
+      }
+      if (
+        s.gameStatus === 'waiting' ||
+        s.myFinished ||
+        s.myEliminated ||
+        s.isSpectating ||
+        s.matchShouldCompleteNow
+      ) {
+        s.handleLeaveMatch(true);
+        return;
+      }
+      if (s.isOnline) {
+        setExitConfirmOpen(true);
+      } else {
+        setOfflineExitConfirmOpen(true);
+      }
+    };
+
+    const onEscapeSummary = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const s = arenaBackStateRef.current;
+      if (s.activeTargeting) {
+        setActiveTargeting(null);
+      } else if (s.matchSummary || s.gameStatus === 'finished') {
+        dismissSummaryOrExit();
+      }
+    };
+    window.addEventListener('keydown', onEscapeSummary);
+
+    let handle: { remove: () => Promise<void> } | null = null;
+    if (isCapacitorNativeApp()) {
+      CapacitorApp.addListener('backButton', dismissSummaryOrExit)
+        .then((h) => {
+          handle = h;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      window.removeEventListener('keydown', onEscapeSummary);
+      handle?.remove().catch(() => {});
+    };
+  }, []);
 
   const handlePracticeRestart = () => {
     const wasFinishedMatch = Boolean(matchSummary);
@@ -4495,7 +4664,11 @@ export function MatchArena() {
   if (isOnline && activeRoom && activeRoom.status === 'waiting') {
     const isHost = activeRoom.hostUid === myUid;
     const seatOrderColors: PlayerColor[] =
-      activeRoom.maxPlayers === 2 ? ['red', 'yellow'] : ['red', 'green', 'blue', 'yellow'];
+      activeRoom.maxPlayers === 2
+        ? ['red', 'yellow']
+        : activeRoom.maxPlayers === 3
+          ? ['red', 'green', 'yellow']
+          : ['red', 'green', 'blue', 'yellow'];
     const seatTintMap: Record<
       PlayerColor,
       { bg: string; pillBg: string; pillText: string; readyText: string; badgeBg: string; badgeText: string }
@@ -4812,22 +4985,14 @@ export function MatchArena() {
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                      <a
-                        href={buildWhatsAppShareUrl(
-                          buildRoomInviteShareText({
-                            roomCode: activeRoom.roomCode,
-                            hostName: profile.displayName,
-                            maxPlayers: activeRoom.maxPlayers,
-                            mode: activeRoom.mode,
-                          })
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        type="button"
+                        onClick={handleWhatsAppShareRoom}
                         className="min-h-[34px] py-1.5 px-2.5 rounded-xl game-btn-green font-display font-extrabold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer text-center"
                       >
                         <Send className="w-3 h-3 shrink-0" />
                         <span>WhatsApp Invite</span>
-                      </a>
+                      </button>
                       <button
                         type="button"
                         onClick={handleNativeShareRoom}
@@ -5273,22 +5438,14 @@ export function MatchArena() {
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                      <a
-                        href={buildWhatsAppShareUrl(
-                          buildRoomInviteShareText({
-                            roomCode: activeRoom.roomCode,
-                            hostName: profile.displayName,
-                            maxPlayers: activeRoom.maxPlayers,
-                            mode: activeRoom.mode,
-                          })
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        type="button"
+                        onClick={handleWhatsAppShareRoom}
                         className="py-2 px-3 rounded-xl game-btn-green font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer text-center"
                       >
                         <Send className="w-3.5 h-3.5 shrink-0" />
                         <span>WhatsApp Invite</span>
-                      </a>
+                      </button>
                       <button
                         type="button"
                         onClick={handleNativeShareRoom}
@@ -6330,9 +6487,9 @@ export function MatchArena() {
           <button
             type="button"
             onClick={() => setMySeatAutoPlay(false)}
-            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg game-btn-blue text-[11px] font-display font-extrabold shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl game-btn-blue text-xs font-display font-extrabold shrink-0 cursor-pointer"
           >
-            <Hand className="w-3 h-3" />
+            <Hand className="w-3.5 h-3.5" />
             Take Control
           </button>
         </div>
@@ -6539,12 +6696,30 @@ export function MatchArena() {
                 value={diceValue}
                 rolling={effectiveRollingAnim}
                 canRoll={
-                  isMyTurn && turnPhase === 'roll' && !boardAnimating && !holdPause && !remotePlayback.active
+                  ((isMyTurn && turnPhase === 'roll') ||
+                    Boolean(
+                      isOnline &&
+                        networkOnline &&
+                        gameStatus === 'playing' &&
+                        !myFinished &&
+                        !myEliminated &&
+                        mySeat?.autoPlay &&
+                        currentSeat?.uid === myUid
+                    )) &&
+                  !boardAnimating &&
+                  !holdPause &&
+                  !remotePlayback.active
                 }
                 diceThemeId={profile.diceTheme}
                 activeColor={displayActiveColor}
                 noMercyMode={isNoMercy}
-                onRoll={() => executeDiceRoll(currentSeat, 'human')}
+                onRoll={() => {
+                  if (isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid) {
+                    setMySeatAutoPlay(false);
+                    return;
+                  }
+                  executeDiceRoll(currentSeat, 'human');
+                }}
                 statusSubtext={
                   remotePlayback.active
                     ? remotePlayback.statusText
@@ -6552,15 +6727,17 @@ export function MatchArena() {
                       ? 'Moving pawn...'
                       : holdPause
                         ? holdStatusOverride || 'Next player...'
-                        : shouldAutoPlayOnlyMove
-                          ? 'Moving only legal pawn...'
-                          : isMyTurn && turnPhase === 'roll'
-                            ? isPassAndPlay && currentSeat
-                              ? `${currentSeat.name}'s Turn — Tap to Roll!`
-                              : 'Your Turn — Tap to Roll!'
-                            : isMyTurn && turnPhase === 'move'
-                              ? 'Tap a bouncing pawn on the board'
-                              : lastActionText
+                        : isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid
+                          ? 'Auto-Play ON — Tap to resume control'
+                          : shouldAutoPlayOnlyMove
+                            ? 'Moving only legal pawn...'
+                            : isMyTurn && turnPhase === 'roll'
+                              ? isPassAndPlay && currentSeat
+                                ? `${currentSeat.name}'s Turn — Tap to Roll!`
+                                : 'Your Turn — Tap to Roll!'
+                              : isMyTurn && turnPhase === 'move'
+                                ? 'Tap a bouncing pawn on the board'
+                                : lastActionText
                 }
                 fullWidth
               />
@@ -6708,12 +6885,30 @@ export function MatchArena() {
                     value={diceValue}
                     rolling={effectiveRollingAnim}
                     canRoll={
-                      isMyTurn && turnPhase === 'roll' && !boardAnimating && !holdPause && !remotePlayback.active
+                      ((isMyTurn && turnPhase === 'roll') ||
+                        Boolean(
+                          isOnline &&
+                            networkOnline &&
+                            gameStatus === 'playing' &&
+                            !myFinished &&
+                            !myEliminated &&
+                            mySeat?.autoPlay &&
+                            currentSeat?.uid === myUid
+                        )) &&
+                      !boardAnimating &&
+                      !holdPause &&
+                      !remotePlayback.active
                     }
                     diceThemeId={profile.diceTheme}
                     activeColor={displayActiveColor}
                     noMercyMode={isNoMercy}
-                    onRoll={() => executeDiceRoll(currentSeat, 'human')}
+                    onRoll={() => {
+                      if (isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid) {
+                        setMySeatAutoPlay(false);
+                        return;
+                      }
+                      executeDiceRoll(currentSeat, 'human');
+                    }}
                     statusSubtext={
                       remotePlayback.active
                         ? remotePlayback.statusText
@@ -6721,13 +6916,15 @@ export function MatchArena() {
                           ? 'Hopping square by square...'
                           : holdPause
                             ? holdStatusOverride || 'Passing turn...'
-                            : shouldAutoPlayOnlyMove
-                              ? 'Moving only legal pawn...'
-                              : isMyTurn && turnPhase === 'roll'
-                                ? 'Tap button or press Space'
-                                : isMyTurn && turnPhase === 'move'
-                                  ? 'Click any bouncing pawn'
-                                  : undefined
+                            : isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid
+                              ? 'Auto-Play ON — Tap to resume control'
+                              : shouldAutoPlayOnlyMove
+                                ? 'Moving only legal pawn...'
+                                : isMyTurn && turnPhase === 'roll'
+                                  ? 'Tap button or press Space'
+                                  : isMyTurn && turnPhase === 'move'
+                                    ? 'Click any bouncing pawn'
+                                    : undefined
                     }
                     fullWidth
                   />
@@ -7011,386 +7208,409 @@ export function MatchArena() {
         const myRankNum = matchSummary.finishRank || 1;
         const myOrdinal = formatOrdinalRank(myRankNum);
         const standingsList = matchSummary.standings || buildFinalStandings(seats, tokens);
+        const handleDismissSummary = () => {
+          if (isFinalScreen) {
+            handleLeaveMatch(true);
+          } else {
+            if (!isPassAndPlay) setIsSpectating(true);
+            setMatchSummary(null);
+          }
+        };
 
         return (
           <div
-            className="fixed inset-0 z-50 bg-[#0F172A]/60 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-[#0F172A]/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
             role="dialog"
             aria-modal="true"
             aria-label={isFinalScreen ? 'Final Match Results' : 'Match Victory'}
           >
-            <div className="relative overflow-hidden w-full max-w-md max-h-[90dvh] overflow-y-auto no-scrollbar rounded-3xl p-5 sm:p-6 animate-pop-in bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] text-[#111827]">
-              {(matchSummary.won || myRankNum === 1) && (
-                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-28 overflow-hidden">
-                  {CONFETTI_PIECES.map((c, idx) => (
-                    <span
-                      key={idx}
-                      className="absolute top-0 w-2.5 h-2.5 rounded-sm animate-confetti"
-                      style={{
-                        left: c.left,
-                        backgroundColor: c.color,
-                        animationDelay: c.delay,
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
+            <div className="relative flex flex-col w-full max-w-md max-h-[88dvh] overflow-hidden rounded-3xl animate-pop-in bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] text-[#111827]">
+              {/* Pinned Top Header with Always-Accessible Close (X) Button */}
+              <div className="relative shrink-0 px-4 sm:px-5 pt-4 pb-3 border-b border-[#E2E8F0] bg-white">
+                {(matchSummary.won || myRankNum === 1) && (
+                  <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-28 overflow-hidden">
+                    {CONFETTI_PIECES.map((c, idx) => (
+                      <span
+                        key={idx}
+                        className="absolute top-0 w-2.5 h-2.5 rounded-sm animate-confetti"
+                        style={{
+                          left: c.left,
+                          backgroundColor: c.color,
+                          animationDelay: c.delay,
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
 
-              <div className="relative text-center">
-                {isNoMercy && noMercyConfig && (
-                  <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FFE4E6] border border-[#111827] text-[#BE123C] text-[10px] font-display font-black uppercase tracking-wider mb-2 mr-1.5">
-                    <Flame className="w-3 h-3" />
-                    No Mercy · {getNoMercyVariantMeta(noMercyConfig.variant).name}
+                <button
+                  type="button"
+                  onClick={handleDismissSummary}
+                  aria-label={isFinalScreen ? 'Close and return to Home Menu' : 'Close summary'}
+                  className="absolute top-3 right-3 z-20 min-h-[44px] min-w-[44px] rounded-2xl border-2 border-[#111827] bg-[#F8FAFC] hover:bg-[#E2E8F0] active:scale-95 text-[#111827] flex items-center justify-center shadow-[0_2px_0_#111827] cursor-pointer transition-all"
+                >
+                  <X className="w-5 h-5 stroke-[2.5]" />
+                </button>
+
+                <div className="relative text-center px-8">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 mb-2">
+                    {isNoMercy && noMercyConfig && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FFE4E6] border border-[#111827] text-[#BE123C] text-[10px] font-display font-black uppercase tracking-wider">
+                        <Flame className="w-3 h-3" />
+                        No Mercy · {getNoMercyVariantMeta(noMercyConfig.variant).name}
+                      </div>
+                    )}
+                    {isFinalScreen && seats.length > 2 && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10px] font-display font-black uppercase tracking-wider bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]">
+                        <Trophy className="w-3 h-3" />
+                        Final Results
+                      </div>
+                    )}
+                    {!isFinalScreen && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DCFCE7] border border-[#059669] text-[10px] font-display font-black uppercase tracking-wider text-[#065F46]">
+                        <Eye className="w-3 h-3" />
+                        Match Still Live
+                      </div>
+                    )}
                   </div>
-                )}
-                {isFinalScreen && seats.length > 2 && (
-                  <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10px] font-display font-black uppercase tracking-wider mb-2 bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]">
-                    <Trophy className="w-3 h-3" />
-                    Final Results
+                  <div className="w-14 h-14 rounded-2xl bg-[#FEF9C3] border-2 border-[#111827] text-[#EAB308] mx-auto flex items-center justify-center shadow-xs">
+                    {myRankNum === 1 ? (
+                      <Crown className="w-7 h-7" />
+                    ) : myRankNum <= 3 ? (
+                      <Trophy className="w-7 h-7 text-[#D97706]" />
+                    ) : (
+                      <Sparkles className="w-7 h-7 text-[#1D4ED8]" />
+                    )}
                   </div>
-                )}
-                {!isFinalScreen && (
-                  <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DCFCE7] border border-[#059669] text-[10px] font-display font-black uppercase tracking-wider text-[#065F46] mb-2">
-                    <Eye className="w-3 h-3" />
-                    Match Still Live
-                  </div>
-                )}
-                <div className="w-16 h-16 rounded-2xl bg-[#FEF9C3] border-2 border-[#111827] text-[#EAB308] mx-auto flex items-center justify-center shadow-xs">
-                  {myRankNum === 1 ? (
-                    <Crown className="w-8 h-8" />
-                  ) : myRankNum <= 3 ? (
-                    <Trophy className="w-8 h-8 text-[#D97706]" />
-                  ) : (
-                    <Sparkles className="w-8 h-8 text-[#1D4ED8]" />
-                  )}
+                  <h2 className="mt-2 font-display text-xl sm:text-2xl font-black tracking-tight text-[#111827] leading-tight">
+                    {!isFinalScreen
+                      ? isPassAndPlay
+                        ? `${matchSummary.winnerName.toUpperCase()} FINISHED ${myOrdinal.toUpperCase()}!`
+                        : myRankNum === 1
+                          ? 'CROWN VICTORY!'
+                          : `FINISHED ${myOrdinal.toUpperCase()}!`
+                      : isPassAndPlay
+                        ? `${matchSummary.winnerName.toUpperCase()} WINS!`
+                        : matchSummary.won
+                          ? 'CROWN VICTORY!'
+                          : seats.length > 2
+                            ? `${myOrdinal.toUpperCase()} PLACE FINISH`
+                            : `${matchSummary.winnerName} WINS`}
+                  </h2>
+                  <p className="mt-0.5 text-xs font-semibold text-[#64748B]">
+                    {!isFinalScreen
+                      ? `${remainingActiveSeatsCount} player${remainingActiveSeatsCount === 1 ? '' : 's'} still racing · Watch live or head Home`
+                      : `Completed in ${matchSummary.turnsPlayed} turns`}
+                  </p>
                 </div>
-                <h2 className="mt-3 font-display text-2xl font-black tracking-tight text-[#111827]">
-                  {!isFinalScreen
-                    ? isPassAndPlay
-                      ? `${matchSummary.winnerName.toUpperCase()} FINISHED ${myOrdinal.toUpperCase()}!`
-                      : myRankNum === 1
-                        ? 'CROWN VICTORY!'
-                        : `FINISHED ${myOrdinal.toUpperCase()}!`
-                    : isPassAndPlay
-                      ? `${matchSummary.winnerName.toUpperCase()} WINS!`
-                      : matchSummary.won
-                        ? 'CROWN VICTORY!'
-                        : seats.length > 2
-                          ? `${myOrdinal.toUpperCase()} PLACE FINISH`
-                          : `${matchSummary.winnerName} WINS`}
-                </h2>
-                <p className="mt-1 text-xs font-semibold text-[#64748B]">
-                  {!isFinalScreen
-                    ? `${remainingActiveSeatsCount} player${remainingActiveSeatsCount === 1 ? '' : 's'} still racing · Watch live or head Home`
-                    : `Completed in ${matchSummary.turnsPlayed} turns`}
-                </p>
               </div>
 
-              {/* Ranked Standings Podium List */}
-              {standingsList.length > 0 && (isFinalScreen || standingsList.length > 2) && (
-                <div className="mt-4 rounded-2xl border-2 p-2.5 space-y-1.5 bg-[#F8FAFC] border-[#E2E8F0]">
-                  <div className="px-1 flex items-center justify-between">
-                    <span className="text-[10px] font-display font-black uppercase tracking-wider text-[#475569]">
-                      {isFinalScreen ? 'Final Standings' : 'Current Standings'}
-                    </span>
-                    <span className="text-[10px] font-bold text-[#64748B]">
-                      Pawns Home
-                    </span>
-                  </div>
-                  {standingsList.map((entry) => {
-                    const isSelf = !isPassAndPlay && !entry.isBot && entry.uid === myUid;
-                    const seatFinishedNow = entry.finishedTokens === 4;
-                    const medalCls =
-                      entry.rank === 1
-                        ? 'bg-gradient-to-b from-[#FEF08A] to-[#FACC15] border-[#CA8A04] text-[#854D0E]'
-                        : entry.rank === 2
-                          ? 'bg-gradient-to-b from-[#F1F5F9] to-[#CBD5E1] border-[#64748B] text-[#1E293B]'
-                          : entry.rank === 3
-                            ? 'bg-gradient-to-b from-[#FED7AA] to-[#FB923C] border-[#C2410C] text-[#7C2D12]'
-                            : 'bg-[#E2E8F0] border-[#94A3B8] text-[#475569]';
-                    return (
-                      <div
-                        key={`${entry.uid}-${entry.color}`}
-                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border ${
-                          isSelf
-                            ? 'bg-[#EFF6FF] border-[#2563EB]'
-                            : entry.rank === 1
-                              ? 'bg-[#FFFDF0] border-[#FACC15]'
-                              : 'bg-white border-[#E2E8F0]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`w-7 h-6 rounded-lg border text-[11px] font-display font-black inline-flex items-center justify-center shrink-0 ${medalCls}`}
-                          >
-                            {entry.rank === 1 ? <Crown className="w-3.5 h-3.5" /> : `#${entry.rank}`}
-                          </span>
-                          <PlayerAvatar
-                            avatarId={entry.avatarId}
-                            frameId={entry.avatarFrame}
-                            size="xs"
-                            alt={entry.name}
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1">
-                              <span
-                                className="w-2 h-2 rounded-full border border-[#111827]/40 shrink-0"
-                                style={{ backgroundColor: PLAYER_COLOR_META[entry.color].fill }}
-                              />
-                              <span className="font-display text-xs font-extrabold truncate text-[#111827]">
-                                {entry.name.replace(/\s*\(Bot\)\s*/gi, '')}
-                              </span>
-                              {isSelf && (
-                                <span className="px-1.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[8px] font-display font-black leading-none shrink-0">
-                                  YOU
-                                </span>
-                              )}
-                              {entry.isBot && (
-                                <span className="px-1 py-0.5 rounded text-[8px] font-bold leading-none shrink-0 bg-[#F1F5F9] text-[#64748B]">
-                                  BOT
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-mono font-extrabold shrink-0 ${
-                            seatFinishedNow ? 'text-[#059669]' : 'text-[#64748B]'
+              {/* Scrollable Middle Details Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-3 space-y-3">
+                {/* Ranked Standings Podium List */}
+                {standingsList.length > 0 && (isFinalScreen || standingsList.length > 2) && (
+                  <div className="rounded-2xl border-2 p-2.5 space-y-1.5 bg-[#F8FAFC] border-[#E2E8F0]">
+                    <div className="px-1 flex items-center justify-between">
+                      <span className="text-[10px] font-display font-black uppercase tracking-wider text-[#475569]">
+                        {isFinalScreen ? 'Final Standings' : 'Current Standings'}
+                      </span>
+                      <span className="text-[10px] font-bold text-[#64748B]">
+                        Pawns Home
+                      </span>
+                    </div>
+                    {standingsList.map((entry) => {
+                      const isSelf = !isPassAndPlay && !entry.isBot && entry.uid === myUid;
+                      const seatFinishedNow = entry.finishedTokens === 4;
+                      const medalCls =
+                        entry.rank === 1
+                          ? 'bg-gradient-to-b from-[#FEF08A] to-[#FACC15] border-[#CA8A04] text-[#854D0E]'
+                          : entry.rank === 2
+                            ? 'bg-gradient-to-b from-[#F1F5F9] to-[#CBD5E1] border-[#64748B] text-[#1E293B]'
+                            : entry.rank === 3
+                              ? 'bg-gradient-to-b from-[#FED7AA] to-[#FB923C] border-[#C2410C] text-[#7C2D12]'
+                              : 'bg-[#E2E8F0] border-[#94A3B8] text-[#475569]';
+                      return (
+                        <div
+                          key={`${entry.uid}-${entry.color}`}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border ${
+                            isSelf
+                              ? 'bg-[#EFF6FF] border-[#2563EB]'
+                              : entry.rank === 1
+                                ? 'bg-[#FFFDF0] border-[#FACC15]'
+                                : 'bg-white border-[#E2E8F0]'
                           }`}
                         >
-                          {seatFinishedNow ? '4/4 ✓' : isFinalScreen ? `${entry.finishedTokens}/4` : `${entry.finishedTokens}/4 · Live`}
-                        </span>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-7 h-6 rounded-lg border text-[11px] font-display font-black inline-flex items-center justify-center shrink-0 ${medalCls}`}
+                            >
+                              {entry.rank === 1 ? <Crown className="w-3.5 h-3.5" /> : `#${entry.rank}`}
+                            </span>
+                            <PlayerAvatar
+                              avatarId={entry.avatarId}
+                              frameId={entry.avatarFrame}
+                              size="xs"
+                              alt={entry.name}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1">
+                                <span
+                                  className="w-2 h-2 rounded-full border border-[#111827]/40 shrink-0"
+                                  style={{ backgroundColor: PLAYER_COLOR_META[entry.color].fill }}
+                                />
+                                <span className="font-display text-xs font-extrabold truncate text-[#111827]">
+                                  {entry.name.replace(/\s*\(Bot\)\s*/gi, '')}
+                                </span>
+                                {isSelf && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[8px] font-display font-black leading-none shrink-0">
+                                    YOU
+                                  </span>
+                                )}
+                                {entry.isBot && (
+                                  <span className="px-1 py-0.5 rounded text-[8px] font-bold leading-none shrink-0 bg-[#F1F5F9] text-[#64748B]">
+                                    BOT
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-mono font-extrabold shrink-0 ${
+                              seatFinishedNow ? 'text-[#059669]' : 'text-[#64748B]'
+                            }`}
+                          >
+                            {seatFinishedNow ? '4/4 ✓' : isFinalScreen ? `${entry.finishedTokens}/4` : `${entry.finishedTokens}/4 · Live`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {matchSummary.autoPlayForfeitedRewards && (
+                  <div className="rounded-2xl bg-[#FEF3C7] border-2 border-[#D97706] px-3 py-2.5 text-xs font-bold text-[#92400E] flex items-center gap-2">
+                    <Bot className="w-4 h-4 shrink-0 text-[#B45309]" />
+                    <span>
+                      Completed in Auto-Play mode — no Coins, XP, or ELO rewards are awarded.
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-2.5 text-center">
+                  <div className="p-2.5 rounded-2xl border bg-[#FEF9C3] border-[#FACC15]">
+                    <div className="text-[11px] font-bold text-[#854D0E]">Coins</div>
+                    <div className="mt-0.5 font-mono tabular-nums text-base font-extrabold text-[#111827]">
+                      +{matchSummary.doubledWithAd ? matchSummary.coinsEarned * 2 : matchSummary.coinsEarned}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-2xl border bg-[#DBEAFE] border-[#93C5FD]">
+                    <div className="text-[11px] font-bold text-[#1E40AF]">
+                      {isPassAndPlay ? 'Place' : 'ELO'}
+                    </div>
+                    <div className="mt-0.5 font-mono tabular-nums text-base font-extrabold text-[#111827]">
+                      {isPassAndPlay
+                        ? myOrdinal
+                        : matchSummary.eloDelta >= 0
+                          ? `+${matchSummary.eloDelta}`
+                          : matchSummary.eloDelta}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-2xl border bg-[#DCFCE7] border-[#86EFAC]">
+                    <div className="text-[11px] font-bold text-[#047857]">Captures</div>
+                    <div className="mt-0.5 font-mono tabular-nums text-base font-extrabold text-[#111827]">
+                      {matchSummary.capturesByPlayer}
+                    </div>
+                  </div>
+                </div>
+
+                {!matchSummary.doubledWithAd &&
+                  !matchSummary.autoPlayForfeitedRewards &&
+                  matchSummary.coinsEarned > 0 &&
+                  !(isPassAndPlay && !isFinalScreen) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        doubleSummaryCoinsWithAd(matchSummary, () => {
+                          doubledRewardRef.current = true;
+                          setMatchSummary((prev) => (prev ? { ...prev, doubledWithAd: true } : null));
+                          setPersonalFinishSummary((prev) =>
+                            prev ? { ...prev, doubledWithAd: true } : null
+                          );
+                        })
+                      }
+                      className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm game-btn-gold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Play className="w-4 h-4" />
+                      Watch Ad for 2x Coins (+{matchSummary.coinsEarned})
+                    </button>
+                  )}
+
+                {!matchSummary.doubledWithAd &&
+                  !matchSummary.autoPlayForfeitedRewards &&
+                  matchSummary.coinsEarned <= 0 &&
+                  isFinalScreen &&
+                  !isPassAndPlay && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerRewardedAd('match_consolation', () => {
+                          doubledRewardRef.current = true;
+                          setMatchSummary((prev) => (prev ? { ...prev, doubledWithAd: true } : null));
+                          setPersonalFinishSummary((prev) =>
+                            prev ? { ...prev, doubledWithAd: true } : null
+                          );
+                          showToast('+150 Comeback Coins credited!', 'success');
+                        })
+                      }
+                      className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm game-btn-gold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Play className="w-4 h-4" />
+                      Watch Ad for +150 Comeback Coins
+                    </button>
+                  )}
+
+                {/* Add Real Online Opponents as Friends Right After Match */}
+                {isOnline &&
+                  isFinalScreen &&
+                  seats.some((s) => !s.isBot && s.uid !== myUid) && (
+                    <div className="rounded-2xl border p-3 space-y-2 bg-[#F8FAFC] border-[#CBD5E1]">
+                      <div className="text-[11px] font-display font-extrabold uppercase tracking-wide text-[#475569]">
+                        Add Table Opponents
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                      <div className="space-y-1.5">
+                        {seats
+                          .filter((s) => !s.isBot && s.uid !== myUid)
+                          .map((opp) => (
+                            <div
+                              key={opp.uid}
+                              className="flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 bg-white border-[#E2E8F0]"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <PlayerAvatar
+                                  avatarId={opp.avatarId}
+                                  frameId={opp.avatarFrame}
+                                  size="xs"
+                                  alt={opp.name}
+                                />
+                                <span className="font-display text-xs font-extrabold truncate text-[#111827]">
+                                  {opp.name}
+                                </span>
+                              </div>
+                              <FriendActionButton
+                                target={{
+                                  uid: opp.uid,
+                                  displayName: opp.name,
+                                  avatarId: opp.avatarId,
+                                }}
+                                compact
+                              />
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
 
-              {matchSummary.autoPlayForfeitedRewards && (
-                <div className="mt-4 rounded-2xl bg-[#FEF3C7] border-2 border-[#D97706] px-3 py-2.5 text-xs font-bold text-[#92400E] flex items-center gap-2">
-                  <Bot className="w-4 h-4 shrink-0 text-[#B45309]" />
-                  <span>
-                    Completed in Auto-Play mode — no Coins, XP, or ELO rewards are awarded.
-                  </span>
-                </div>
-              )}
-
-              <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-                <div className="p-3 rounded-2xl border bg-[#FEF9C3] border-[#FACC15]">
-                  <div className="text-[11px] font-bold text-[#854D0E]">Coins</div>
-                  <div className="mt-1 font-mono tabular-nums text-base font-extrabold text-[#111827]">
-                    +{matchSummary.doubledWithAd ? matchSummary.coinsEarned * 2 : matchSummary.coinsEarned}
+                {/* One-Tap Post-Match WhatsApp + Native Share Row */}
+                {isFinalScreen && (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleWhatsAppShareSummary}
+                      className="min-h-[42px] py-2 px-3 rounded-2xl game-btn-green font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleNativeShareSummary}
+                      className="min-h-[42px] py-2 px-3 rounded-2xl font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer game-btn-white"
+                    >
+                      <Share2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                      <span>Share Result</span>
+                    </button>
                   </div>
-                </div>
-                <div className="p-3 rounded-2xl border bg-[#DBEAFE] border-[#93C5FD]">
-                  <div className="text-[11px] font-bold text-[#1E40AF]">
-                    {isPassAndPlay ? 'Place' : 'ELO'}
-                  </div>
-                  <div className="mt-1 font-mono tabular-nums text-base font-extrabold text-[#111827]">
-                    {isPassAndPlay
-                      ? myOrdinal
-                      : matchSummary.eloDelta >= 0
-                        ? `+${matchSummary.eloDelta}`
-                        : matchSummary.eloDelta}
-                  </div>
-                </div>
-                <div className="p-3 rounded-2xl border bg-[#DCFCE7] border-[#86EFAC]">
-                  <div className="text-[11px] font-bold text-[#047857]">Captures</div>
-                  <div className="mt-1 font-mono tabular-nums text-base font-extrabold text-[#111827]">
-                    {matchSummary.capturesByPlayer}
-                  </div>
-                </div>
+                )}
               </div>
 
-              {!matchSummary.doubledWithAd &&
-                !matchSummary.autoPlayForfeitedRewards &&
-                matchSummary.coinsEarned > 0 &&
-                !(isPassAndPlay && !isFinalScreen) && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      doubleSummaryCoinsWithAd(matchSummary, () => {
-                        doubledRewardRef.current = true;
-                        setMatchSummary((prev) => (prev ? { ...prev, doubledWithAd: true } : null));
-                        setPersonalFinishSummary((prev) =>
-                          prev ? { ...prev, doubledWithAd: true } : null
-                        );
-                      })
-                    }
-                    className="mt-4 w-full py-3 px-4 rounded-2xl font-display font-extrabold text-sm game-btn-gold flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Play className="w-4 h-4" />
-                    Watch Ad for 2x Coins (+{matchSummary.coinsEarned})
-                  </button>
-                )}
-
-              {!matchSummary.doubledWithAd &&
-                !matchSummary.autoPlayForfeitedRewards &&
-                matchSummary.coinsEarned <= 0 &&
-                isFinalScreen &&
-                !isPassAndPlay && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      triggerRewardedAd('match_consolation', () => {
-                        doubledRewardRef.current = true;
-                        setMatchSummary((prev) => (prev ? { ...prev, doubledWithAd: true } : null));
-                        setPersonalFinishSummary((prev) =>
-                          prev ? { ...prev, doubledWithAd: true } : null
-                        );
-                        showToast('+150 Comeback Coins credited!', 'success');
-                      })
-                    }
-                    className="mt-4 w-full py-3 px-4 rounded-2xl font-display font-extrabold text-sm game-btn-gold flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Play className="w-4 h-4" />
-                    Watch Ad for +150 Comeback Coins
-                  </button>
-                )}
-
-              {/* Add Real Online Opponents as Friends Right After Match */}
-              {isOnline &&
-                isFinalScreen &&
-                seats.some((s) => !s.isBot && s.uid !== myUid) && (
-                  <div className="mt-3.5 rounded-2xl border p-3 space-y-2 bg-[#F8FAFC] border-[#CBD5E1]">
-                    <div className="text-[11px] font-display font-extrabold uppercase tracking-wide text-[#475569]">
-                      Add Table Opponents
-                    </div>
-                    <div className="space-y-1.5">
-                      {seats
-                        .filter((s) => !s.isBot && s.uid !== myUid)
-                        .map((opp) => (
-                          <div
-                            key={opp.uid}
-                            className="flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 bg-white border-[#E2E8F0]"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <PlayerAvatar
-                                avatarId={opp.avatarId}
-                                frameId={opp.avatarFrame}
-                                size="xs"
-                                alt={opp.name}
-                              />
-                              <span className="font-display text-xs font-extrabold truncate text-[#111827]">
-                                {opp.name}
-                              </span>
-                            </div>
-                            <FriendActionButton
-                              target={{
-                                uid: opp.uid,
-                                displayName: opp.name,
-                                avatarId: opp.avatarId,
-                              }}
-                              compact
-                            />
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                )}
-
-              {/* One-Tap Post-Match WhatsApp + Native Share Row */}
-              {isFinalScreen && (
-                <div className="mt-3 grid grid-cols-2 gap-2.5">
-                  <a
-                    href={buildWhatsAppShareUrl(
-                      buildPostMatchShareText({
-                        summary: matchSummary,
-                        playerName: profile.displayName,
-                        isPassAndPlay,
-                        roomCode: activeRoom?.roomCode,
-                      })
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-2.5 px-3 rounded-2xl game-btn-green font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>WhatsApp</span>
-                  </a>
-                  <button
-                    type="button"
-                    onClick={handleNativeShareSummary}
-                    className="py-2.5 px-3 rounded-2xl font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer game-btn-white"
-                  >
-                    <Share2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                    <span>Share Result</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Action Buttons */}
-              {!isFinalScreen ? (
-                <div className="mt-4 flex flex-col gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!isPassAndPlay) setIsSpectating(true);
-                      setMatchSummary(null);
-                    }}
-                    className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-2xl font-display font-extrabold text-sm btn-gloss-sheen cursor-pointer game-btn-blue"
-                  >
-                    <Eye className="w-4 h-4" />
-                    <span>{isPassAndPlay ? 'Continue Match' : 'Spectate Rest of Match'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleLeaveMatch(true)}
-                    className="w-full py-2.5 px-4 rounded-2xl text-sm font-display font-extrabold cursor-pointer game-btn-white"
-                  >
-                    Home Menu
-                  </button>
-                </div>
-              ) : (
-                <div className="mt-3 flex items-center gap-3">
-                  {!isOnline && !matchSummary.isTournament && (
-                    <button
-                      type="button"
-                      onClick={handlePracticeRestart}
-                      className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm btn-gloss-sheen cursor-pointer game-btn-blue"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                      Play Again
-                    </button>
-                  )}
-                  {isOnline && activeRoom && (
-                    <button
-                      type="button"
-                      disabled={rematchLoading}
-                      onClick={handleOnlineRematch}
-                      className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm btn-gloss-sheen cursor-pointer disabled:opacity-60 game-btn-blue"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                      {rematchLoading
-                        ? 'Creating...'
-                        : activeRoom.visibility === 'private'
-                          ? 'Rematch Friends'
-                          : 'Play Again'}
-                    </button>
-                  )}
-                  {!isOnline && matchSummary.isTournament && (
+              {/* Pinned Sticky Bottom Navigation Bar — Always Visible Without Scrolling */}
+              <div className="shrink-0 border-t-2 border-[#E2E8F0] bg-white px-4 sm:px-5 py-3">
+                {!isFinalScreen ? (
+                  <div className="flex flex-col gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        closeOfflineMatch();
-                        setActiveTab('tournaments');
-                        maybeShowInterstitialAfterMatch();
+                        if (!isPassAndPlay) setIsSpectating(true);
+                        setMatchSummary(null);
                       }}
-                      className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm cursor-pointer game-btn-blue"
+                      className="min-h-[46px] w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm btn-gloss-sheen cursor-pointer game-btn-blue"
                     >
-                      <Crown className="w-4 h-4" />
-                      Back to Cup
+                      <Eye className="w-4 h-4" />
+                      <span>{isPassAndPlay ? 'Continue Match' : 'Spectate Rest of Match'}</span>
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleLeaveMatch(true)}
-                    className="flex-1 py-2.5 px-4 rounded-2xl text-sm font-display font-extrabold cursor-pointer game-btn-white"
-                  >
-                    Home Menu
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => handleLeaveMatch(true)}
+                      className="min-h-[46px] w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl text-sm font-display font-extrabold cursor-pointer game-btn-white"
+                    >
+                      <Home className="w-4 h-4" />
+                      <span>Home Menu</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2.5">
+                    {!isOnline && !matchSummary.isTournament && (
+                      <button
+                        type="button"
+                        onClick={handlePracticeRestart}
+                        className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl font-display font-extrabold text-sm btn-gloss-sheen cursor-pointer game-btn-blue"
+                      >
+                        <RotateCcw className="w-4 h-4 shrink-0" />
+                        <span>Play Again</span>
+                      </button>
+                    )}
+                    {isOnline && activeRoom && (
+                      <button
+                        type="button"
+                        disabled={rematchLoading}
+                        onClick={handleOnlineRematch}
+                        className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl font-display font-extrabold text-sm btn-gloss-sheen cursor-pointer disabled:opacity-60 game-btn-blue"
+                      >
+                        <RotateCcw className="w-4 h-4 shrink-0" />
+                        <span>
+                          {rematchLoading
+                            ? 'Creating...'
+                            : activeRoom.visibility === 'private'
+                              ? 'Rematch'
+                              : 'Play Again'}
+                        </span>
+                      </button>
+                    )}
+                    {!isOnline && matchSummary.isTournament && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeOfflineMatch();
+                          setActiveTab('tournaments');
+                          maybeShowInterstitialAfterMatch();
+                        }}
+                        className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl font-display font-extrabold text-sm cursor-pointer game-btn-blue"
+                      >
+                        <Crown className="w-4 h-4 shrink-0" />
+                        <span>Back to Cup</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleLeaveMatch(true)}
+                      className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl text-sm font-display font-extrabold cursor-pointer game-btn-white"
+                    >
+                      <Home className="w-4 h-4 shrink-0" />
+                      <span>Home Menu</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         );

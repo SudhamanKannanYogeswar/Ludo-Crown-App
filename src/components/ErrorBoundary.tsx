@@ -25,40 +25,55 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   render() {
     if (this.state.hasError) {
-      let displayDetail = this.state.errorMessage;
+      let friendlySummary = 'Something interrupted your current screen, but your profile, coins, and active match are safe.';
       try {
         const parsed = JSON.parse(this.state.errorMessage);
-        if (parsed.error) {
-          displayDetail = `${parsed.operationType?.toUpperCase() || 'SYNC'} error on ${parsed.path || 'database'}: ${parsed.error}`;
+        if (parsed?.error) {
+          const raw = String(parsed.error).toLowerCase();
+          if (raw.includes('permission') || raw.includes('denied')) {
+            friendlySummary = 'Your table session needs a fresh sync. Tap Try Again or Reload to jump right back in.';
+          } else if (raw.includes('network') || raw.includes('offline') || raw.includes('unavailable')) {
+            friendlySummary = 'Your internet connection dipped while syncing the table. Reconnect and tap Try Again.';
+          }
         }
       } catch {
         // plain error string
       }
 
       return (
-        <div className="min-h-screen bg-[#0B231B] text-[#F5F2EB] flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-[#123026] border border-[#2B5343] rounded-xl p-8">
-            <h1 className="font-display text-2xl font-semibold text-[#F5F2EB]">
-              Table Session Interrupted
-            </h1>
-            <p className="mt-3 text-sm text-[#B8C9C1] leading-relaxed">
-              We ran into a sync or runtime issue while updating your game state. Your saved profile
-              and coins remain safe.
-            </p>
-            <div className="mt-4 p-3 rounded-lg bg-[#0A1E17] border border-[#234537] text-xs font-mono text-[#E2C275] break-words">
-              {displayDetail}
+        <div className="min-h-[100dvh] bg-[#E6F4FF] text-[#111827] flex items-center justify-center p-5">
+          <div className="max-w-md w-full studio-card rounded-3xl p-6 sm:p-7 text-center">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FEF9C3] border-2 border-[#111827] flex items-center justify-center shadow-[0_3px_0_#111827]">
+              <RotateCcw className="w-7 h-7 text-[#B45309]" />
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                this.setState({ hasError: false, errorMessage: '' });
-                window.location.reload();
-              }}
-              className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A446] text-[#0B231B] font-semibold text-sm hover:bg-[#E1B45B] transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Reload Table
-            </button>
+            <h1 className="mt-4 font-display text-2xl font-extrabold text-[#111827]">
+              Table Session Paused
+            </h1>
+            <p className="mt-2 text-sm font-medium text-[#475569] leading-relaxed">
+              {friendlySummary}
+            </p>
+            <div className="mt-6 flex flex-col sm:flex-row gap-2.5 justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, errorMessage: '' });
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl game-btn-blue font-display font-extrabold text-sm cursor-pointer"
+              >
+                Try Again
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, errorMessage: '' });
+                  window.location.reload();
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl game-btn-white font-display font-extrabold text-sm cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Reload App
+              </button>
+            </div>
           </div>
         </div>
       );

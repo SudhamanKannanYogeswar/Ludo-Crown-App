@@ -231,7 +231,7 @@ service cloud.firestore {
         isValidId(data.hostUid) &&
         data.visibility in ['public', 'private'] &&
         data.mode in ['classic', 'quick'] &&
-        data.maxPlayers in [2, 4] &&
+        data.maxPlayers in [2, 3, 4] &&
         data.entryStake is number && data.entryStake >= 0 && data.entryStake <= 10000 &&
         data.status in ['waiting', 'playing', 'finished'] &&
         data.openPublic is bool &&
@@ -354,7 +354,7 @@ service cloud.firestore {
         isValidId(data.toUid) &&
         data.fromUid != data.toUid &&
         data.mode in ['classic', 'quick'] &&
-        data.maxPlayers in [2, 4] &&
+        data.maxPlayers in [2, 3, 4] &&
         data.seatsCount is number && data.seatsCount >= 1 && data.seatsCount <= 4 &&
         data.status in ['pending', 'accepted', 'declined'] &&
         (!('noMercy' in data) || isValidNoMercyConfig(data.noMercy)) &&
@@ -553,7 +553,9 @@ service cloud.firestore {
       allow create: if isVerified() &&
         isValidId(roomId) &&
         isValidRoom(incoming()) &&
+        incoming().roomCode == roomId &&
         incoming().hostUid == request.auth.uid &&
+        incoming().playerUids.size() == 1 &&
         request.auth.uid in incoming().playerUids &&
         incoming().status == 'waiting' &&
         incoming().winnerUid == '' &&
@@ -564,7 +566,7 @@ service cloud.firestore {
       allow update: if isVerified() &&
         isValidId(roomId) &&
         isValidRoom(incoming()) &&
-        (existing().status != 'finished' || isSuperAdmin()) &&
+        existing().status != 'finished' &&
         incoming().hostUid == existing().hostUid &&
         incoming().roomCode == existing().roomCode &&
         incoming().createdAt == existing().createdAt &&
@@ -573,6 +575,8 @@ service cloud.firestore {
           // Action 4: Active room member plays a turn (roll dice / move token / auto-play takeover / finish game)
           (
             existing().status == 'playing' &&
+            incoming().status in ['playing', 'finished'] &&
+            incoming().turnCount >= existing().turnCount &&
             request.auth.uid in existing().playerUids &&
             incoming().playerUids == existing().playerUids &&
             incoming().seats.size() == existing().seats.size() &&
@@ -607,6 +611,7 @@ service cloud.firestore {
           // Action 6: Active room member updates seat presence, away/rejoin, or auto-play status during match
           (
             existing().status == 'playing' &&
+            incoming().status == 'playing' &&
             request.auth.uid in existing().playerUids &&
             incoming().playerUids == existing().playerUids &&
             incoming().seats.size() == existing().seats.size() &&
@@ -619,7 +624,9 @@ service cloud.firestore {
             existing().status == 'waiting' &&
             !(request.auth.uid in existing().playerUids) &&
             request.auth.uid in incoming().playerUids &&
+            incoming().playerUids.hasAll(existing().playerUids) &&
             incoming().playerUids.size() == existing().playerUids.size() + 1 &&
+            incoming().playerUids.size() <= existing().maxPlayers &&
             incoming().seats.size() <= existing().maxPlayers &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'playerUids', 'seats', 'lastActionText', 'updatedAt'
@@ -631,6 +638,7 @@ service cloud.firestore {
             request.auth.uid != existing().hostUid &&
             request.auth.uid in existing().playerUids &&
             !(request.auth.uid in incoming().playerUids) &&
+            existing().playerUids.hasAll(incoming().playerUids) &&
             incoming().playerUids.size() == existing().playerUids.size() - 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'playerUids', 'seats', 'lastActionText', 'updatedAt'
@@ -687,6 +695,7 @@ service cloud.firestore {
         isValidId(tournamentId) &&
         isValidTournament(incoming()) &&
         incoming().creatorUid == request.auth.uid &&
+        incoming().entrantUids.size() == 1 &&
         request.auth.uid in incoming().entrantUids &&
         incoming().status == 'open' &&
         incoming().winnerUid == '' &&
@@ -704,8 +713,10 @@ service cloud.firestore {
           // Action 1: Player registers into an open tournament
           (
             existing().status == 'open' &&
+            incoming().status in ['open', 'active'] &&
             !(request.auth.uid in existing().entrantUids) &&
             request.auth.uid in incoming().entrantUids &&
+            incoming().entrantUids.hasAll(existing().entrantUids) &&
             incoming().entrantUids.size() == existing().entrantUids.size() + 1 &&
             incoming().entrantUids.size() <= existing().maxEntrants &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -744,6 +755,10 @@ service cloud.firestore {
       allow create: if isVerified() &&
         isValidId(friendshipId) &&
         isValidFriendship(incoming()) &&
+        (
+          friendshipId == incoming().requesterUid + '_' + incoming().recipientUid ||
+          friendshipId == incoming().recipientUid + '_' + incoming().requesterUid
+        ) &&
         incoming().requesterUid == request.auth.uid &&
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&

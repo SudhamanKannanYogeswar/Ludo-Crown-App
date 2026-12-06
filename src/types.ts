@@ -65,6 +65,7 @@ export interface PlayerProfile {
   isPublic: boolean;
   presenceStatus?: PresenceStatus;
   lastActiveMs?: number;
+  serverUpdatedAtMs?: number;
 }
 
 export interface ChallengeProgressMap {
@@ -189,7 +190,7 @@ export interface RoomDoc {
   hostUid: string;
   visibility: 'public' | 'private';
   mode: GameMode;
-  maxPlayers: 2 | 4;
+  maxPlayers: 2 | 3 | 4;
   entryStake: number;
   status: 'waiting' | 'playing' | 'finished';
   openPublic: boolean;
@@ -533,7 +534,7 @@ export interface RoomInviteDoc {
   fromAvatarId: string;
   toUid: string;
   mode: GameMode;
-  maxPlayers: 2 | 4;
+  maxPlayers: 2 | 3 | 4;
   seatsCount: number;
   status: 'pending' | 'accepted' | 'declined';
   createdAtMs: number;
