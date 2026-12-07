@@ -148,6 +148,11 @@ export function resolveCdnBaseUrl(): string {
   return '/fx-packs';
 }
 
+export function isExternalCdnConfigured(): boolean {
+  const base = resolveCdnBaseUrl();
+  return base.startsWith('https://') || base.startsWith('http://');
+}
+
 async function requestPersistentStorageOnce(): Promise<void> {
   if (persistentStorageRequested) return;
   persistentStorageRequested = true;
@@ -758,7 +763,7 @@ export function getMergedMoveFxCatalog(): FxPackCatalogItem[] {
         kind: 'move',
         name: entry.name || entry.packId,
         description:
-          entry.description || 'Downloadable CDN move animation saved locally for offline play.',
+          entry.description || 'Animated move trail saved on your device for instant offline play.',
         priceCoins: entry.priceCoins ?? 400,
         currency: entry.currency || 'coins',
         isRemote: true,
@@ -785,7 +790,7 @@ export function getMergedCaptureFxCatalog(): FxPackCatalogItem[] {
         kind: 'capture',
         name: entry.name || entry.packId,
         description:
-          entry.description || 'Downloadable CDN capture finisher saved locally for offline play.',
+          entry.description || 'Animated capture finisher saved on your device for offline play.',
         priceCoins: entry.priceCoins ?? 500,
         currency: entry.currency || 'coins',
         isRemote: true,
@@ -812,13 +817,13 @@ export function getRemotePinSkinsCatalog(): PinSkinSpec[] {
       description:
         cached?.description ||
         entry.description ||
-        'Downloadable CDN seasonal pin crest saved locally on your device.',
+        'Bonus seasonal pin crest saved locally on your device.',
       priceCoins: entry.priceCoins ?? 500,
       currency: entry.currency || 'coins',
       emblem: 'remote_vector',
       accentPrimary: cached?.accentPrimary || entry.accentPrimary || '#2563EB',
       accentSecondary: cached?.accentSecondary || entry.accentSecondary || '#FACC15',
-      seasonTag: cached?.seasonTag || entry.seasonTag || 'CDN Add-On',
+      seasonTag: cached?.seasonTag || entry.seasonTag || 'Seasonal Bonus',
       isRemote: true,
       estimatedBytes: entry.sizeBytes,
       remoteLayers: cached?.layers,

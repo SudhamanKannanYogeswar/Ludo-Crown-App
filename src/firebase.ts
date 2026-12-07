@@ -23,23 +23,59 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 export const app = initializeApp(firebaseConfig);
 
 function createResilientFirestore(): Firestore {
+  const baseSettings = {
+    // Use fast WebChannel streaming by default and automatically fall back to long-polling only
+    // when restrictive networks/proxies require it (avoids 10-30s mobile long-poll stalls).
+    experimentalAutoDetectLongPolling: true,
+    ignoreUndefinedProperties: true,
+  };
+
+  // Prefer IndexedDB persistent local cache so profile, wallet, friends, and active rooms
+  // load instantly and survive brief mobile signal drops with minimal bandwidth.
   try {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
-        ignoreUndefinedProperties: true,
+        ...baseSettings,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          ...baseSettings,
+          localCache: persistentLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      try {
+        return initializeFirestore(
+          app,
+          {
+            ...baseSettings,
+            localCache: memoryLocalCache(),
+          },
+          firebaseConfig.firestoreDatabaseId
+        );
+      } catch {
+        return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      }
+    }
   }
 }
 
@@ -409,6 +445,123 @@ export function handleFirestoreError(
 
 let connectionTested = false;
 
+export type NetworkQuality = 'good' | 'poor' | 'offline';
+
+interface NavigatorConnectionLike {
+  effectiveType?: string;
+  rtt?: number;
+  downlink?: number;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+const networkQualityListeners = new Set<(quality: NetworkQuality) => void>();
+let firestoreDegradedUntilMs = 0;
+let degradedClearTimer: ReturnType<typeof setTimeout> | null = null;
+let currentNetworkQuality: NetworkQuality = computeNetworkQuality();
+let networkListenersBound = false;
+
+function getNavigatorConnection(): NavigatorConnectionLike | null {
+  if (typeof navigator === 'undefined') return null;
+  const nav = navigator as Navigator & {
+    connection?: NavigatorConnectionLike;
+    mozConnection?: NavigatorConnectionLike;
+    webkitConnection?: NavigatorConnectionLike;
+  };
+  return nav.connection || nav.mozConnection || nav.webkitConnection || null;
+}
+
+function isBrowserConnectionPoor(): boolean {
+  const conn = getNavigatorConnection();
+  if (!conn) return false;
+  const eff = String(conn.effectiveType || '').toLowerCase();
+  if (eff === 'slow-2g' || eff === '2g') return true;
+  if (typeof conn.rtt === 'number' && conn.rtt >= 950) return true;
+  if (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink <= 0.3) return true;
+  return false;
+}
+
+function computeNetworkQuality(): NetworkQuality {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'offline';
+  }
+  if (Date.now() < firestoreDegradedUntilMs || isBrowserConnectionPoor()) {
+    return 'poor';
+  }
+  return 'good';
+}
+
+function emitNetworkQualityIfChanged(): void {
+  const next = computeNetworkQuality();
+  if (next !== currentNetworkQuality) {
+    currentNetworkQuality = next;
+    networkQualityListeners.forEach((cb) => {
+      try {
+        cb(next);
+      } catch {
+        // Ignore subscriber error
+      }
+    });
+  }
+}
+
+function ensureNetworkListenersBound(): void {
+  if (networkListenersBound || typeof window === 'undefined') return;
+  networkListenersBound = true;
+  window.addEventListener('online', emitNetworkQualityIfChanged);
+  window.addEventListener('offline', emitNetworkQualityIfChanged);
+  const conn = getNavigatorConnection();
+  conn?.addEventListener?.('change', emitNetworkQualityIfChanged);
+}
+
+export function getNetworkQuality(): NetworkQuality {
+  ensureNetworkListenersBound();
+  currentNetworkQuality = computeNetworkQuality();
+  return currentNetworkQuality;
+}
+
+export function subscribeNetworkQuality(listener: (quality: NetworkQuality) => void): () => void {
+  ensureNetworkListenersBound();
+  networkQualityListeners.add(listener);
+  listener(getNetworkQuality());
+  return () => {
+    networkQualityListeners.delete(listener);
+  };
+}
+
+export function reportNetworkDegraded(durationMs = 16_000): void {
+  const until = Date.now() + Math.max(5_000, durationMs);
+  if (until > firestoreDegradedUntilMs) {
+    firestoreDegradedUntilMs = until;
+  }
+  if (degradedClearTimer) {
+    clearTimeout(degradedClearTimer);
+  }
+  degradedClearTimer = setTimeout(() => {
+    degradedClearTimer = null;
+    if (Date.now() >= firestoreDegradedUntilMs) {
+      firestoreDegradedUntilMs = 0;
+      emitNetworkQualityIfChanged();
+    }
+  }, Math.max(5_000, firestoreDegradedUntilMs - Date.now() + 120));
+  emitNetworkQualityIfChanged();
+}
+
+export function reportNetworkSuccess(latencyMs?: number): void {
+  if (typeof latencyMs === 'number' && latencyMs >= 3800) {
+    reportNetworkDegraded(12_000);
+    return;
+  }
+  if (firestoreDegradedUntilMs > 0) {
+    firestoreDegradedUntilMs = 0;
+    if (degradedClearTimer) {
+      clearTimeout(degradedClearTimer);
+      degradedClearTimer = null;
+    }
+  }
+  emitNetworkQualityIfChanged();
+}
+
 export async function reconnectFirestore(): Promise<void> {
   try {
     await enableNetwork(db);
@@ -420,13 +573,16 @@ export async function reconnectFirestore(): Promise<void> {
 export async function testConnection(): Promise<boolean> {
   if (connectionTested) return true;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    emitNetworkQualityIfChanged();
     return false;
   }
   connectionTested = true;
 
   for (let attempt = 0; attempt < 2; attempt++) {
+    const t0 = Date.now();
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
+      reportNetworkSuccess(Date.now() - t0);
       return true;
     } catch (error) {
       const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
@@ -437,9 +593,11 @@ export async function testConnection(): Promise<boolean> {
 
       if (!isOfflineErr) {
         // Permission denied on test/connection confirms live server reachability
+        reportNetworkSuccess(Date.now() - t0);
         return true;
       }
 
+      reportNetworkDegraded(18_000);
       if (attempt === 0) {
         await reconnectFirestore();
         await new Promise((resolve) => setTimeout(resolve, 1200));

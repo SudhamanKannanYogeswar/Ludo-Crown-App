@@ -50,6 +50,7 @@ import {
   getMergedMoveFxCatalog,
   getRemotePinSkinsCatalog,
   hydrateFxCacheIndex,
+  isExternalCdnConfigured,
   resolvePinSkinSpec,
   subscribeFxCacheChanges,
   syncRemoteAddonCatalog,
@@ -90,6 +91,149 @@ function FxPackIcon({ item }: { item: FxPackCatalogItem }) {
     default:
       return <Sparkles className="w-5 h-5 text-[#64748B]" />;
   }
+}
+
+function getFxStyleLabel(item: FxPackCatalogItem): string {
+  switch (item.iconKind) {
+    case 'flame':
+      return 'Flame Trail';
+    case 'portal':
+      return 'Warp Trail';
+    case 'bolt':
+      return 'Electric Trail';
+    case 'grenade':
+      return 'Blast Finisher';
+    case 'laser':
+      return 'Beam Finisher';
+    case 'shield':
+      return 'Ricochet Finisher';
+    default:
+      return item.kind === 'capture' ? 'Classic Capture' : 'Classic Hop';
+  }
+}
+
+function FxPackBannerArt({ item }: { item: FxPackCatalogItem }) {
+  const p = item.swatchPrimary;
+  const s = item.swatchSecondary;
+  return (
+    <svg
+      viewBox="0 0 240 64"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 w-full h-full opacity-90"
+    >
+      {item.iconKind === 'flame' && (
+        <>
+          <path
+            d="M 10 46 Q 68 18 128 34 T 226 18"
+            fill="none"
+            stroke={p}
+            strokeWidth="7"
+            strokeLinecap="round"
+            opacity="0.28"
+          />
+          <path
+            d="M 18 46 Q 74 24 134 36 T 220 22"
+            fill="none"
+            stroke={s}
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            strokeDasharray="10 7"
+            opacity="0.7"
+          />
+          <circle cx="96" cy="24" r="3.2" fill={s} opacity="0.8" />
+          <circle cx="148" cy="36" r="2.6" fill={p} opacity="0.65" />
+          <circle cx="182" cy="19" r="3.5" fill={s} opacity="0.75" />
+        </>
+      )}
+      {item.iconKind === 'portal' && (
+        <>
+          <ellipse cx="122" cy="32" rx="44" ry="18" fill="none" stroke={p} strokeWidth="2.4" opacity="0.3" />
+          <ellipse
+            cx="122"
+            cy="32"
+            rx="28"
+            ry="11"
+            fill="none"
+            stroke={s}
+            strokeWidth="2"
+            strokeDasharray="6 5"
+            opacity="0.65"
+          />
+          <circle cx="80" cy="24" r="3" fill={p} opacity="0.55" />
+          <circle cx="164" cy="40" r="3.4" fill={s} opacity="0.7" />
+        </>
+      )}
+      {item.iconKind === 'bolt' && (
+        <>
+          <polyline
+            points="16,44 64,22 92,38 138,14 166,34 222,16"
+            fill="none"
+            stroke={p}
+            strokeWidth="4.5"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            opacity="0.3"
+          />
+          <polyline
+            points="16,44 64,22 92,38 138,14 166,34 222,16"
+            fill="none"
+            stroke={s}
+            strokeWidth="2"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            opacity="0.85"
+          />
+        </>
+      )}
+      {item.iconKind === 'grenade' && (
+        <>
+          <circle cx="126" cy="32" r="24" fill={p} opacity="0.14" />
+          <circle cx="126" cy="32" r="15" fill="none" stroke={p} strokeWidth="2.5" strokeDasharray="5 4" opacity="0.45" />
+          <circle cx="126" cy="32" r="7" fill={s} opacity="0.55" />
+          <circle cx="94" cy="20" r="2.8" fill={p} opacity="0.5" />
+          <circle cx="160" cy="44" r="3" fill={s} opacity="0.6" />
+        </>
+      )}
+      {item.iconKind === 'laser' && (
+        <>
+          <line x1="12" y1="48" x2="226" y2="16" stroke={p} strokeWidth="7" opacity="0.22" strokeLinecap="round" />
+          <line x1="12" y1="48" x2="226" y2="16" stroke={s} strokeWidth="2.2" opacity="0.85" strokeLinecap="round" />
+          <circle cx="136" cy="30" r="11" fill="none" stroke={p} strokeWidth="2" opacity="0.45" />
+          <circle cx="136" cy="30" r="3.5" fill={s} opacity="0.8" />
+        </>
+      )}
+      {item.iconKind === 'shield' && (
+        <>
+          <path
+            d="M 24 46 Q 112 4 148 32 Q 178 52 222 18"
+            fill="none"
+            stroke={p}
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            opacity="0.28"
+          />
+          <path
+            d="M 24 46 Q 112 4 148 32 Q 178 52 222 18"
+            fill="none"
+            stroke={s}
+            strokeWidth="2"
+            strokeDasharray="8 5"
+            strokeLinecap="round"
+            opacity="0.75"
+          />
+          <circle cx="148" cy="32" r="9" fill="none" stroke={p} strokeWidth="2" opacity="0.45" />
+        </>
+      )}
+      {item.iconKind === 'classic' && (
+        <>
+          <circle cx="88" cy="24" r="3" fill={p} opacity="0.3" />
+          <circle cx="124" cy="40" r="2.5" fill={s} opacity="0.45" />
+          <circle cx="158" cy="22" r="3.5" fill={p} opacity="0.25" />
+        </>
+      )}
+    </svg>
+  );
 }
 
 export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
@@ -192,7 +336,16 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
         })
         .catch(() => {});
     };
-    hydrateFxCacheIndex().then(refreshCacheState).catch(() => {});
+    hydrateFxCacheIndex()
+      .then(() => {
+        refreshCacheState();
+        // Bundled local FX packs (~6 KB total inside /fx-packs) auto-load silently
+        // so players get instant previews without seeing technical CDN/download prompts.
+        if (!isExternalCdnConfigured()) {
+          void downloadAllRemotePacks().then(refreshCacheState).catch(() => {});
+        }
+      })
+      .catch(() => {});
     syncRemoteAddonCatalog().then(refreshCacheState).catch(() => {});
     const unsub = subscribeFxCacheChanges(refreshCacheState);
     return () => {
@@ -333,6 +486,8 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
     }
   };
 
+  const hasExternalCdn = isExternalCdnConfigured();
+
   const renderFxSection = (
     title: string,
     subtitle: string,
@@ -351,6 +506,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
           const equipped = equippedId === item.id;
           const isCached = !item.isRemote || cachedIds.has(item.id);
           const isDownloading = downloadingId === item.id;
+          const showManualDownload = hasExternalCdn && item.isRemote && !isCached;
           const isSpotlighted =
             focusCategory === category &&
             (category === 'moveFx' ? previewMoveFxId === item.id : previewCaptureFxId === item.id);
@@ -367,22 +523,41 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
               }`}
             >
               <div>
-                <div className="relative h-14 rounded-xl border-2 border-[#111827] bg-[#F8FAFC] mb-2.5 overflow-hidden flex items-center justify-between px-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl border-2 border-[#111827] flex items-center justify-center bg-white shrink-0">
+                <div
+                  className="relative h-16 rounded-xl border-2 border-[#111827] mb-2.5 overflow-hidden flex items-center justify-between px-3"
+                  style={{
+                    background:
+                      item.iconKind === 'classic'
+                        ? 'linear-gradient(135deg, #F8FAFC 0%, #E2E8F0 100%)'
+                        : `linear-gradient(135deg, ${item.swatchPrimary}22 0%, #FFFFFF 52%, ${item.swatchSecondary}36 100%)`,
+                  }}
+                >
+                  <FxPackBannerArt item={item} />
+
+                  <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+                    <div
+                      className="w-10 h-10 rounded-xl border-2 border-[#111827] flex items-center justify-center bg-white shadow-[0_2px_0_#111827] shrink-0"
+                    >
                       <FxPackIcon item={item} />
                     </div>
-                    <div className="text-[11px] font-semibold text-[#475569] truncate">
-                      {!item.isRemote ? (
-                        'Built-In'
-                      ) : isCached ? (
-                        <span className="inline-flex items-center gap-1 text-[#047857] font-bold">
-                          <Check className="w-3 h-3 shrink-0" />
-                          Downloaded
-                        </span>
-                      ) : (
-                        <span>CDN · ~{(item.estimatedBytes / 1024).toFixed(1)} KB</span>
-                      )}
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-display font-extrabold text-[#111827] leading-tight truncate">
+                        {getFxStyleLabel(item)}
+                      </div>
+                      <div className="text-[10px] font-bold text-[#475569] leading-tight mt-0.5 truncate">
+                        {!item.isRemote ? (
+                          'Included'
+                        ) : isCached ? (
+                          <span className="inline-flex items-center gap-0.5 text-[#047857]">
+                            <Check className="w-3 h-3 shrink-0" />
+                            Ready
+                          </span>
+                        ) : hasExternalCdn ? (
+                          'Bonus Pack'
+                        ) : (
+                          'Ready'
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -391,7 +566,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
                     onClick={() =>
                       triggerLiveDemo(category, item.id, category === 'moveFx' ? 'move' : 'capture')
                     }
-                    className="relative z-10 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#111827] text-[11px] font-display font-extrabold text-[#111827] cursor-pointer shrink-0"
+                    className="relative z-10 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/95 border-2 border-[#111827] shadow-[0_2px_0_#111827] hover:bg-[#EFF6FF] text-[11px] font-display font-extrabold text-[#111827] cursor-pointer shrink-0"
                     title={`Preview ${item.name} on mini-board`}
                   >
                     <Eye className="w-3 h-3 text-[#2563EB]" />
@@ -436,19 +611,19 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
                   )}
                 </button>
 
-                {item.isRemote && !isCached && (
+                {showManualDownload && (
                   <button
                     type="button"
                     disabled={isDownloading}
                     onClick={() => handleDownloadPack(item)}
                     className="inline-flex items-center gap-1 px-2.5 py-2.5 sm:py-2 rounded-xl bg-[#EFF6FF] border-2 border-[#93C5FD] hover:border-[#1D4ED8] text-[11px] font-display font-extrabold text-[#1D4ED8] cursor-pointer shrink-0"
-                    title="Download once and save in app"
-                    aria-label={`Download ${item.name} pack`}
+                    title="Save animation pack on device"
+                    aria-label={`Save ${item.name} pack`}
                   >
                     <CloudDownload
                       className={`w-3.5 h-3.5 ${isDownloading ? 'animate-pulse' : ''}`}
                     />
-                    <span>{isDownloading ? '...' : 'Download'}</span>
+                    <span>{isDownloading ? '...' : 'Save'}</span>
                   </button>
                 )}
               </div>
@@ -488,7 +663,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
                     : 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
                 }`}
               >
-                {isPinCached ? 'Downloaded' : 'CDN'}
+                {isPinCached ? 'Saved' : 'Bonus'}
               </span>
             )}
             <svg width="46" height="52" viewBox="-22 -38 44 52" aria-hidden="true">
@@ -873,14 +1048,14 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
             <section className="studio-card rounded-3xl p-4 sm:p-5 space-y-3 border-2 border-[#111827] bg-gradient-to-br from-[#EFF6FF] via-white to-[#F0FDF4]">
               <div>
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#1D4ED8] uppercase tracking-wider">
-                  <CloudDownload className="w-3.5 h-3.5 shrink-0" />
-                  <span>CDN Seasonal &amp; Add-On Pins</span>
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>Seasonal Bonus Pins</span>
                 </div>
                 <h2 className="font-display text-base sm:text-lg font-extrabold text-[#111827] mt-0.5">
-                  Downloadable Pin Add-Ons
+                  Special Edition Pin Add-Ons
                 </h2>
                 <p className="text-xs text-[#64748B]">
-                  Click Download once to save new seasonal pins permanently inside the app for offline play.
+                  Unlock and save bonus seasonal pins directly inside the app for instant offline play.
                 </p>
               </div>
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -904,57 +1079,59 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
           </section>
 
           {renderFxSection(
-            'Move Trail FX (Download Once · Saved in App)',
-            'Tap Download once to save move animations permanently on your device for instant offline play.',
+            'Move Trail FX',
+            'Leave custom animated trails behind your pawns on every step across the board.',
             moveFxCatalog,
             moveFxId,
             'moveFx'
           )}
 
           {renderFxSection(
-            'Capture Finisher FX (Download Once · Saved in App)',
-            'Animated capture finishers stored locally after first download with automatic built-in fallback.',
+            'Capture Finisher FX',
+            'Trigger bold animated finishers whenever you knock an opponent back to yard.',
             captureFxCatalog,
             captureFxId,
             'captureFx'
           )}
 
-          <div className="rounded-2xl bg-[#F8FAFC] border-2 border-[#CBD5E1] px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs text-[#475569]">
-              <HardDrive className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-              <span>
-                <strong className="text-[#111827]">Saved Add-On Packs:</strong> {cacheStats.count}/{totalRemoteAvailable} downloaded ({(cacheStats.totalBytes / 1024).toFixed(1)} KB) · Persists across app launches.
-              </span>
-            </div>
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-              {!allRemoteDownloaded && (
+          {hasExternalCdn && (
+            <div className="rounded-2xl bg-[#F8FAFC] border-2 border-[#CBD5E1] px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-[#475569]">
+                <HardDrive className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                <span>
+                  <strong className="text-[#111827]">Saved Bonus Packs:</strong> {cacheStats.count}/{totalRemoteAvailable} ready ({(cacheStats.totalBytes / 1024).toFixed(1)} KB) · Available offline.
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                {!allRemoteDownloaded && (
+                  <button
+                    type="button"
+                    disabled={downloadingAll}
+                    onClick={() => void handleDownloadAllAddons()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl bg-[#EFF6FF] border border-[#93C5FD] hover:border-[#1D4ED8] text-xs font-display font-extrabold text-[#1D4ED8] cursor-pointer"
+                  >
+                    <CloudDownload className={`w-3.5 h-3.5 ${downloadingAll ? 'animate-pulse' : ''}`} />
+                    {downloadingAll ? 'Saving...' : 'Save All Packs'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={downloadingAll}
-                  onClick={() => void handleDownloadAllAddons()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl bg-[#EFF6FF] border border-[#93C5FD] hover:border-[#1D4ED8] text-xs font-display font-extrabold text-[#1D4ED8] cursor-pointer"
+                  disabled={cacheStats.count === 0}
+                  onClick={() => {
+                    clearFxCache()
+                      .then(() => {
+                        showToast('Saved bonus packs cleared. Built-in animations stay active.', 'info');
+                      })
+                      .catch(() => {});
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#111827] disabled:opacity-50 text-xs font-display font-extrabold text-[#111827] cursor-pointer"
                 >
-                  <CloudDownload className={`w-3.5 h-3.5 ${downloadingAll ? 'animate-pulse' : ''}`} />
-                  {downloadingAll ? 'Downloading...' : 'Download All Packs'}
+                  <Trash2 className="w-3.5 h-3.5 text-[#E11D48]" />
+                  Clear Saved Packs
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={cacheStats.count === 0}
-                onClick={() => {
-                  clearFxCache()
-                    .then(() => {
-                      showToast('Downloaded add-on packs cleared. Built-in fallback stays active.', 'info');
-                    })
-                    .catch(() => {});
-                }}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#111827] disabled:opacity-50 text-xs font-display font-extrabold text-[#111827] cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5 text-[#E11D48]" />
-                Clear Saved Packs
-              </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 

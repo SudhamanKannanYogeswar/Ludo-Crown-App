@@ -15,6 +15,8 @@ import {
   Users,
   Volume2,
   VolumeX,
+  WifiLow,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { AdaptiveBannerAd, AdMobModalHost, AdPolicyModal } from './components/AdMobOverlays';
@@ -57,6 +59,9 @@ function LudoCrownShell() {
     backdropThemeId,
     activeRoom,
     myActiveRooms,
+    networkQuality,
+    lastSteppedOutRoomId,
+    cancelRoomConnection,
     activeMatchConflict,
     dismissActiveMatchConflict,
     confirmExitAndStartNewMatch,
@@ -170,7 +175,8 @@ function LudoCrownShell() {
   const primaryRunningRoom = activeRoom || myActiveRooms[0] || null;
 
   // When the user returns to the app after OS reload / switching away (e.g. sharing on WhatsApp),
-  // automatically prompt them to rejoin their active waiting or playing table.
+  // automatically prompt them to rejoin their active waiting or playing table — except immediately
+  // after they intentionally tapped "Step Out" (Home already displays the Rejoin banner cleanly).
   const coldActiveRoom = !isPlaying && !activeRoom ? myActiveRooms[0] || null : null;
   useEffect(() => {
     if (!isSignedIn || !coldActiveRoom || activeMatchConflict) {
@@ -179,11 +185,18 @@ function LudoCrownShell() {
       }
       return;
     }
+    if (lastSteppedOutRoomId && coldActiveRoom.id === lastSteppedOutRoomId) {
+      promptedResumeRoomIdsRef.current.add(coldActiveRoom.id);
+      if (resumePromptRoomId === coldActiveRoom.id) {
+        setResumePromptRoomId(null);
+      }
+      return;
+    }
     if (!promptedResumeRoomIdsRef.current.has(coldActiveRoom.id)) {
       promptedResumeRoomIdsRef.current.add(coldActiveRoom.id);
       setResumePromptRoomId(coldActiveRoom.id);
     }
-  }, [isSignedIn, coldActiveRoom, activeMatchConflict, resumePromptRoomId]);
+  }, [isSignedIn, coldActiveRoom, activeMatchConflict, resumePromptRoomId, lastSteppedOutRoomId]);
 
   const resumePromptRoom =
     resumePromptRoomId && !isPlaying && !activeMatchConflict
@@ -309,6 +322,34 @@ function LudoCrownShell() {
                 </button>
               )}
 
+              {networkQuality !== 'good' && (
+                <span
+                  role="status"
+                  title={
+                    networkQuality === 'offline'
+                      ? 'Offline — no internet connection'
+                      : 'Poor network — live sync may be slower'
+                  }
+                  aria-label={
+                    networkQuality === 'offline' ? 'No internet connection' : 'Poor network connection'
+                  }
+                  className={`min-h-[34px] px-2 py-1 rounded-xl border-2 inline-flex items-center gap-1 text-[10px] font-display font-extrabold shrink-0 ${
+                    networkQuality === 'offline'
+                      ? 'bg-[#FEE2E2] border-[#DC2626] text-[#B91C1C]'
+                      : 'bg-[#FEF3C7] border-[#D97706] text-[#B45309]'
+                  }`}
+                >
+                  {networkQuality === 'offline' ? (
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <WifiLow className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {networkQuality === 'offline' ? 'Offline' : 'Weak Net'}
+                  </span>
+                </span>
+              )}
+
               <button
                 type="button"
                 onClick={toggleSoundMuted}
@@ -369,18 +410,26 @@ function LudoCrownShell() {
       )}
 
       <main className="relative flex-1 min-h-0 w-full overflow-y-auto no-scrollbar">
-        {activeTab === 'lobby' && (
-          <LobbyView
-            onOpenWheel={() => setWheelOpen(true)}
-            onOpenAdPolicy={() => setPolicyOpen(true)}
-          />
-        )}
-        {activeTab === 'friends' && <FriendsView />}
-        {activeTab === 'play' && <MatchArena />}
-        {activeTab === 'tournaments' && <TournamentsView />}
-        {activeTab === 'leaderboard' && <LeaderboardView />}
-        {activeTab === 'rewards' && <RewardsView />}
-        {activeTab === 'atelier' && <AtelierView onOpenAdPolicy={() => setPolicyOpen(true)} />}
+        <ErrorBoundary
+          resetKey={activeTab}
+          onReset={() => {
+            cancelRoomConnection();
+            setActiveTab('lobby');
+          }}
+        >
+          {activeTab === 'lobby' && (
+            <LobbyView
+              onOpenWheel={() => setWheelOpen(true)}
+              onOpenAdPolicy={() => setPolicyOpen(true)}
+            />
+          )}
+          {activeTab === 'friends' && <FriendsView />}
+          {activeTab === 'play' && <MatchArena />}
+          {activeTab === 'tournaments' && <TournamentsView />}
+          {activeTab === 'leaderboard' && <LeaderboardView />}
+          {activeTab === 'rewards' && <RewardsView />}
+          {activeTab === 'atelier' && <AtelierView onOpenAdPolicy={() => setPolicyOpen(true)} />}
+        </ErrorBoundary>
       </main>
 
       {!isPlaying && (

@@ -5,11 +5,14 @@ import {
   auth,
   deleteCurrentAuthUser,
   formatGoogleSignInError,
+  getNetworkQuality,
   isCapacitorNativeApp,
+  NetworkQuality,
   reconnectFirestore,
   recoverPendingNativeSignIn,
   signInWithGoogleAuto,
   signOutGoogleAuto,
+  subscribeNetworkQuality,
   testConnection,
 } from '../firebase';
 import {
@@ -314,7 +317,10 @@ interface AppContextValue {
   recordMatchCompletion: (summary: MatchSummary) => Promise<void>;
   // Multiplayer Rooms & Network Resilience
   networkOnline: boolean;
+  networkQuality: NetworkQuality;
   reconnecting: boolean;
+  syncActiveRoomNow: () => Promise<boolean>;
+  lastSteppedOutRoomId: string | null;
   activeRoomId: string | null;
   activeRoom: RoomDoc | null;
   myActiveRooms: RoomDoc[];
@@ -580,7 +586,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [networkOnline, setNetworkOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [networkQuality, setNetworkQuality] = useState<NetworkQuality>(() => getNetworkQuality());
   const [reconnecting, setReconnecting] = useState(false);
+  const [lastSteppedOutRoomId, setLastSteppedOutRoomId] = useState<string | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [activeRoom, setActiveRoom] = useState<RoomDoc | null>(null);
   const [subscribedActiveRooms, setSubscribedActiveRooms] = useState<RoomDoc[]>([]);
@@ -749,6 +757,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   activeTabRef.current = activeTab;
   const activeRoomRef = React.useRef<RoomDoc | null>(activeRoom);
   activeRoomRef.current = activeRoom;
+  const networkQualityRef = React.useRef<NetworkQuality>(networkQuality);
+  networkQualityRef.current = networkQuality;
+  const lastServerRoomSyncMsRef = React.useRef<number>(Date.now());
+  const pendingOptimisticTurnRef = React.useRef<{
+    roomId: string;
+    turnCount: number;
+    turnPhase: 'roll' | 'move';
+    diceValue: number;
+    turnIndex: number;
+    expiresAtMs: number;
+  } | null>(null);
+  const gameplayEventFlushTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingWalletSyncRef = React.useRef<{ uid: string; wallet: UserWallet } | null>(null);
   const profileDisplayNameRef = React.useRef<string>(profile.displayName);
   profileDisplayNameRef.current = profile.displayName;
 
@@ -973,11 +994,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       setWallet(w);
     });
-    const unsubPublicProfiles = subscribePublicProfiles((rows) => {
-      if (!isSessionStillValid()) return;
-      setRawLeaderboard(rows);
-      setPresenceNowMs(Date.now());
-    });
     friendsInitializedRef.current = false;
     seenFriendStatusRef.current.clear();
 
@@ -1065,15 +1081,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       active = false;
       unsubProfile();
       unsubWallet();
-      unsubPublicProfiles();
       unsubFriends();
       unsubInvites();
       unsubMyActiveRooms();
     };
   }, [user, userDocsReadyUid, pinActiveRoomId, showToast]);
 
+  // Low-bandwidth optimization: pause non-essential lobby listeners (80-player leaderboard
+  // and friend presence streams) while actively playing an online match so minimal mobile
+  // connections dedicate 100% of bandwidth to live table sync. Cached state stays visible.
+  const isInLiveOnlineMatch = activeTab === 'play' && activeRoom?.status === 'playing';
+
+  useEffect(() => {
+    if (!user || userDocsReadyUid !== user.uid || isInLiveOnlineMatch) return;
+    let active = true;
+    const expectedUid = user.uid;
+    const unsubPublicProfiles = subscribePublicProfiles((rows) => {
+      if (!active || auth.currentUser?.uid !== expectedUid) return;
+      setRawLeaderboard(rows);
+      setPresenceNowMs(Date.now());
+    });
+    return () => {
+      active = false;
+      unsubPublicProfiles();
+    };
+  }, [user, userDocsReadyUid, isInLiveOnlineMatch]);
+
   // Direct real-time profile subscriptions for accepted friends so online/in-match presence
   // stays accurate regardless of total player count (never clipped by the 80-player leaderboard cap).
+  // Pauses cleanly during live online matches to conserve mobile bandwidth while preserving cache.
   const acceptedFriendUidsKey = useMemo(() => {
     if (!user) return '';
     return friendships
@@ -1089,12 +1125,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setFriendProfilesByUid({});
       return;
     }
+    if (isInLiveOnlineMatch) {
+      return;
+    }
     const uids = acceptedFriendUidsKey.split(',').filter(Boolean);
     return subscribeFriendProfiles(uids, (map) => {
       setFriendProfilesByUid(map);
       setPresenceNowMs(Date.now());
     });
-  }, [user, userDocsReadyUid, acceptedFriendUidsKey]);
+  }, [user, userDocsReadyUid, acceptedFriendUidsKey, isInLiveOnlineMatch]);
 
   useEffect(() => {
     if (activeTab === 'friends' || activeTab === 'lobby') {
@@ -1126,6 +1165,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearOfflineGrace();
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (typeof document !== 'undefined' && document.hidden) return;
+      // Preserve minimal network bandwidth for live turn writes when inside an active match on poor signal
+      if (
+        activeTabRef.current === 'play' &&
+        activeRoomRef.current?.status === 'playing' &&
+        networkQualityRef.current !== 'good'
+      ) {
+        return;
+      }
       updateUserPresence(uid, desiredPresenceStatus);
       setPresenceNowMs(Date.now());
     };
@@ -1193,14 +1240,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user, userDocsReadyUid, networkOnline, desiredPresenceStatus]);
 
-  // Track browser/mobile network connectivity & automatic reconnection
+  // Track browser/mobile network connectivity, signal quality, & automatic reconnection
   useEffect(() => {
     const handleOnline = () => setNetworkOnline(true);
     const handleOffline = () => setNetworkOnline(false);
+    const unsubQuality = subscribeNetworkQuality((q) => {
+      setNetworkQuality(q);
+      if (q === 'offline') {
+        setNetworkOnline(false);
+      } else if (typeof navigator !== 'undefined' && navigator.onLine) {
+        setNetworkOnline(true);
+      }
+    });
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
+      unsubQuality();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -1265,11 +1321,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, persistPinnedRoomIds]);
 
-  // Direct per-room real-time listeners for pinned active rooms (100% immune to historical match count)
+  // Direct per-room real-time listeners for pinned active rooms (deduplicated against activeRoomId)
   useEffect(() => {
-    if (!user || pinnedRoomIds.length === 0) return;
+    const backgroundPinnedIds = pinnedRoomIds.filter((id) => id && id !== activeRoomId);
+    if (!user || backgroundPinnedIds.length === 0) return;
     let cancelled = false;
-    const unsubs = pinnedRoomIds.map((roomId) =>
+    const unsubs = backgroundPinnedIds.map((roomId) =>
       subscribeRoom(roomId, (room) => {
         if (forfeitingRoomIdsRef.current.has(roomId)) {
           unpinActiveRoomId(user.uid, roomId);
@@ -1308,7 +1365,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [user, pinnedRoomIds, unpinActiveRoomId, showToast]);
+  }, [user, pinnedRoomIds, activeRoomId, unpinActiveRoomId, showToast]);
 
   // Self-Healing Single-Active-Match Reconciler:
   // If more than 1 active room is ever detected (e.g. legacy matches or multi-device play),
@@ -1356,7 +1413,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, activeRoomId, activeRoom, pinActiveRoomId, unpinActiveRoomId]);
 
-  // Real-time Active Room subscription (with server-existence verification before dropping)
+  // Real-time Active Room subscription (with server-existence verification & stall/resume resync)
   useEffect(() => {
     if (!user || !activeRoomId) {
       setActiveRoom(null);
@@ -1364,9 +1421,88 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     let cancelled = false;
+    let receivedSnapshot = false;
+
+    const applyIncomingRoomSnapshot = (incoming: RoomDoc, onlyIfChanged: boolean) => {
+      setActiveRoom((cur) => {
+        const pending = pendingOptimisticTurnRef.current;
+        if (pending && pending.roomId === incoming.id) {
+          if (Date.now() > pending.expiresAtMs) {
+            pendingOptimisticTurnRef.current = null;
+          } else {
+            const incomingIsOlderThanOptimistic =
+              incoming.status === 'playing' &&
+              (incoming.turnCount < pending.turnCount ||
+                (incoming.turnCount === pending.turnCount &&
+                  pending.turnPhase === 'move' &&
+                  incoming.turnPhase === 'roll'));
+            if (incomingIsOlderThanOptimistic && cur && cur.id === incoming.id) {
+              // Ignore stale intermediate heartbeat snapshots while our local turn is in flight
+              // so the board never rubber-bands backwards or replays a duplicate dice roll.
+              return cur;
+            }
+            // Server caught up to or passed our optimistic turn — release guard
+            pendingOptimisticTurnRef.current = null;
+          }
+        }
+
+        if (!cur || cur.id !== incoming.id) return incoming;
+        if (!onlyIfChanged) return incoming;
+
+        const seatsChanged =
+          incoming.seats.length !== cur.seats.length ||
+          incoming.seats.some((s, i) => {
+            const c = cur.seats[i];
+            return (
+              !c ||
+              s.uid !== c.uid ||
+              s.autoPlay !== c.autoPlay ||
+              s.away !== c.away ||
+              s.forfeited !== c.forfeited ||
+              s.finishRank !== c.finishRank
+            );
+          });
+
+        const hasMeaningfulChange =
+          incoming.status !== cur.status ||
+          incoming.turnCount !== cur.turnCount ||
+          incoming.turnPhase !== cur.turnPhase ||
+          incoming.diceValue !== cur.diceValue ||
+          incoming.turnIndex !== cur.turnIndex ||
+          incoming.lastActionText !== cur.lastActionText ||
+          seatsChanged ||
+          (incoming.updatedAtMs || 0) > (cur.updatedAtMs || 0);
+
+        return hasMeaningfulChange ? incoming : cur;
+      });
+    };
+
+    const pullFreshIfNeeded = () => {
+      if (cancelled || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      fetchFreshRoomDoc(activeRoomId)
+        .then((fresh) => {
+          if (cancelled) return;
+          if (fresh) {
+            receivedSnapshot = true;
+            lastServerRoomSyncMsRef.current = Date.now();
+            applyIncomingRoomSnapshot(fresh, true);
+            if (isRoomActiveForUser(fresh, user.uid)) {
+              setPinnedRoomDocs((prev) => ({ ...prev, [activeRoomId]: fresh }));
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
     const unsub = subscribeRoom(activeRoomId, (room) => {
+      if (cancelled) return;
       if (room) {
-        setActiveRoom(room);
+        receivedSnapshot = true;
+        lastServerRoomSyncMsRef.current = Date.now();
+        applyIncomingRoomSnapshot(room, false);
+        if (isRoomActiveForUser(room, user.uid)) {
+          setPinnedRoomDocs((prev) => ({ ...prev, [activeRoomId]: room }));
+        }
         return;
       }
       verifyRoomExistsOnServer(activeRoomId)
@@ -1378,8 +1514,72 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         })
         .catch(() => {});
     });
+
+    // If the real-time stream is slow on initial join/load, pull directly from server so the player never stalls
+    const initialStallTimer = setTimeout(() => {
+      if (!receivedSnapshot || !activeRoomRef.current || activeRoomRef.current.id !== activeRoomId) {
+        reconnectFirestore().catch(() => {});
+        pullFreshIfNeeded();
+      }
+    }, 3200);
+
+    // Silent half-open stream watchdog for minimal/flaky cellular networks:
+    // If a live stream goes silently quiet (no push & no error callback), gently verify fresh server state.
+    const silentStreamWatchdog = setInterval(() => {
+      if (cancelled || activeTabRef.current !== 'play') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const cur = activeRoomRef.current;
+      if (!cur || cur.id !== activeRoomId || cur.status === 'finished') return;
+
+      const quietMs = Date.now() - lastServerRoomSyncMsRef.current;
+      const isPoorNet = networkQualityRef.current !== 'good';
+      const currentTurnSeat = cur.seats?.[cur.turnIndex];
+      const waitingOnOtherOrLobby =
+        cur.status === 'waiting' ||
+        !currentTurnSeat ||
+        currentTurnSeat.uid !== user.uid ||
+        Boolean(currentTurnSeat.autoPlay);
+
+      const thresholdMs = isPoorNet ? 9500 : waitingOnOtherOrLobby ? 16_500 : 28_000;
+      if (quietMs >= thresholdMs) {
+        lastServerRoomSyncMsRef.current = Date.now();
+        if (isPoorNet) {
+          reconnectFirestore().catch(() => {});
+        }
+        pullFreshIfNeeded();
+      }
+    }, 6000);
+
+    // On mobile wake-up or network reconnect, pull fresh room state immediately so gameplay catches up
+    const handleForegroundSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      reconnectFirestore().catch(() => {});
+      pullFreshIfNeeded();
+    };
+    document.addEventListener('visibilitychange', handleForegroundSync);
+    window.addEventListener('online', handleForegroundSync);
+
+    let capacitorRoomSyncHandle: { remove: () => Promise<void> } | null = null;
+    if (isCapacitorNativeApp()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          handleForegroundSync();
+        }
+      })
+        .then((h) => {
+          capacitorRoomSyncHandle = h;
+        })
+        .catch(() => {});
+    }
+
     return () => {
       cancelled = true;
+      clearTimeout(initialStallTimer);
+      clearInterval(silentStreamWatchdog);
+      document.removeEventListener('visibilitychange', handleForegroundSync);
+      window.removeEventListener('online', handleForegroundSync);
+      capacitorRoomSyncHandle?.remove().catch(() => {});
       unsub();
     };
   }, [user, activeRoomId, unpinActiveRoomId]);
@@ -1472,7 +1672,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
     };
 
-    const sendHeartbeat = () => {
+    let lastHeartbeatSentAt = 0;
+
+    const sendHeartbeat = (force = false) => {
       if (disposed) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -1480,6 +1682,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
       const isManuallyAuto =
         manualAutoPlayRoomRef.current.roomId === roomId && manualAutoPlayRoomRef.current.enabled;
+
+      // On minimal/poor networks, throttle routine presence pings to 70s (turns already refresh lastSeenMs)
+      // unless we need to self-heal an away seat.
+      const minGapMs = networkQualityRef.current === 'good' ? 40_000 : 70_000;
+      if (!force && !(mySeatNow && !isManuallyAuto && mySeatNow.away) && Date.now() - lastHeartbeatSentAt < minGapMs) {
+        return;
+      }
+      lastHeartbeatSentAt = Date.now();
 
       // Self-heal if player is actively viewing the board and did NOT manually enable Auto-Play
       if (mySeatNow && !isManuallyAuto && mySeatNow.away) {
@@ -1496,8 +1706,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateRoomSeatPresence(roomId, uid, { away: false, lastSeenMs: Date.now() }).catch(() => {});
     };
 
-    sendHeartbeat();
-    const interval = setInterval(sendHeartbeat, 20_000);
+    sendHeartbeat(true);
+    // 45s presence heartbeat (relaxed to 70s on poor network) keeps seats fresh inside stale threshold while minimizing contention
+    const interval = setInterval(() => sendHeartbeat(false), 45_000);
 
     const commitBackgrounded = () => {
       backgroundGraceTimer = null;
@@ -1976,7 +2187,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 status: 'playing',
                 winnerColor: preservedWinnerColor,
                 winnerUid: preservedWinnerUid,
-                lastActionText: `${actorLabel} rolled three 6s — ${room.seats[nextIdx].name}'s turn.`,
+                lastActionText: `${actorLabel} rolled three 6s — ${room.seats[nextIdx]?.name || 'Next player'}'s turn.`,
                 turnCount: room.turnCount + 1,
                 ...(workingNm ? { noMercyState: workingNm } : {}),
               });
@@ -1984,7 +2195,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
 
             const legal = isNoMercy && workingNm
-              ? getNoMercyMovableTokenIndices(workingTokens, currentSeat.color, effectiveSteps, workingNm.walls)
+              ? getNoMercyMovableTokenIndices(workingTokens, currentSeat.color, effectiveSteps, workingNm.walls, rolled)
               : getMovableTokenIndices(workingTokens, currentSeat.color, rolled);
             if (legal.length === 0) {
               const dryInc = updateSeatDryRolls(
@@ -1997,6 +2208,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 decrementWallsOnTurnEnd(workingNm);
               }
               const nextIdx = pickNextIndex(dryInc.seats, workingTokens, workingNm);
+              if (nextIdx === room.turnIndex || shouldMatchBeCompleted(dryInc.seats, workingTokens, workingNm?.eliminated)) {
+                await finalizeBackgroundRoom(
+                  dryInc.seats,
+                  workingTokens,
+                  workingNm,
+                  `${actorLabel} rolled ${rolled} (no move). Match complete!`
+                );
+                return;
+              }
               await updateMultiplayerTurn(room.id, {
                 ...(autoSeatsChanged || dryInc.changed ? { seats: dryInc.seats } : {}),
                 tokens: workingTokens,
@@ -2007,7 +2227,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 status: 'playing',
                 winnerColor: preservedWinnerColor,
                 winnerUid: preservedWinnerUid,
-                lastActionText: `${actorLabel} rolled ${rolled} (no move). ${room.seats[nextIdx].name}'s turn!`,
+                lastActionText: `${actorLabel} rolled ${rolled} (no move). ${room.seats[nextIdx]?.name || 'Next player'}'s turn!`,
                 turnCount: room.turnCount + 1,
                 ...(workingNm ? { noMercyState: workingNm } : {}),
               });
@@ -2034,7 +2254,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             const effectiveSteps = room.diceValue + nitro;
             const legalNow =
               isNoMercy && nmState
-                ? getNoMercyMovableTokenIndices(room.tokens, currentSeat.color, effectiveSteps, nmState.walls)
+                ? getNoMercyMovableTokenIndices(room.tokens, currentSeat.color, effectiveSteps, nmState.walls, room.diceValue)
                 : getMovableTokenIndices(room.tokens, currentSeat.color, room.diceValue);
             let chosen =
               legalNow.length > 0
@@ -2066,7 +2286,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 status: 'playing',
                 winnerColor: preservedWinnerColor,
                 winnerUid: preservedWinnerUid,
-                lastActionText: `${actorLabel} had no legal move — ${room.seats[nextIdx].name}'s turn.`,
+                lastActionText: `${actorLabel} had no legal move — ${room.seats[nextIdx]?.name || 'Next player'}'s turn.`,
                 turnCount: room.turnCount + 1,
                 ...(nextNm ? { noMercyState: nextNm } : {}),
               });
@@ -2805,6 +3025,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [wallet, user]
   );
 
+  const flushPendingGameplayWalletSync = useCallback(() => {
+    if (gameplayEventFlushTimerRef.current) {
+      clearTimeout(gameplayEventFlushTimerRef.current);
+      gameplayEventFlushTimerRef.current = null;
+    }
+    const pending = pendingWalletSyncRef.current;
+    if (!pending) return;
+    pendingWalletSyncRef.current = null;
+    updateWalletRewardsAndChallenges(pending.uid, {
+      coins: pending.wallet.coins,
+      gems: pending.wallet.gems,
+      dailyStreak: pending.wallet.dailyStreak,
+      lastDailyClaimDate: pending.wallet.lastDailyClaimDate,
+      dailyChallengesDate: pending.wallet.dailyChallengesDate,
+      challengeProgress: pending.wallet.challengeProgress,
+      claimedChallenges: pending.wallet.claimedChallenges,
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushPendingGameplayWalletSync();
+    };
+  }, [flushPendingGameplayWalletSync]);
+
   const recordGameplayEvent = useCallback(
     (delta: { rollSixes?: number; captures?: number }) => {
       const today = getTodayDateString();
@@ -2824,20 +3069,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           challengeProgress: nextProgress,
         };
         if (user) {
-          updateWalletRewardsAndChallenges(user.uid, {
-            coins: updated.coins,
-            gems: updated.gems,
-            dailyStreak: updated.dailyStreak,
-            lastDailyClaimDate: updated.lastDailyClaimDate,
-            dailyChallengesDate: updated.dailyChallengesDate,
-            challengeProgress: updated.challengeProgress,
-            claimedChallenges: updated.claimedChallenges,
-          }).catch(() => {});
+          // Debounce wallet challenge writes by 10s so rolling a 6 or capturing never competes
+          // with live multiplayer turn transactions on minimal mobile networks.
+          pendingWalletSyncRef.current = { uid: user.uid, wallet: updated };
+          if (gameplayEventFlushTimerRef.current) {
+            clearTimeout(gameplayEventFlushTimerRef.current);
+          }
+          gameplayEventFlushTimerRef.current = setTimeout(() => {
+            flushPendingGameplayWalletSync();
+          }, 10_000);
         }
         return updated;
       });
     },
-    [user]
+    [user, flushPendingGameplayWalletSync]
   );
 
   const recordMatchCompletion = useCallback(
@@ -3335,44 +3580,89 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setMySeatAutoPlay = useCallback(
     async (enabled: boolean) => {
-      if (!activeRoom || !user || activeRoom.status !== 'playing') return;
-      manualAutoPlayRoomRef.current = { roomId: activeRoom.id, enabled };
+      const currentRoom = activeRoomRef.current || activeRoom;
+      if (!currentRoom || !user || currentRoom.status !== 'playing') return;
+      const roomId = currentRoom.id;
+      const nowMs = Date.now();
+      manualAutoPlayRoomRef.current = { roomId, enabled };
+
+      // Optimistically update local seat state immediately so the player feels instant Take Control response
+      // and local Auto-Play timers stop right away while Firestore transaction commits.
+      setActiveRoom((prev) => {
+        if (!prev || prev.id !== roomId || prev.status !== 'playing') return prev;
+        return {
+          ...prev,
+          seats: prev.seats.map((seat) =>
+            !seat.isBot && seat.uid === user.uid && !seat.forfeited
+              ? {
+                  ...seat,
+                  autoPlay: enabled,
+                  away: enabled,
+                  lastSeenMs: nowMs,
+                  ...(enabled ? {} : { missedTurns: 0, timedOutCurrentTurn: false }),
+                }
+              : seat
+          ),
+        };
+      });
+
       const updates = {
         autoPlay: enabled,
         away: enabled,
-        lastSeenMs: Date.now(),
+        lastSeenMs: nowMs,
         ...(enabled ? {} : { missedTurns: 0, timedOutCurrentTurn: false }),
       };
       const actionText = enabled
         ? `${profile.displayName} enabled Auto-Play.`
         : `${profile.displayName} took back manual control!`;
 
-      let ok = await updateRoomSeatPresence(activeRoom.id, user.uid, updates, actionText);
+      let ok = await updateRoomSeatPresence(roomId, user.uid, updates, actionText);
       if (!ok) {
         await reconnectFirestore().catch(() => {});
-        await new Promise((r) => setTimeout(r, 550));
-        ok = await updateRoomSeatPresence(activeRoom.id, user.uid, updates, actionText);
+        await new Promise((r) => setTimeout(r, 400));
+        ok = await updateRoomSeatPresence(roomId, user.uid, { ...updates, lastSeenMs: Date.now() }, actionText);
       }
+
       if (ok) {
         showToast(
           enabled ? 'Auto-Play enabled for your turns.' : "You're back in manual control!",
           enabled ? 'info' : 'success'
         );
-      } else {
-        showToast(
-          'Could not sync Auto-Play right now — retrying once connection stabilizes.',
-          'error'
-        );
+        return;
       }
+
+      // Sync fresh server doc to verify whether another device/retry already applied our state
+      const fresh = await fetchFreshRoomDoc(roomId).catch(() => null);
+      if (fresh) {
+        setActiveRoom((prev) => (prev?.id === roomId ? fresh : prev));
+        const serverSeat = fresh.seats.find((s) => !s.isBot && s.uid === user.uid);
+        if (serverSeat && Boolean(serverSeat.autoPlay) === enabled) {
+          showToast(
+            enabled ? 'Auto-Play enabled for your turns.' : "You're back in manual control!",
+            enabled ? 'info' : 'success'
+          );
+          return;
+        }
+      }
+
+      showToast(
+        'Weak connection delayed control sync — tap Take Control again once signal improves.',
+        'error'
+      );
     },
     [activeRoom, user, profile.displayName, showToast]
   );
 
   const hostStartRoom = useCallback(
     async (fillBots: boolean) => {
-      if (!activeRoom || !user || activeRoom.status !== 'waiting') return;
+      const currentRoom = activeRoomRef.current || activeRoom;
+      if (!currentRoom || !user || currentRoom.status !== 'waiting') return;
       try {
-        await startMultiplayerRoom(activeRoom, fillBots);
+        const started = await startMultiplayerRoom(currentRoom, fillBots);
+        if (started && started.status === 'playing') {
+          setActiveRoom(started);
+          setPinnedRoomDocs((prev) => ({ ...prev, [started.id]: started }));
+        }
       } catch (err) {
         const msg = formatFirestoreActionError(
           err,
@@ -3427,6 +3717,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [activeRoom, user, showToast]
   );
 
+  const syncActiveRoomNow = useCallback(async (): Promise<boolean> => {
+    const roomId = activeRoomRef.current?.id || activeRoomId;
+    if (!roomId) return false;
+    await reconnectFirestore().catch(() => {});
+    const fresh = await fetchFreshRoomDoc(roomId).catch(() => null);
+    if (!fresh) return false;
+    lastServerRoomSyncMsRef.current = Date.now();
+    setActiveRoom(fresh);
+    if (user && isRoomActiveForUser(fresh, user.uid)) {
+      setPinnedRoomDocs((prev) => ({ ...prev, [roomId]: fresh }));
+    }
+    return true;
+  }, [activeRoomId, user]);
+
   const submitMultiplayerTurn = useCallback(
     async (payload: {
       seats?: RoomSeat[];
@@ -3442,8 +3746,61 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       turnCount: number;
       noMercyState?: NoMercyRoomState;
     }) => {
-      if (!activeRoom) return;
-      await updateMultiplayerTurn(activeRoom.id, payload);
+      const targetRoom = activeRoomRef.current || activeRoom;
+      if (!targetRoom) return;
+      const roomId = targetRoom.id;
+
+      // Apply optimistic local state immediately so rolls & moves feel instant even on minimal 2G/3G links
+      pendingOptimisticTurnRef.current = {
+        roomId,
+        turnCount: payload.turnCount,
+        turnPhase: payload.turnPhase,
+        diceValue: payload.diceValue,
+        turnIndex: payload.turnIndex,
+        expiresAtMs: Date.now() + 18_000,
+      };
+      setActiveRoom((prev) => {
+        if (!prev || prev.id !== roomId || prev.status !== 'playing') return prev;
+        if (payload.turnCount < prev.turnCount) return prev;
+        return {
+          ...prev,
+          ...(Array.isArray(payload.seats) && payload.seats.length > 0 ? { seats: payload.seats } : {}),
+          tokens: payload.tokens,
+          turnIndex: payload.turnIndex,
+          diceValue: payload.diceValue,
+          turnPhase: payload.turnPhase,
+          consecutiveSixes: payload.consecutiveSixes,
+          status: payload.status,
+          winnerColor: payload.winnerColor,
+          winnerUid: payload.winnerUid,
+          lastActionText: payload.lastActionText,
+          turnCount: payload.turnCount,
+          ...(payload.noMercyState ? { noMercyState: payload.noMercyState } : {}),
+          updatedAtMs: Date.now(),
+        };
+      });
+
+      try {
+        const committed = await updateMultiplayerTurn(roomId, payload);
+        pendingOptimisticTurnRef.current = null;
+        if (!committed) {
+          // Server already had a newer turn or finished match — snap cleanly to authoritative server state
+          const fresh = await fetchFreshRoomDoc(roomId).catch(() => null);
+          if (fresh) {
+            lastServerRoomSyncMsRef.current = Date.now();
+            setActiveRoom(fresh);
+          }
+        }
+      } catch (err) {
+        pendingOptimisticTurnRef.current = null;
+        // Reconcile optimistic state back to server truth on exhausted retries
+        const fresh = await fetchFreshRoomDoc(roomId).catch(() => null);
+        if (fresh) {
+          lastServerRoomSyncMsRef.current = Date.now();
+          setActiveRoom(fresh);
+        }
+        throw err;
+      }
     },
     [activeRoom]
   );
@@ -3464,133 +3821,163 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const exitActiveRoom = useCallback(async () => {
-    const roomToExit = activeRoom;
-    const withBoundedExit = <T,>(promise: Promise<T>): Promise<T | void> =>
-      Promise.race([
-        promise.catch(() => undefined),
-        new Promise<void>((resolve) => setTimeout(resolve, 2500)),
-      ]);
+    const roomToExit = activeRoomRef.current || activeRoom;
+    const currentUser = user;
+    const displayName = profile.displayName || 'Player';
 
-    try {
-      if (roomToExit && user) {
-        if (roomToExit.status === 'waiting') {
-          unpinActiveRoomId(user.uid, roomToExit.id);
+    // Always clear active table view and transition to Home IMMEDIATELY so stepping out
+    // is instant, responsive, and never races MatchArena unmounting with slow network calls.
+    if (roomToExit && currentUser) {
+      if (roomToExit.status === 'waiting') {
+        unpinActiveRoomId(currentUser.uid, roomToExit.id);
+        setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
+        if (blockingActiveRoomRef.current?.id === roomToExit.id) {
+          blockingActiveRoomRef.current = null;
+        }
+        setActiveRoomId(null);
+        setActiveRoom(null);
+        setRoomMessages([]);
+        setActiveTab('lobby');
+
+        void leaveWaitingRoom(roomToExit, currentUser.uid, displayName).catch(() => {});
+        return;
+      }
+
+      if (roomToExit.status === 'playing') {
+        notifiedActiveRoomIdsRef.current.add(roomToExit.id);
+        const mySeatInExit = roomToExit.seats.find((s) => !s.isBot && s.uid === currentUser.uid);
+        const eliminated = roomToExit.noMercy?.enabled
+          ? roomToExit.noMercyState?.eliminated
+          : undefined;
+        const scores = roomToExit.noMercy?.enabled
+          ? roomToExit.noMercyState?.scores
+          : undefined;
+        const alreadyFinished = Boolean(
+          mySeatInExit && isSeatFinished(mySeatInExit, roomToExit.tokens)
+        );
+        const alreadyEliminated = Boolean(mySeatInExit && eliminated?.[mySeatInExit.color]);
+        const matchAlreadyCompleted = shouldMatchBeCompleted(
+          roomToExit.seats,
+          roomToExit.tokens,
+          eliminated
+        );
+
+        if (matchAlreadyCompleted) {
+          unpinActiveRoomId(currentUser.uid, roomToExit.id);
           setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
           if (blockingActiveRoomRef.current?.id === roomToExit.id) {
             blockingActiveRoomRef.current = null;
           }
-          await withBoundedExit(leaveWaitingRoom(roomToExit, user.uid, profile.displayName));
-        } else if (roomToExit.status === 'playing') {
-          notifiedActiveRoomIdsRef.current.add(roomToExit.id);
-          const mySeatInExit = roomToExit.seats.find((s) => !s.isBot && s.uid === user.uid);
-          const eliminated = roomToExit.noMercy?.enabled
-            ? roomToExit.noMercyState?.eliminated
-            : undefined;
-          const scores = roomToExit.noMercy?.enabled
-            ? roomToExit.noMercyState?.scores
-            : undefined;
-          const alreadyFinished = Boolean(
-            mySeatInExit && isSeatFinished(mySeatInExit, roomToExit.tokens)
+          setActiveRoomId(null);
+          setActiveRoom(null);
+          setRoomMessages([]);
+          setActiveTab('lobby');
+
+          const finalized = finalizeMatchStandings({
+            seats: roomToExit.seats,
+            tokens: roomToExit.tokens,
+            eliminatedColors: eliminated,
+            scores,
+            existingWinnerColor: roomToExit.winnerColor || '',
+            existingWinnerUid: roomToExit.winnerUid || '',
+          });
+          const safeTurnIndex = Math.min(
+            Math.max(0, roomToExit.turnIndex || 0),
+            Math.max(0, finalized.finalSeats.length - 1)
           );
-          const alreadyEliminated = Boolean(mySeatInExit && eliminated?.[mySeatInExit.color]);
-          const matchAlreadyCompleted = shouldMatchBeCompleted(
-            roomToExit.seats,
-            roomToExit.tokens,
-            eliminated
-          );
+          void updateMultiplayerTurn(roomToExit.id, {
+            seats: finalized.finalSeats,
+            tokens: roomToExit.tokens,
+            turnIndex: safeTurnIndex,
+            diceValue: 0,
+            turnPhase: 'roll',
+            consecutiveSixes: 0,
+            status: 'finished',
+            winnerColor: finalized.winnerColor,
+            winnerUid: finalized.winnerUid,
+            lastActionText: 'Match complete!',
+            turnCount: Math.min(10000, (roomToExit.turnCount || 0) + 1),
+            ...(roomToExit.noMercyState ? { noMercyState: roomToExit.noMercyState } : {}),
+          }).catch(() => {});
+          return;
+        }
 
-          if (matchAlreadyCompleted) {
-            // Gracefully close completed/stalled rooms on exit so they never linger or block future matches
-            unpinActiveRoomId(user.uid, roomToExit.id);
-            setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
-            if (blockingActiveRoomRef.current?.id === roomToExit.id) {
-              blockingActiveRoomRef.current = null;
-            }
-            const finalized = finalizeMatchStandings({
-              seats: roomToExit.seats,
-              tokens: roomToExit.tokens,
-              eliminatedColors: eliminated,
-              scores,
-              existingWinnerColor: roomToExit.winnerColor || '',
-              existingWinnerUid: roomToExit.winnerUid || '',
-            });
-            const safeTurnIndex = Math.min(
-              Math.max(0, roomToExit.turnIndex || 0),
-              Math.max(0, finalized.finalSeats.length - 1)
-            );
-            await withBoundedExit(
-              updateMultiplayerTurn(roomToExit.id, {
-                seats: finalized.finalSeats,
-                tokens: roomToExit.tokens,
-                turnIndex: safeTurnIndex,
-                diceValue: 0,
-                turnPhase: 'roll',
-                consecutiveSixes: 0,
-                status: 'finished',
-                winnerColor: finalized.winnerColor,
-                winnerUid: finalized.winnerUid,
-                lastActionText: 'Match complete!',
-                turnCount: Math.min(10000, (roomToExit.turnCount || 0) + 1),
-                ...(roomToExit.noMercyState ? { noMercyState: roomToExit.noMercyState } : {}),
-              })
-            );
-          } else if (alreadyFinished || alreadyEliminated) {
-            // Player already finished or was KO'd while others still race — clean exit with zero penalty
-            unpinActiveRoomId(user.uid, roomToExit.id);
-            if (blockingActiveRoomRef.current?.id === roomToExit.id) {
-              blockingActiveRoomRef.current = null;
-            }
-          } else {
-            // Immediately pin & seed optimistic Auto-Play state BEFORE clearing activeRoom
-            // so Lobby banner, Global Resume strip, and Single-Match Guard stay 100% active with 0ms gap!
-            const optimisticAutoPlayRoom: RoomDoc = {
-              ...roomToExit,
-              updatedAtMs: Date.now(),
-              seats: roomToExit.seats.map((s) =>
-                !s.isBot && s.uid === user.uid
-                  ? { ...s, away: true, autoPlay: true, lastSeenMs: Date.now() }
-                  : s
-              ),
-            };
-            replacePinnedActiveRoomId(user.uid, roomToExit.id);
-            setPinnedRoomDocs({ [roomToExit.id]: optimisticAutoPlayRoom });
-            blockingActiveRoomRef.current = optimisticAutoPlayRoom;
-
-            await withBoundedExit(
-              updateRoomSeatPresence(
-                roomToExit.id,
-                user.uid,
-                { away: true, autoPlay: true, lastSeenMs: Date.now() },
-                `${profile.displayName} stepped out — Auto-Play active.`
-              )
-            );
-
-            showToast(
-              `Auto-Play is running in table ${roomToExit.roomCode}. Tap Rejoin anytime (no rewards if completed on Auto-Play).`,
-              'info'
-            );
-            if (notifPrefsRef.current.enabled) {
-              showDeviceNotificationAlert(
-                `Match Running on Auto-Play · Table ${roomToExit.roomCode}`,
-                'Auto-Play is covering your turns in Ludo Crown. Return anytime to take back control.',
-                `autoplay-running-${roomToExit.id}`
-              );
-            }
-          }
-        } else if (roomToExit.status === 'finished') {
-          unpinActiveRoomId(user.uid, roomToExit.id);
-          setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
+        if (alreadyFinished || alreadyEliminated) {
+          unpinActiveRoomId(currentUser.uid, roomToExit.id);
           if (blockingActiveRoomRef.current?.id === roomToExit.id) {
             blockingActiveRoomRef.current = null;
+          }
+          setActiveRoomId(null);
+          setActiveRoom(null);
+          setRoomMessages([]);
+          setActiveTab('lobby');
+          return;
+        }
+
+        // Intentional Step Out with Auto-Play ON:
+        // 1. Mark intentionally stepped out so Home doesn't immediately pop up the Resume dialog modal
+        //    (the clean green Rejoin banner at the top of Home stays ready whenever they want back in).
+        // 2. Seed optimistic Auto-Play state & transition to Home IMMEDIATELY (zero unmount lag/crash risk).
+        // 3. Commit Auto-Play presence to Firestore in the background with built-in retries.
+        const nowMs = Date.now();
+        const optimisticAutoPlayRoom: RoomDoc = {
+          ...roomToExit,
+          updatedAtMs: nowMs,
+          seats: roomToExit.seats.map((s) =>
+            !s.isBot && s.uid === currentUser.uid
+              ? { ...s, away: true, autoPlay: true, lastSeenMs: nowMs }
+              : s
+          ),
+        };
+        setLastSteppedOutRoomId(roomToExit.id);
+        replacePinnedActiveRoomId(currentUser.uid, roomToExit.id);
+        setPinnedRoomDocs({ [roomToExit.id]: optimisticAutoPlayRoom });
+        blockingActiveRoomRef.current = optimisticAutoPlayRoom;
+
+        setActiveRoomId(null);
+        setActiveRoom(null);
+        setRoomMessages([]);
+        setActiveTab('lobby');
+
+        showToast(
+          `Auto-Play is running in table ${roomToExit.roomCode}. Tap Rejoin anytime (no rewards if completed on Auto-Play).`,
+          'info'
+        );
+
+        void updateRoomSeatPresence(
+          roomToExit.id,
+          currentUser.uid,
+          { away: true, autoPlay: true, lastSeenMs: nowMs },
+          `${displayName} stepped out — Auto-Play active.`
+        ).catch(() => {});
+
+        if (notifPrefsRef.current.enabled) {
+          try {
+            showDeviceNotificationAlert(
+              `Match Running on Auto-Play · Table ${roomToExit.roomCode}`,
+              'Auto-Play is covering your turns in Ludo Crown. Return anytime to take back control.',
+              `autoplay-running-${roomToExit.id}`
+            );
+          } catch {
+            // Best-effort browser alert
           }
         }
+        return;
       }
-    } finally {
-      setActiveRoomId(null);
-      setActiveRoom(null);
-      setRoomMessages([]);
-      setActiveTab('lobby');
+
+      if (roomToExit.status === 'finished') {
+        unpinActiveRoomId(currentUser.uid, roomToExit.id);
+        setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
+        if (blockingActiveRoomRef.current?.id === roomToExit.id) {
+          blockingActiveRoomRef.current = null;
+        }
+      }
     }
+
+    setActiveRoomId(null);
+    setActiveRoom(null);
+    setRoomMessages([]);
+    setActiveTab('lobby');
   }, [activeRoom, user, replacePinnedActiveRoomId, unpinActiveRoomId, profile.displayName, showToast]);
 
   const cancelRoomConnection = useCallback(() => {
@@ -4454,7 +4841,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       recordGameplayEvent,
       recordMatchCompletion,
       networkOnline,
+      networkQuality,
       reconnecting,
+      syncActiveRoomNow,
+      lastSteppedOutRoomId,
       activeRoomId,
       activeRoom,
       myActiveRooms,
@@ -4557,7 +4947,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       recordGameplayEvent,
       recordMatchCompletion,
       networkOnline,
+      networkQuality,
       reconnecting,
+      syncActiveRoomNow,
+      lastSteppedOutRoomId,
       activeRoomId,
       activeRoom,
       myActiveRooms,

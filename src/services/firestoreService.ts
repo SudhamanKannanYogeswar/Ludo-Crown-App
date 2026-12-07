@@ -16,7 +16,15 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  getNetworkQuality,
+  handleFirestoreError,
+  OperationType,
+  reconnectFirestore,
+  reportNetworkDegraded,
+  reportNetworkSuccess,
+} from '../firebase';
 import {
   BOT_ROSTER,
   computeLeagueFromElo,
@@ -676,13 +684,17 @@ export async function peekRoomByCode(roomCodeRaw: string): Promise<RoomDoc | nul
 export async function fetchFreshRoomDoc(roomId: string): Promise<RoomDoc | null> {
   if (!roomId) return null;
   const ref = doc(db, 'rooms', roomId);
+  const t0 = Date.now();
+  const serverTimeoutMs = getNetworkQuality() === 'good' ? 5500 : 8500;
   try {
-    const snap = await getDocFromServer(ref);
+    const snap = await withOpTimeout(getDocFromServer(ref), serverTimeoutMs, 'fetch_room_server');
+    reportNetworkSuccess(Date.now() - t0);
     if (!snap.exists()) return null;
     return normalizeRoomDocSnapshot(snap.id, snap.data() as Record<string, unknown>, Date.now());
   } catch {
+    reportNetworkDegraded(14_000);
     try {
-      const snap = await getDoc(ref);
+      const snap = await withOpTimeout(getDoc(ref), 3500, 'fetch_room_cache');
       if (!snap.exists()) return null;
       return normalizeRoomDocSnapshot(snap.id, snap.data() as Record<string, unknown>, Date.now());
     } catch {
@@ -952,88 +964,163 @@ export async function updateWaitingRoomNoMercy(
   }
 }
 
-export async function startMultiplayerRoom(room: RoomDoc, fillEmptyWithBots: boolean) {
+async function withOpTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`NETWORK_TIMEOUT:${label}`)), ms);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function startMultiplayerRoom(
+  room: RoomDoc,
+  fillEmptyWithBots: boolean
+): Promise<RoomDoc | null> {
   const path = `rooms/${room.id}`;
   const ref = doc(db, 'rooms', room.id);
 
-  let latestRoom = room;
-  try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return;
-    const fresh = snap.data() as Omit<RoomDoc, 'id'>;
-    if (fresh.status !== 'waiting') return;
-    latestRoom = { ...fresh, id: snap.id };
-  } catch {
-    // Fall back to provided snapshot
-  }
+  const attemptStart = async (): Promise<RoomDoc | null> => {
+    const t0 = Date.now();
+    const result = await withOpTimeout(
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) return null;
+        const latestRoom = normalizeRoomDocSnapshot(
+          snap.id,
+          snap.data() as Record<string, unknown>,
+          Date.now()
+        );
 
-  const palette = seatColorsForMax(latestRoom.maxPlayers);
-  const takenColors = new Set(latestRoom.seats.map((s) => s.color));
-  const nowMs = Date.now();
-  const seats: RoomSeat[] = latestRoom.seats.map((s) => ({
-    ...s,
-    isBot: Boolean(s.isBot),
-    autoPlay: false,
-    away: false,
-    lastSeenMs: nowMs,
-    completedWithAutoPlay: false,
-    forfeited: false,
-    dryRolls: 0,
-    missedTurns: 0,
-    timedOutCurrentTurn: false,
-  }));
+        // Already started on server (e.g. previous attempt succeeded while snapshot lagged) — return it!
+        if (latestRoom.status !== 'waiting') {
+          return latestRoom;
+        }
 
-  if (fillEmptyWithBots || seats.length < 2) {
-    let botIdx = 0;
-    for (const color of palette) {
-      if (seats.length >= latestRoom.maxPlayers) break;
-      if (!takenColors.has(color)) {
-        const bot = BOT_ROSTER[botIdx % BOT_ROSTER.length];
-        botIdx++;
-        seats.push({
-          uid: `bot_${bot.uid}_${color}`,
-          name: bot.name,
-          avatarId: bot.avatarId,
-          avatarFrame: bot.avatarFrame,
-          color,
-          isBot: true,
-          elo: bot.elo,
+        const palette = seatColorsForMax(latestRoom.maxPlayers);
+        const takenColors = new Set(latestRoom.seats.map((s) => s.color));
+        const nowMs = Date.now();
+        const seats: RoomSeat[] = latestRoom.seats.map((s) => ({
+          ...s,
+          isBot: Boolean(s.isBot),
+          autoPlay: false,
+          away: false,
+          lastSeenMs: nowMs,
+          completedWithAutoPlay: false,
+          forfeited: false,
           dryRolls: 0,
+          missedTurns: 0,
+          timedOutCurrentTurn: false,
+        }));
+
+        if (fillEmptyWithBots || seats.length < 2) {
+          let botIdx = 0;
+          for (const color of palette) {
+            if (seats.length >= latestRoom.maxPlayers) break;
+            if (!takenColors.has(color)) {
+              const bot = BOT_ROSTER[botIdx % BOT_ROSTER.length];
+              botIdx++;
+              seats.push({
+                uid: `bot_${bot.uid}_${color}`,
+                name: bot.name,
+                avatarId: bot.avatarId,
+                avatarFrame: bot.avatarFrame,
+                color,
+                isBot: true,
+                elo: bot.elo,
+                dryRolls: 0,
+              });
+              takenColors.add(color);
+            }
+          }
+        }
+
+        const boundedSeats = seats.slice(0, latestRoom.maxPlayers);
+        const activeColors = boundedSeats.map((s) => s.color);
+        const initialTokens = createInitialTokens(latestRoom.mode, activeColors);
+        const initialNoMercyState = latestRoom.noMercy?.enabled
+          ? createInitialNoMercyState(latestRoom.noMercy, boundedSeats, initialTokens, nowMs)
+          : undefined;
+        const startActionText = clampString(
+          latestRoom.noMercy?.enabled
+            ? `NO MERCY! ${boundedSeats[0]?.name || 'Host'} rolls first.`
+            : `Match started! ${boundedSeats[0]?.name || 'Host'} rolls first.`,
+          100
+        );
+
+        tx.update(ref, {
+          status: 'playing',
+          openPublic: false,
+          seats: boundedSeats,
+          tokens: initialTokens,
+          turnIndex: 0,
+          diceValue: 0,
+          turnPhase: 'roll',
+          ...(initialNoMercyState
+            ? { noMercyState: sanitizeNoMercyStateForFirestore(initialNoMercyState) }
+            : {}),
+          lastActionText: startActionText,
+          updatedAt: serverTimestamp(),
         });
-        takenColors.add(color);
+
+        const startedRoom: RoomDoc = {
+          ...latestRoom,
+          status: 'playing',
+          openPublic: false,
+          seats: boundedSeats,
+          tokens: initialTokens,
+          turnIndex: 0,
+          diceValue: 0,
+          turnPhase: 'roll',
+          ...(initialNoMercyState ? { noMercyState: initialNoMercyState } : {}),
+          lastActionText: startActionText,
+          updatedAtMs: nowMs,
+        };
+        return startedRoom;
+      }),
+      8500,
+      'start_room'
+    );
+    reportNetworkSuccess(Date.now() - t0);
+    return result;
+  };
+
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const started = await attemptStart();
+      if (started && started.status === 'playing') {
+        expireOutgoingInvitesForRoom(started.hostUid, started.roomCode).catch(() => {});
       }
+      return started;
+    } catch (error) {
+      lastErr = error;
+      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      const isPermission = msg.includes('permission') || msg.includes('denied');
+      if (!isPermission) {
+        reportNetworkDegraded(16_000);
+      }
+      if (attempt === 0 && !isPermission) {
+        await reconnectFirestore().catch(() => {});
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      // Before failing, check if the room actually started on the server despite timeout
+      try {
+        const fresh = await fetchFreshRoomDoc(room.id);
+        if (fresh && fresh.status === 'playing') {
+          return fresh;
+        }
+      } catch {
+        // Proceed to error handler
+      }
+      handleFirestoreError(lastErr, OperationType.UPDATE, path);
     }
   }
-
-  const boundedSeats = seats.slice(0, latestRoom.maxPlayers);
-  const activeColors = boundedSeats.map((s) => s.color);
-  const initialTokens = createInitialTokens(latestRoom.mode, activeColors);
-  const initialNoMercyState = latestRoom.noMercy?.enabled
-    ? createInitialNoMercyState(latestRoom.noMercy, boundedSeats, initialTokens, nowMs)
-    : undefined;
-  try {
-    await updateDoc(ref, {
-      status: 'playing',
-      openPublic: false,
-      seats: boundedSeats,
-      tokens: initialTokens,
-      turnIndex: 0,
-      diceValue: 0,
-      turnPhase: 'roll',
-      ...(initialNoMercyState ? { noMercyState: sanitizeNoMercyStateForFirestore(initialNoMercyState) } : {}),
-      lastActionText: clampString(
-        latestRoom.noMercy?.enabled
-          ? `NO MERCY! ${boundedSeats[0]?.name || 'Host'} rolls first.`
-          : `Match started! ${boundedSeats[0]?.name || 'Host'} rolls first.`,
-        100
-      ),
-      updatedAt: serverTimestamp(),
-    });
-    // Expire any pending outgoing invites sent for this waiting room now that the match started
-    expireOutgoingInvitesForRoom(latestRoom.hostUid, latestRoom.roomCode).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  return null;
 }
 
 function sanitizeColorNumberMap(
@@ -1137,45 +1224,130 @@ export async function updateMultiplayerTurn(
   }
 ): Promise<boolean> {
   const path = `rooms/${roomId}`;
-  try {
-    const incomingTurnCount = Math.max(0, Math.min(10000, Math.floor(payload.turnCount || 0)));
-    const updateBody: Record<string, unknown> = {
-      tokens: payload.tokens,
-      turnIndex: Math.max(0, Math.min(3, Math.floor(payload.turnIndex || 0))),
-      diceValue: Math.max(0, Math.min(6, Math.floor(payload.diceValue || 0))),
-      turnPhase: payload.turnPhase,
-      consecutiveSixes: Math.max(0, Math.min(3, Math.floor(payload.consecutiveSixes || 0))),
-      status: payload.status,
-      winnerColor: clampString(payload.winnerColor, 16),
-      winnerUid: clampString(payload.winnerUid, 128),
-      lastActionText: clampString(payload.lastActionText, 100),
-      turnCount: incomingTurnCount,
-      updatedAt: serverTimestamp(),
-    };
-    if (Array.isArray(payload.seats) && payload.seats.length > 0) {
-      updateBody.seats = payload.seats;
-    }
-    if (payload.noMercyState) {
-      updateBody.noMercyState = sanitizeNoMercyStateForFirestore(payload.noMercyState);
-    }
-
-    const ref = doc(db, 'rooms', roomId);
-    const committed = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      if (!snap.exists()) return false;
-      const current = snap.data() as Partial<RoomDoc>;
-      // Hard invariant: NEVER resurrect a finished room or accept a stale turn from a rejoining device!
-      if (current.status !== 'playing') return false;
-      const serverTurnCount = typeof current.turnCount === 'number' ? current.turnCount : 0;
-      if (incomingTurnCount < serverTurnCount) return false;
-
-      tx.update(ref, updateBody);
-      return true;
-    });
-    return committed;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const incomingTurnCount = Math.max(0, Math.min(10000, Math.floor(payload.turnCount || 0)));
+  const clampedTurnIndex = Math.max(0, Math.min(3, Math.floor(payload.turnIndex || 0)));
+  const clampedDiceValue = Math.max(0, Math.min(6, Math.floor(payload.diceValue || 0)));
+  const baseUpdateBody: Record<string, unknown> = {
+    tokens: payload.tokens,
+    turnIndex: clampedTurnIndex,
+    diceValue: clampedDiceValue,
+    turnPhase: payload.turnPhase,
+    consecutiveSixes: Math.max(0, Math.min(3, Math.floor(payload.consecutiveSixes || 0))),
+    status: payload.status,
+    winnerColor: clampString(payload.winnerColor, 16),
+    winnerUid: clampString(payload.winnerUid, 128),
+    lastActionText: clampString(payload.lastActionText, 100),
+    turnCount: incomingTurnCount,
+    updatedAt: serverTimestamp(),
+  };
+  if (payload.noMercyState) {
+    baseUpdateBody.noMercyState = sanitizeNoMercyStateForFirestore(payload.noMercyState);
   }
+
+  const ref = doc(db, 'rooms', roomId);
+  const retryDelays = [0, 260, 620];
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+    if (retryDelays[attempt] > 0) {
+      const jitter = Math.floor(Math.random() * 120);
+      await new Promise((r) => setTimeout(r, retryDelays[attempt] + jitter));
+    }
+
+    const t0 = Date.now();
+    const timeoutMs = getNetworkQuality() === 'good' ? 9000 : 12_500;
+    try {
+      const committed = await withOpTimeout(
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return false;
+          const current = snap.data() as Partial<RoomDoc>;
+          // Hard invariant: NEVER resurrect a finished room or accept a stale turn from a rejoining device!
+          if (current.status !== 'playing') return false;
+          const serverTurnCount = typeof current.turnCount === 'number' ? current.turnCount : 0;
+          if (incomingTurnCount < serverTurnCount) return false;
+
+          const updateBody: Record<string, unknown> = { ...baseUpdateBody };
+          if (Array.isArray(payload.seats) && payload.seats.length > 0) {
+            const serverSeats = Array.isArray(current.seats) ? current.seats : [];
+            // Merge per-seat presence safely so an in-flight auto-play turn NEVER overwrites
+            // a human player's newer manual "Take Control" reclaim back to autoPlay: true!
+            updateBody.seats = payload.seats.map((incSeat) => {
+              if (incSeat.isBot) return incSeat;
+              const srvSeat = serverSeats.find(
+                (s) => !s.isBot && s.uid === incSeat.uid && s.color === incSeat.color
+              );
+              if (!srvSeat) return incSeat;
+
+              const merged: RoomSeat = { ...incSeat };
+              if (typeof srvSeat.lastSeenMs === 'number' || typeof incSeat.lastSeenMs === 'number') {
+                merged.lastSeenMs = Math.max(srvSeat.lastSeenMs || 0, incSeat.lastSeenMs || 0);
+              }
+              if (srvSeat.forfeited) {
+                merged.forfeited = true;
+                merged.autoPlay = true;
+                merged.away = true;
+                return merged;
+              }
+              const serverHasNewerManualControl =
+                payload.status === 'playing' &&
+                !incSeat.forfeited &&
+                srvSeat.autoPlay === false &&
+                srvSeat.away === false &&
+                (srvSeat.lastSeenMs || 0) > (incSeat.lastSeenMs || 0);
+              if (serverHasNewerManualControl && (incSeat.autoPlay || incSeat.away)) {
+                merged.autoPlay = false;
+                merged.away = false;
+                merged.missedTurns = 0;
+                merged.timedOutCurrentTurn = false;
+              }
+              return merged;
+            });
+          }
+
+          tx.update(ref, updateBody);
+          return true;
+        }),
+        timeoutMs,
+        'update_turn'
+      );
+      reportNetworkSuccess(Date.now() - t0);
+      return committed;
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      const isPermission = msg.includes('permission') || msg.includes('denied');
+      if (isPermission) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+
+      reportNetworkDegraded(14_000);
+
+      // Idempotent check on slow/minimal networks: the server may have committed the turn
+      // even if the response ACK packet was dropped over cellular.
+      if (msg.includes('network_timeout') || msg.includes('unavailable') || msg.includes('deadline')) {
+        const latest = await fetchFreshRoomDoc(roomId).catch(() => null);
+        if (latest) {
+          const alreadyAdvanced =
+            latest.status !== 'playing' ||
+            latest.turnCount > incomingTurnCount ||
+            (latest.turnCount === incomingTurnCount &&
+              latest.turnIndex === clampedTurnIndex &&
+              latest.turnPhase === payload.turnPhase &&
+              latest.diceValue === clampedDiceValue);
+          if (alreadyAdvanced) {
+            return true;
+          }
+        }
+      }
+
+      if (attempt < retryDelays.length - 1) {
+        await reconnectFirestore().catch(() => {});
+      }
+    }
+  }
+
+  handleFirestoreError(lastError, OperationType.UPDATE, path);
 }
 
 export async function updateRoomSeatPresence(
@@ -1191,56 +1363,86 @@ export async function updateRoomSeatPresence(
   actionText?: string
 ): Promise<boolean> {
   if (!roomId || !targetUid) return false;
-  try {
-    const ref = doc(db, 'rooms', roomId);
-    const updated = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      if (!snap.exists()) return false;
-      const data = snap.data() as Omit<RoomDoc, 'id'>;
-      if (data.status !== 'playing' || !Array.isArray(data.seats)) return false;
+  const ref = doc(db, 'rooms', roomId);
+  const retryDelays = [0, 160, 320, 560];
 
-      let changed = false;
-      const nextSeats: RoomSeat[] = data.seats.map((seat) => {
-        if (seat.uid !== targetUid || seat.isBot || seat.forfeited) return seat;
-        const nextSeat: RoomSeat = {
-          ...seat,
-          ...(updates.autoPlay !== undefined ? { autoPlay: updates.autoPlay } : {}),
-          ...(updates.away !== undefined ? { away: updates.away } : {}),
-          ...(updates.lastSeenMs !== undefined ? { lastSeenMs: updates.lastSeenMs } : {}),
-          ...(updates.missedTurns !== undefined ? { missedTurns: updates.missedTurns } : {}),
-          ...(updates.timedOutCurrentTurn !== undefined
-            ? { timedOutCurrentTurn: updates.timedOutCurrentTurn }
-            : {}),
-        };
-        if (
-          nextSeat.autoPlay !== seat.autoPlay ||
-          nextSeat.away !== seat.away ||
-          nextSeat.lastSeenMs !== seat.lastSeenMs ||
-          nextSeat.missedTurns !== seat.missedTurns ||
-          nextSeat.timedOutCurrentTurn !== seat.timedOutCurrentTurn
-        ) {
-          changed = true;
-        }
-        return nextSeat;
-      });
+  for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+    if (retryDelays[attempt] > 0) {
+      const jitter = Math.floor(Math.random() * 90);
+      await new Promise((r) => setTimeout(r, retryDelays[attempt] + jitter));
+    }
+    const t0 = Date.now();
+    try {
+      const status = await withOpTimeout<'updated' | 'already_matched' | 'inactive'>(
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return 'inactive';
+          const data = snap.data() as Omit<RoomDoc, 'id'>;
+          if (data.status !== 'playing' || !Array.isArray(data.seats)) return 'inactive';
 
-      if (!changed) return false;
+          let foundSeat = false;
+          let changed = false;
+          const stampNow = Math.max(Date.now(), updates.lastSeenMs || 0);
+          const nextSeats: RoomSeat[] = data.seats.map((seat) => {
+            if (seat.uid !== targetUid || seat.isBot || seat.forfeited) return seat;
+            foundSeat = true;
+            const nextLastSeen =
+              updates.lastSeenMs !== undefined
+                ? Math.max(seat.lastSeenMs || 0, stampNow)
+                : seat.lastSeenMs;
+            const nextSeat: RoomSeat = {
+              ...seat,
+              ...(updates.autoPlay !== undefined ? { autoPlay: updates.autoPlay } : {}),
+              ...(updates.away !== undefined ? { away: updates.away } : {}),
+              ...(nextLastSeen !== undefined ? { lastSeenMs: nextLastSeen } : {}),
+              ...(updates.missedTurns !== undefined ? { missedTurns: updates.missedTurns } : {}),
+              ...(updates.timedOutCurrentTurn !== undefined
+                ? { timedOutCurrentTurn: updates.timedOutCurrentTurn }
+                : {}),
+            };
+            if (
+              nextSeat.autoPlay !== seat.autoPlay ||
+              nextSeat.away !== seat.away ||
+              nextSeat.lastSeenMs !== seat.lastSeenMs ||
+              nextSeat.missedTurns !== seat.missedTurns ||
+              nextSeat.timedOutCurrentTurn !== seat.timedOutCurrentTurn
+            ) {
+              changed = true;
+            }
+            return nextSeat;
+          });
 
-      const updateBody: Record<string, unknown> = {
-        seats: nextSeats,
-        updatedAt: serverTimestamp(),
-      };
-      if (actionText) {
-        updateBody.lastActionText = clampString(actionText, 100);
+          if (!foundSeat) return 'inactive';
+          if (!changed) return 'already_matched';
+
+          const updateBody: Record<string, unknown> = {
+            seats: nextSeats,
+            updatedAt: serverTimestamp(),
+          };
+          if (actionText) {
+            updateBody.lastActionText = clampString(actionText, 100);
+          }
+          tx.update(ref, updateBody);
+          return 'updated';
+        }),
+        getNetworkQuality() === 'good' ? 6500 : 10_500,
+        'seat_presence'
+      );
+      reportNetworkSuccess(Date.now() - t0);
+      return status === 'updated' || status === 'already_matched';
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      const isPermission = msg.includes('permission') || msg.includes('denied');
+      if (isPermission) return false;
+      if (attempt >= 1) {
+        reportNetworkDegraded(14_000);
       }
-      tx.update(ref, updateBody);
-      return true;
-    });
-    return updated;
-  } catch {
-    // Benign if offline, room already finished, or transient contention occurred
-    return false;
+      if (attempt === retryDelays.length - 2) {
+        await reconnectFirestore().catch(() => {});
+      }
+    }
   }
+  return false;
 }
 
 export const ACTIVE_PLAYING_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
@@ -1309,23 +1511,52 @@ export function subscribeUserActiveRooms(
   // Generous limit avoids alphabetical cutoff once a player completes 15+ historical matches
   // (paired with direct per-room doc subscriptions for pinned active rooms so scaling is unbounded).
   const q = query(collection(db, 'rooms'), where('playerUids', 'array-contains', uid), limit(300));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const now = Date.now();
-      const active = snap.docs
-        .map((d) => normalizeRoomDocSnapshot(d.id, d.data() as Record<string, unknown>, now))
-        .filter((room) => isRoomActiveForUser(room, uid, now))
-        .sort((a, b) => {
-          if (a.status !== b.status) return a.status === 'playing' ? -1 : 1;
-          return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
-        });
-      onData(active);
-    },
-    (error) => {
-      console.warn('Active rooms subscription warning:', error?.message || error);
-    }
-  );
+  let disposed = false;
+  let currentUnsub: Unsubscribe | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempt = 0;
+
+  const attach = () => {
+    if (disposed) return;
+    currentUnsub?.();
+    currentUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (disposed) return;
+        retryAttempt = 0;
+        if (!snap.metadata.fromCache) {
+          reportNetworkSuccess();
+        }
+        const now = Date.now();
+        const active = snap.docs
+          .map((d) => normalizeRoomDocSnapshot(d.id, d.data() as Record<string, unknown>, now))
+          .filter((room) => isRoomActiveForUser(room, uid, now))
+          .sort((a, b) => {
+            if (a.status !== b.status) return a.status === 'playing' ? -1 : 1;
+            return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+          });
+        onData(active);
+      },
+      (error) => {
+        if (disposed) return;
+        console.warn('Active rooms subscription warning:', error?.message || error);
+        reportNetworkDegraded(15_000);
+        const delayMs = Math.min(8000, 1400 * Math.pow(1.8, retryAttempt));
+        retryAttempt = Math.min(retryAttempt + 1, 5);
+        reconnectFirestore().catch(() => {});
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(attach, delayMs);
+      }
+    );
+  };
+
+  attach();
+
+  return () => {
+    disposed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    currentUnsub?.();
+  };
 }
 
 export async function fetchAllBlockingActiveRooms(
@@ -1529,34 +1760,73 @@ export function subscribeRoom(
   onData: (room: RoomDoc | null) => void
 ): Unsubscribe {
   const path = `rooms/${roomId}`;
-  return onSnapshot(
-    doc(db, 'rooms', roomId),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(null);
-        return;
+  const ref = doc(db, 'rooms', roomId);
+  let disposed = false;
+  let currentUnsub: Unsubscribe | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempt = 0;
+
+  const attach = () => {
+    if (disposed) return;
+    currentUnsub?.();
+    currentUnsub = onSnapshot(
+      ref,
+      (snap) => {
+        if (disposed) return;
+        retryAttempt = 0;
+        if (!snap.metadata.fromCache) {
+          reportNetworkSuccess();
+        }
+        if (!snap.exists()) {
+          onData(null);
+          return;
+        }
+        const data = snap.data();
+        onData({
+          ...(data as Omit<RoomDoc, 'id'>),
+          id: snap.id,
+          updatedAtMs: data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : Date.now(),
+        });
+      },
+      (error) => {
+        if (disposed) return;
+        console.warn(`Room subscription warning (${path}):`, error?.message || error);
+        reportNetworkDegraded(16_000);
+        const delayMs = Math.min(8000, 1200 * Math.pow(1.8, retryAttempt));
+        retryAttempt = Math.min(retryAttempt + 1, 5);
+        reconnectFirestore().catch(() => {});
+        // Pull fresh server snapshot immediately while re-establishing live stream
+        fetchFreshRoomDoc(roomId)
+          .then((fresh) => {
+            if (!disposed && fresh) onData(fresh);
+          })
+          .catch(() => {});
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(attach, delayMs);
       }
-      const data = snap.data();
-      onData({
-        ...(data as Omit<RoomDoc, 'id'>),
-        id: snap.id,
-        updatedAtMs: data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : Date.now(),
-      });
-    },
-    (error) => {
-      console.warn(`Room subscription warning (${path}):`, error?.message || error);
-    }
-  );
+    );
+  };
+
+  attach();
+
+  return () => {
+    disposed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    currentUnsub?.();
+  };
 }
 
 export async function verifyRoomExistsOnServer(roomId: string): Promise<boolean> {
   if (!roomId) return false;
+  const t0 = Date.now();
   try {
-    const snap = await getDocFromServer(doc(db, 'rooms', roomId));
+    const snap = await withOpTimeout(getDocFromServer(doc(db, 'rooms', roomId)), 5500, 'verify_room');
+    reportNetworkSuccess(Date.now() - t0);
     return snap.exists();
   } catch {
+    reportNetworkDegraded(12_000);
     try {
-      const cacheSnap = await getDoc(doc(db, 'rooms', roomId));
+      const cacheSnap = await withOpTimeout(getDoc(doc(db, 'rooms', roomId)), 3000, 'verify_room_cache');
       return cacheSnap.exists();
     } catch {
       // On transient offline/unavailable errors, assume the room still exists so active rooms aren't dropped
@@ -1576,11 +1846,12 @@ export function subscribeRoomMessages(
 ): Unsubscribe {
   const path = `rooms/${room.id}/messages`;
   const colRef = collection(db, 'rooms', room.id, 'messages');
-  // Single-field where queries guarantee zero missing-index errors while enforcing rules
+  // Single-field where queries guarantee zero missing-index errors while enforcing rules.
+  // Keep chat window compact (25 msgs) to minimize bandwidth on slow mobile networks.
   const q =
     room.visibility === 'public'
-      ? query(colRef, where('visibility', '==', 'public'), limit(60))
-      : query(colRef, where('participantUids', 'array-contains', currentUid), limit(60));
+      ? query(colRef, where('visibility', '==', 'public'), limit(25))
+      : query(colRef, where('participantUids', 'array-contains', currentUid), limit(25));
 
   return onSnapshot(
     q,

@@ -1,13 +1,19 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
 
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+  onReset?: () => void;
+  resetKey?: string | number | null;
+}
+
 interface State {
   hasError: boolean;
   errorMessage: string;
 }
 
-export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
-  constructor(props: { children: React.ReactNode }) {
+export class ErrorBoundary extends React.Component<ErrorBoundaryProps, State> {
+  constructor(props: ErrorBoundaryProps) {
     super(props);
     this.state = { hasError: false, errorMessage: '' };
   }
@@ -19,9 +25,24 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     };
   }
 
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
   componentDidCatch(error: Error) {
     console.error('Ludo Crown ErrorBoundary caught:', error);
   }
+
+  handleRecover = () => {
+    this.setState({ hasError: false, errorMessage: '' });
+    try {
+      this.props.onReset?.();
+    } catch {
+      // Fall back safely
+    }
+  };
 
   render() {
     if (this.state.hasError) {
@@ -41,7 +62,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       }
 
       return (
-        <div className="min-h-[100dvh] bg-[#E6F4FF] text-[#111827] flex items-center justify-center p-5">
+        <div className="min-h-[60dvh] h-full bg-[#E6F4FF] text-[#111827] flex items-center justify-center p-5">
           <div className="max-w-md w-full studio-card rounded-3xl p-6 sm:p-7 text-center">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FEF9C3] border-2 border-[#111827] flex items-center justify-center shadow-[0_3px_0_#111827]">
               <RotateCcw className="w-7 h-7 text-[#B45309]" />
@@ -55,9 +76,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <div className="mt-6 flex flex-col sm:flex-row gap-2.5 justify-center">
               <button
                 type="button"
-                onClick={() => {
-                  this.setState({ hasError: false, errorMessage: '' });
-                }}
+                onClick={this.handleRecover}
                 className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl game-btn-blue font-display font-extrabold text-sm cursor-pointer"
               >
                 Try Again

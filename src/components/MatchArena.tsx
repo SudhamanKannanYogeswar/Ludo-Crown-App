@@ -35,12 +35,13 @@ import {
   Volume2,
   VolumeX,
   Wifi,
+  WifiLow,
   WifiOff,
   X,
   Zap,
 } from 'lucide-react';
 import { MAX_REROLL_TOKENS, PausedOfflineSnapshot, useApp } from '../contexts/AppContext';
-import { isCapacitorNativeApp, reconnectFirestore } from '../firebase';
+import { getNetworkQuality, isCapacitorNativeApp, reconnectFirestore } from '../firebase';
 import {
   BACKDROP_THEMES,
   BOARD_THEMES,
@@ -187,12 +188,13 @@ type RemoteQueueItem =
 
 const PUBLIC_MATCH_WAIT_SECONDS = 30;
 const ONLINE_TURN_TIMEOUT_SECONDS = 22;
-const SEAT_STALE_MS = 90_000;
+const SEAT_STALE_MS = 105_000;
 const ALL_TOKEN_COLORS: PlayerColor[] = ['red', 'green', 'yellow', 'blue'];
 
-function withWriteTimeout<T>(promise: Promise<T>, ms = 8000): Promise<T> {
+function withWriteTimeout<T>(promise: Promise<T>, ms?: number): Promise<T> {
+  const effectiveMs = ms ?? (getNetworkQuality() === 'good' ? 10_500 : 18_500);
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Network timeout')), ms);
+    const timer = setTimeout(() => reject(new Error('Network timeout')), effectiveMs);
     promise.then(
       (val) => {
         clearTimeout(timer);
@@ -258,7 +260,9 @@ export function MatchArena() {
     user,
     profile,
     networkOnline,
+    networkQuality,
     reconnecting,
+    syncActiveRoomNow,
     activeRoomId,
     activeRoom,
     roomMessages,
@@ -311,6 +315,21 @@ export function MatchArena() {
   profileRef.current = profile;
   const myUidRef = useRef(myUid);
   myUidRef.current = myUid;
+
+  const [manualSyncBusy, setManualSyncBusy] = useState(false);
+  const handleManualSync = useCallback(async () => {
+    if (manualSyncBusy || !isOnline) return;
+    setManualSyncBusy(true);
+    try {
+      const ok = await syncActiveRoomNow();
+      showToast(
+        ok ? 'Table synced with server.' : 'Still weak signal — retrying automatically…',
+        ok ? 'success' : 'info'
+      );
+    } finally {
+      setManualSyncBusy(false);
+    }
+  }, [manualSyncBusy, isOnline, syncActiveRoomNow, showToast]);
 
   const buildInitialOfflineState = useCallback((): LocalGameState => {
     const currentProfile = profileRef.current;
@@ -530,6 +549,7 @@ export function MatchArena() {
     reelPowers: [NoMercyPowerDef, NoMercyPowerDef, NoMercyPowerDef];
   } | null>(null);
   const [rematchLoading, setRematchLoading] = useState(false);
+  const [controlSyncBusy, setControlSyncBusy] = useState(false);
   const [activeTargeting, setActiveTargeting] = useState<ActivePowerTargeting | null>(null);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false
@@ -1251,9 +1271,14 @@ export function MatchArena() {
       lastNmFxId: nextNmFxId,
     };
 
-    // If THIS device submitted this exact turn state (my own move, power cast, or a bot I drove locally), sync immediately without re-animating
+    // If THIS device submitted this exact turn state (my own move, power cast, or a bot I drove locally),
+    // sync immediately without re-animating. Keep recent signatures (bounded) so both optimistic update
+    // AND the confirming server snapshot never trigger a duplicate dice tumble or chop.
     if (localSubmittedSigsRef.current.has(fullTurnSig)) {
-      localSubmittedSigsRef.current.delete(fullTurnSig);
+      if (localSubmittedSigsRef.current.size > 40) {
+        const recent = Array.from(localSubmittedSigsRef.current).slice(-20);
+        localSubmittedSigsRef.current = new Set(recent);
+      }
       if (prev.tokensSig !== nextSig) {
         setOnlineDisplayTokens(cloneTokenPositions(activeRoom.tokens));
       }
@@ -1271,6 +1296,23 @@ export function MatchArena() {
       if (prev.tokensSig !== nextSig) {
         setOnlineDisplayTokens(cloneTokenPositions(activeRoom.tokens));
       }
+      return;
+    }
+
+    // If a network burst queued > 2 remote replay steps, snap cleanly to the latest board state
+    // so live gameplay catches up immediately without stalling behind stale animations.
+    if (remoteQueueRef.current.length >= 2) {
+      remoteQueueRef.current = [];
+      remoteProcessingRef.current = false;
+      setOnlineDisplayTokens(cloneTokenPositions(activeRoom.tokens));
+      setRemotePlayback({
+        active: false,
+        actorColor: 'red',
+        actorName: '',
+        rolling: false,
+        diceValue: 0,
+        statusText: '',
+      });
       return;
     }
 
@@ -1318,8 +1360,8 @@ export function MatchArena() {
 
       for (const c of ALL_TOKEN_COLORS) {
         for (let i = 0; i < 4; i++) {
-          const oldS = prev.tokens[c][i];
-          const newS = activeRoom.tokens[c][i];
+          const oldS = prev.tokens?.[c]?.[i] ?? -1;
+          const newS = activeRoom.tokens?.[c]?.[i] ?? -1;
           if (newS > oldS) {
             movedColor = c;
             movedFrom = oldS;
@@ -1357,8 +1399,37 @@ export function MatchArena() {
         statusText: activeRoom.lastActionText,
       });
       drainRemoteQueue();
+      return;
+    }
+
+    // Fallback reconciliation: keep display tokens synced with server state
+    if (!remoteProcessingRef.current && latestOnlineTokensRef.current) {
+      setOnlineDisplayTokens(cloneTokenPositions(latestOnlineTokensRef.current));
     }
   }, [isOnline, activeRoom, drainRemoteQueue, triggerSeatBubble]);
+
+  // Watchdog: remotePlayback can NEVER lock out real-time gameplay or user input if an animation stalls
+  useEffect(() => {
+    if (!remotePlayback.active) return;
+    const watchdog = setTimeout(() => {
+      remoteQueueRef.current = [];
+      remoteProcessingRef.current = false;
+      boardAnimatingRef.current = false;
+      setBoardAnimating(false);
+      if (latestOnlineTokensRef.current) {
+        setOnlineDisplayTokens(cloneTokenPositions(latestOnlineTokensRef.current));
+      }
+      setRemotePlayback({
+        active: false,
+        actorColor: 'red',
+        actorName: '',
+        rolling: false,
+        diceValue: 0,
+        statusText: '',
+      });
+    }, 6500);
+    return () => clearTimeout(watchdog);
+  }, [remotePlayback.active, remotePlayback.statusText, remotePlayback.rolling]);
 
   // Track wait duration for non-host guests in a public waiting room so they are never stuck
   useEffect(() => {
@@ -1646,8 +1717,22 @@ export function MatchArena() {
       autoFillFiredRef.current = true;
       setStartingMatch(true);
       setStartError(null);
+      let startTimeout: ReturnType<typeof setTimeout> | null = null;
       try {
-        await hostStartRoom(fillBots);
+        await Promise.race([
+          hostStartRoom(fillBots),
+          new Promise<never>((_, reject) => {
+            startTimeout = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    'Starting the match took too long due to weak network. Tap Retry Start.'
+                  )
+                ),
+              13_500
+            );
+          }),
+        ]);
       } catch (err) {
         const msg =
           err instanceof Error && err.message
@@ -1657,11 +1742,25 @@ export function MatchArena() {
         setAutoFillPaused(true);
         autoFillFiredRef.current = true;
       } finally {
+        if (startTimeout) clearTimeout(startTimeout);
         startInFlightRef.current = false;
         setStartingMatch(false);
       }
     },
     [hostStartRoom]
+  );
+
+  const handleToggleAutoPlay = useCallback(
+    async (enabled: boolean) => {
+      if (controlSyncBusy) return;
+      setControlSyncBusy(true);
+      try {
+        await setMySeatAutoPlay(enabled);
+      } finally {
+        setControlSyncBusy(false);
+      }
+    },
+    [controlSyncBusy, setMySeatAutoPlay]
   );
 
   useEffect(() => {
@@ -2602,13 +2701,9 @@ export function MatchArena() {
         }
         setRollingAnim(false);
         const isHumanMe = isHumanAction;
-        if (rolled === 6) {
-          tabletopAudio.playSixFanfare();
-          triggerSeatBubble(actorSeat.color, 'Rolled a SIX!');
-          if (source === 'human' && !actorSeat.isBot && actorSeat.uid === myUid) {
-            playerSixesRef.current += 1;
-            recordGameplayEvent({ rollSixes: 1 });
-          }
+        if (rolled === 6 && source === 'human' && !actorSeat.isBot && actorSeat.uid === myUid) {
+          playerSixesRef.current += 1;
+          recordGameplayEvent({ rollSixes: 1 });
         }
 
         if (isOnline && source === 'autoplay' && actorSeat.uid === myUid) {
@@ -2646,7 +2741,7 @@ export function MatchArena() {
               turnActionLockRef.current = false;
               return;
             }
-            const text = `${actorDisplayName} rolled three 6s — ${seats[nextIdx].name}'s turn.`;
+            const text = `${actorDisplayName} rolled three 6s — ${seats[nextIdx]?.name || 'Next player'}'s turn.`;
             try {
               if (isOnline) {
                 const payload = {
@@ -2699,8 +2794,10 @@ export function MatchArena() {
             ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls, rolled)
             : getMovableTokenIndices(tokens, actorSeat.color, rolled);
 
-        // No legal move — pause showing the rolled number & increment pity counter.
-        // If human has an eligible Re-Roll (online token or offline ad), hold 3.5s so they can tap Re-Roll!
+        // No legal move (including rolling a 6 when last pin needs < 6) — turn MUST pass with consecutiveSixes = 0.
+        // If human has an eligible Re-Roll (rolled < 6 only), hold 3.5s so they can tap Re-Roll;
+        // for Auto-Play / Bot / rolled-6 dry passes online, commit immediately in parallel with the brief visual hold
+        // so no other client or retry can ever re-roll for the same seat!
         if (legal.length === 0) {
           const seatPresenceRes = rollingSeatPatch(false);
           const dryInc = updateSeatDryRolls(
@@ -2715,16 +2812,38 @@ export function MatchArena() {
             decrementWallsOnTurnEnd(nextNmDry);
             maybeTriggerChaseLeaderPhase(dryInc.seats, tokens, nextNmDry);
           }
+          const dryElim = isNoMercy ? nextNmDry?.eliminated : undefined;
           const nextIdx =
             isNoMercy && nextNmDry
               ? findNextNoMercyTurnIndex(dryInc.seats, tokens, nextNmDry, turnIndex)
-              : findNextActiveTurnIndex(dryInc.seats, tokens, turnIndex);
+              : findNextActiveTurnIndex(dryInc.seats, tokens, turnIndex, dryElim);
+
+          // Safety guard: never pass a dry roll back to the same seat (finalize if no other contenders exist)
+          const dryShouldEndMatch =
+            nextIdx === turnIndex || shouldMatchBeCompleted(dryInc.seats, tokens, dryElim);
+          const dryFinalized = dryShouldEndMatch
+            ? finalizeMatchStandings({
+                seats: dryInc.seats,
+                tokens,
+                eliminatedColors: dryElim,
+                scores: isNoMercy ? nextNmDry?.scores : undefined,
+                existingWinnerColor,
+                existingWinnerUid,
+                existingWinnerName,
+              })
+            : null;
+
           const canDryRerollHere =
+            !dryShouldEndMatch &&
             isHumanMe &&
             !(isOnline && actorSeat.autoPlay) &&
             !rerollUsedThisMatch &&
             rolled < 6 &&
             (isOnline ? rerollTokensHeld > 0 : !isPassAndPlay && !offlineMatch?.tournamentContext);
+
+          if (rolled === 6) {
+            triggerSeatBubble(actorSeat.color, 'Rolled 6 · No move');
+          }
 
           const holdMsg = canDryRerollHere
             ? `Rolled ${rolled} (no move) — Tap Re-Roll or pass!`
@@ -2738,31 +2857,38 @@ export function MatchArena() {
             setDryRollRerollCtx({ rolled });
           }
 
-          const commitDryRollPass = async () => {
+          const commitDryRollPass = async (minHoldMs = 0) => {
             if (sessionId !== matchSessionRef.current) {
               turnActionLockRef.current = false;
               return;
             }
+            const startedAt = Date.now();
             dryRollPassTimerRef.current = null;
             pendingDryRollCommitRef.current = null;
             setDryRollRerollCtx(null);
             const nextName =
-              !isPassAndPlay && seats[nextIdx].uid === myUid && !seats[nextIdx].isBot
+              !isPassAndPlay && seats[nextIdx]?.uid === myUid && !seats[nextIdx]?.isBot
                 ? 'Your turn'
-                : `${seats[nextIdx].name}'s turn`;
-            const text = `${actorDisplayName} rolled ${rolled} (no move). ${nextName}!`;
+                : `${seats[nextIdx]?.name || 'Next player'}'s turn`;
+            const text = dryFinalized
+              ? `${actorDisplayName} rolled ${rolled} (no move). Match complete!`
+              : `${actorDisplayName} rolled ${rolled} (no move). ${nextName}!`;
             try {
               if (isOnline) {
                 const payload = {
-                  ...(seatPresenceRes.changed || dryInc.changed ? { seats: dryInc.seats } : {}),
+                  ...(dryFinalized
+                    ? { seats: dryFinalized.finalSeats }
+                    : seatPresenceRes.changed || dryInc.changed
+                      ? { seats: dryInc.seats }
+                      : {}),
                   tokens,
-                  turnIndex: nextIdx,
+                  turnIndex: dryFinalized ? turnIndex : nextIdx,
                   diceValue: 0,
                   turnPhase: 'roll' as const,
                   consecutiveSixes: 0,
-                  status: 'playing' as const,
-                  winnerColor: existingWinnerColor,
-                  winnerUid: existingWinnerUid,
+                  status: (dryFinalized ? 'finished' : 'playing') as 'playing' | 'finished',
+                  winnerColor: dryFinalized ? dryFinalized.winnerColor : existingWinnerColor,
+                  winnerUid: dryFinalized ? dryFinalized.winnerUid : existingWinnerUid,
                   lastActionText: text,
                   turnCount: turnCount + 1,
                   ...(nextNmDry ? { noMercyState: nextNmDry } : {}),
@@ -2772,19 +2898,33 @@ export function MatchArena() {
               } else {
                 setLocalGame((prev) => ({
                   ...prev,
-                  seats: dryInc.seats,
-                  turnIndex: nextIdx,
+                  seats: dryFinalized ? dryFinalized.finalSeats : dryInc.seats,
+                  turnIndex: dryFinalized ? turnIndex : nextIdx,
                   diceValue: 0,
                   turnPhase: 'roll',
                   consecutiveSixes: 0,
+                  status: dryFinalized ? 'finished' : prev.status,
+                  winnerColor: dryFinalized
+                    ? ((dryFinalized.winnerColor as PlayerColor | '') || prev.winnerColor)
+                    : prev.winnerColor,
+                  winnerName: dryFinalized
+                    ? (dryFinalized.winnerName || prev.winnerName)
+                    : prev.winnerName,
                   lastActionText: text,
                   turnCount: prev.turnCount + 1,
                   ...(nextNmDry ? { noMercyState: nextNmDry } : {}),
                 }));
               }
             } catch {
-              // Network hiccup — snapshot listener will reconcile state cleanly
+              // Network hiccup — reconcile cleanly with authoritative server room state
+              if (isOnline) {
+                void syncActiveRoomNow().catch(() => {});
+              }
             } finally {
+              const elapsed = Date.now() - startedAt;
+              if (minHoldMs > elapsed && sessionId === matchSessionRef.current) {
+                await new Promise((r) => setTimeout(r, minHoldMs - elapsed));
+              }
               if (sessionId === matchSessionRef.current) {
                 setHoldPause(false);
                 setHoldDiceOverride(null);
@@ -2795,19 +2935,26 @@ export function MatchArena() {
           };
 
           if (canDryRerollHere) {
-            pendingDryRollCommitRef.current = commitDryRollPass;
-          }
-          const holdMs = canDryRerollHere ? 3500 : 950;
-          const passTimerId = scheduleTimer(() => {
-            commitDryRollPass();
-          }, holdMs);
-          if (canDryRerollHere) {
+            pendingDryRollCommitRef.current = () => commitDryRollPass(0);
+            const passTimerId = scheduleTimer(() => {
+              void commitDryRollPass(0);
+            }, 3500);
             dryRollPassTimerRef.current = passTimerId;
+          } else if (isOnline) {
+            // Commit immediately to Firestore so no competing Auto-Play driver can roll a second time,
+            // while holding the rolled-dice banner visibly for 850ms.
+            void commitDryRollPass(850);
+          } else {
+            scheduleTimer(() => {
+              void commitDryRollPass(0);
+            }, 950);
           }
           return;
         }
 
         if (rolled === 6) {
+          tabletopAudio.playSixFanfare();
+          triggerSeatBubble(actorSeat.color, 'Rolled a SIX!');
           flashBanner('LUCKY 6!', 'six', `${actorDisplayName} gets a bonus roll!`, 1200);
         }
 
@@ -3449,11 +3596,15 @@ export function MatchArena() {
         // Player backgrounded app -> brief 5.5s grace then Auto-Play steps in
         targetDelayMs = 5500 + myDriverRank * 2400;
       } else if (currentSeatStale) {
-        // Player's mobile network silent for 90s+ -> Auto-Play takes over after 12s
+        // Player's mobile network silent for 105s+ -> Auto-Play takes over after 12s
         targetDelayMs = 12_000 + myDriverRank * 2400;
       } else {
-        // Active human just idle/AFK -> comfortable 22s turn timer then automatic move so opponents never stall
-        targetDelayMs = ONLINE_TURN_TIMEOUT_SECONDS * 1000 + myDriverRank * 2400;
+        // Active human just idle/AFK -> comfortable 22s turn timer (+6s extra grace on poor signal)
+        const timeoutSec =
+          getNetworkQuality() === 'good'
+            ? ONLINE_TURN_TIMEOUT_SECONDS
+            : ONLINE_TURN_TIMEOUT_SECONDS + 6;
+        targetDelayMs = timeoutSec * 1000 + myDriverRank * 2400;
       }
     }
 
@@ -3863,13 +4014,25 @@ export function MatchArena() {
       (isOnline ? rerollTokensHeld > 0 : !isPassAndPlay && !offlineMatch?.tournamentContext);
     const delayMs = canRerollHere ? 2400 : 680;
     const onlyTokenIdx = Number(movableTokensKey.split(',')[0]);
-    const timer = setTimeout(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const runAutoMove = () => {
+      if (cancelled) return;
+      if (turnActionLockRef.current) {
+        // Wait smoothly if the preceding roll commit is still finishing on a minimal network
+        timer = setTimeout(runAutoMove, 320);
+        return;
+      }
       const latest = driverLatestRef.current;
       if (latest.currentSeat) {
         latest.executeTokenMove(latest.currentSeat, onlyTokenIdx, 'human');
       }
-    }, delayMs);
-    return () => clearTimeout(timer);
+    };
+    timer = setTimeout(runAutoMove, delayMs);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [
     shouldAutoPlayOnlyMove,
     movableTokensKey,
@@ -4531,21 +4694,22 @@ export function MatchArena() {
                 {isOnline && isMe && gameStatus === 'playing' && (
                   <button
                     type="button"
-                    onClick={() => setMySeatAutoPlay(!seat.autoPlay)}
+                    disabled={controlSyncBusy}
+                    onClick={() => void handleToggleAutoPlay(!seat.autoPlay)}
                     aria-pressed={Boolean(seat.autoPlay)}
                     title={
                       seat.autoPlay
                         ? 'Auto-Play ON — tap to resume control (no rewards if finished on Auto)'
                         : 'Toggle Auto-Play for your turns'
                     }
-                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-display font-black leading-none cursor-pointer transition-all ${
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-display font-black leading-none cursor-pointer transition-all disabled:opacity-60 ${
                       seat.autoPlay
                         ? 'bg-[#F59E0B] border-[#111827] text-[#111827] shadow-[0_1px_0_#111827]'
                         : 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569] hover:border-[#111827] hover:text-[#111827]'
                     }`}
                   >
                     <Bot className="w-2.5 h-2.5" />
-                    <span>{seat.autoPlay ? 'AUTO' : 'Auto'}</span>
+                    <span>{controlSyncBusy ? '...' : seat.autoPlay ? 'AUTO' : 'Auto'}</span>
                   </button>
                 )}
                 {!isMe && isAutoSeat && (
@@ -4633,8 +4797,28 @@ export function MatchArena() {
             Connecting to table {activeRoomId}...
           </h1>
           <p className="text-xs font-semibold text-[#475569]">
-            Syncing live seats and board state
+            {networkQuality === 'offline'
+              ? 'No internet connection detected — waiting to reconnect'
+              : networkQuality === 'poor'
+                ? 'Weak network detected — syncing table state...'
+                : 'Syncing live seats and board state'}
           </p>
+          {networkQuality !== 'good' && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border-2 text-[11px] font-display font-extrabold ${
+                networkQuality === 'offline'
+                  ? 'bg-[#FEE2E2] border-[#DC2626] text-[#B91C1C]'
+                  : 'bg-[#FEF3C7] border-[#D97706] text-[#B45309]'
+              }`}
+            >
+              {networkQuality === 'offline' ? (
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <WifiLow className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+              )}
+              <span>{networkQuality === 'offline' ? 'Offline' : 'Poor Network'}</span>
+            </span>
+          )}
           <button
             type="button"
             onClick={cancelRoomConnection}
@@ -4914,6 +5098,43 @@ export function MatchArena() {
                     {unreadChat}
                   </span>
                 )}
+              </button>
+            )}
+            {networkQuality !== 'good' && (
+              <button
+                type="button"
+                onClick={handleManualSync}
+                disabled={manualSyncBusy}
+                title={
+                  networkQuality === 'offline'
+                    ? 'Offline — tap to reconnect and sync table'
+                    : 'Poor network — tap to sync table now'
+                }
+                aria-label={
+                  networkQuality === 'offline'
+                    ? 'Offline — tap to reconnect'
+                    : 'Poor network — tap to sync table'
+                }
+                className={`min-h-[34px] px-2 py-1 rounded-xl border-2 inline-flex items-center gap-1 text-[10px] font-display font-extrabold shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-70 ${
+                  networkQuality === 'offline'
+                    ? 'bg-[#FEE2E2] border-[#DC2626] text-[#B91C1C]'
+                    : 'bg-[#FEF3C7] border-[#D97706] text-[#B45309]'
+                }`}
+              >
+                {manualSyncBusy ? (
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                ) : networkQuality === 'offline' ? (
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <WifiLow className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+                )}
+                <span className="hidden sm:inline">
+                  {manualSyncBusy
+                    ? 'Syncing'
+                    : networkQuality === 'offline'
+                      ? 'Offline'
+                      : 'Weak Net'}
+                </span>
               </button>
             )}
             <button
@@ -6408,6 +6629,43 @@ export function MatchArena() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {isOnline && networkQuality !== 'good' && (
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={manualSyncBusy}
+              title={
+                networkQuality === 'offline'
+                  ? 'Offline — tap to reconnect and sync table'
+                  : 'Poor network — tap to sync live board'
+              }
+              aria-label={
+                networkQuality === 'offline'
+                  ? 'Offline — tap to reconnect'
+                  : 'Poor network — tap to sync live board'
+              }
+              className={`min-h-[32px] px-1.5 py-1 rounded-xl border-2 inline-flex items-center gap-1 text-[10px] font-display font-extrabold shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-70 ${
+                networkQuality === 'offline'
+                  ? 'bg-[#FEE2E2] border-[#DC2626] text-[#B91C1C]'
+                  : 'bg-[#FEF3C7] border-[#D97706] text-[#B45309]'
+              }`}
+            >
+              {manualSyncBusy ? (
+                <RotateCcw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+              ) : networkQuality === 'offline' ? (
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <WifiLow className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+              )}
+              <span className="hidden sm:inline">
+                {manualSyncBusy
+                  ? 'Syncing'
+                  : networkQuality === 'offline'
+                    ? 'Offline'
+                    : 'Weak Net'}
+              </span>
+            </button>
+          )}
           <span className="text-[11px] font-mono tabular-nums hidden sm:inline text-[#64748B]">
             Turn {turnCount + 1}
           </span>
@@ -6486,11 +6744,12 @@ export function MatchArena() {
           </div>
           <button
             type="button"
-            onClick={() => setMySeatAutoPlay(false)}
-            className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl game-btn-blue text-xs font-display font-extrabold shrink-0 cursor-pointer"
+            disabled={controlSyncBusy}
+            onClick={() => void handleToggleAutoPlay(false)}
+            className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl game-btn-blue text-xs font-display font-extrabold shrink-0 cursor-pointer disabled:opacity-60"
           >
             <Hand className="w-3.5 h-3.5" />
-            Take Control
+            {controlSyncBusy ? 'Syncing...' : 'Take Control'}
           </button>
         </div>
       )}
