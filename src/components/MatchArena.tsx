@@ -16,6 +16,7 @@ import {
   Hand,
   Heart,
   Home,
+  Image as ImageIcon,
   LogOut,
   MessageSquare,
   Palette,
@@ -89,12 +90,14 @@ import {
 } from '../game/noMercyEngine';
 import { tabletopAudio } from '../game/sound';
 import { prewarmTableFxPacks } from '../services/fxPackService';
+import { computeWinStreakBonusCoins } from '../services/noMercyMissionsService';
 import {
   buildPostMatchShareText,
   buildRoomInviteShareText,
   shareInviteOrResult,
   shareViaWhatsApp,
 } from '../services/shareService';
+import { shareVictoryHighlightCard } from '../services/victoryCardService';
 import {
   MatchSummary,
   NoMercyConfig,
@@ -114,6 +117,7 @@ import {
   NoMercyPowerDock,
   NoMercyPowerIcon,
 } from './NoMercyPowerHud';
+import { NoMercyQuickCoach } from './NoMercyQuickCoach';
 import { PlayerAvatar } from './PlayerAvatar';
 import {
   ActiveBoardTaunt,
@@ -187,8 +191,8 @@ type RemoteQueueItem =
     };
 
 const PUBLIC_MATCH_WAIT_SECONDS = 30;
-const ONLINE_TURN_TIMEOUT_SECONDS = 22;
-const SEAT_STALE_MS = 105_000;
+const ONLINE_TURN_TIMEOUT_SECONDS = 15;
+const SEAT_STALE_MS = 90_000;
 const ALL_TOKEN_COLORS: PlayerColor[] = ['red', 'green', 'yellow', 'blue'];
 
 function withWriteTimeout<T>(promise: Promise<T>, ms?: number): Promise<T> {
@@ -291,7 +295,9 @@ export function MatchArena() {
     clearOfflineGameSnapshot,
     closeOfflineMatch,
     recordGameplayEvent,
+    recordNoMercyPowerCast,
     recordMatchCompletion,
+    grantWheelReward,
     triggerRewardedAd,
     consumeRerollToken,
     adModal,
@@ -307,6 +313,10 @@ export function MatchArena() {
   } = useApp();
 
   const rerollTokensHeld = Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0));
+  const [victoryCardBusy, setVictoryCardBusy] = useState(false);
+  const [nmCoachOpen, setNmCoachOpen] = useState(false);
+  const nmCoachCheckedRef = useRef(false);
+  const streakSnapshotRef = useRef<{ bonus: number; nextStreak: number } | null>(null);
 
   const isOnline = Boolean(activeRoom);
   const isPassAndPlay = !isOnline && Boolean(offlineMatch?.passAndPlay);
@@ -380,8 +390,8 @@ export function MatchArena() {
         };
       });
 
-      const initialTokens = createInitialTokens(mode, ppColors);
       const nmCfg = offlineMatch.noMercy?.enabled ? offlineMatch.noMercy : undefined;
+      const initialTokens = createInitialTokens(nmCfg ? 'classic' : mode, ppColors);
       const nmState = nmCfg ? createInitialNoMercyState(nmCfg, seats, initialTokens) : undefined;
 
       return {
@@ -442,8 +452,8 @@ export function MatchArena() {
       });
     }
 
-    const initialTokens = createInitialTokens(mode, colors);
     const nmCfg = offlineMatch?.noMercy?.enabled ? offlineMatch.noMercy : undefined;
+    const initialTokens = createInitialTokens(nmCfg ? 'classic' : mode, colors);
     const nmState = nmCfg ? createInitialNoMercyState(nmCfg, seats, initialTokens) : undefined;
 
     return {
@@ -542,6 +552,7 @@ export function MatchArena() {
   const [turnIdleSeconds, setTurnIdleSeconds] = useState(0);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const [offlineExitConfirmOpen, setOfflineExitConfirmOpen] = useState(false);
+  const [exitBusy, setExitBusy] = useState(false);
   const [waitingExtrasOpen, setWaitingExtrasOpen] = useState(false);
   const [waitingBotLoadingSlot, setWaitingBotLoadingSlot] = useState<string | null>(null);
   const [crateRevealModal, setCrateRevealModal] = useState<{
@@ -621,6 +632,7 @@ export function MatchArena() {
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const matchSessionRef = useRef(0);
   const turnActionLockRef = useRef(false);
+  const inFlightRollPromiseRef = useRef<Promise<boolean> | null>(null);
   const activeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const dryRollPassTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDryRollCommitRef = useRef<(() => Promise<void>) | null>(null);
@@ -642,11 +654,14 @@ export function MatchArena() {
   const localSubmittedSigsRef = useRef<Set<string>>(new Set());
   const remoteQueueRef = useRef<RemoteQueueItem[]>([]);
   const remoteProcessingRef = useRef(false);
+  const remoteQueueEpochRef = useRef(0);
   const lastRemoteRollRef = useRef(0);
   const lastObservedNmFxIdRef = useRef<number | null>(
     pausedOfflineSnapshot?.noMercyState?.lastFx?.id ?? null
   );
   const pendingCrateRevealPowerIdRef = useRef<NoMercyPowerId | null>(null);
+  const isMountedRef = useRef(true);
+  const exitActionLockRef = useRef(false);
   const boardAnimatingRef = useRef(false);
   const boardAnimIdleResolversRef = useRef<Array<() => void>>([]);
   const latestOnlineTokensRef = useRef<TokenPositions | null>(null);
@@ -654,7 +669,9 @@ export function MatchArena() {
 
   const handleBoardAnimatingChange = useCallback((animating: boolean) => {
     boardAnimatingRef.current = animating;
-    setBoardAnimating(animating);
+    if (isMountedRef.current) {
+      setBoardAnimating(animating);
+    }
     if (!animating && boardAnimIdleResolversRef.current.length > 0) {
       const resolvers = boardAnimIdleResolversRef.current.splice(0);
       resolvers.forEach((resolve) => resolve());
@@ -712,18 +729,23 @@ export function MatchArena() {
 
   const flashBanner = useCallback(
     (title: string, tone: BoardBanner['tone'], subtitle?: string, durationMs = 1450) => {
+      if (!isMountedRef.current) return;
       const id = Date.now() + Math.random();
       setBoardBanner({ id, title, subtitle, tone });
       if (bannerTimeoutRef.current) clearTimeout(bannerTimeoutRef.current);
       bannerTimeoutRef.current = setTimeout(() => {
-        setBoardBanner((prev) => (prev?.id === id ? null : prev));
+        if (isMountedRef.current) {
+          setBoardBanner((prev) => (prev?.id === id ? null : prev));
+        }
       }, durationMs);
     },
     []
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       matchSessionRef.current += 1;
       turnActionLockRef.current = false;
       remoteQueueRef.current = [];
@@ -979,6 +1001,7 @@ export function MatchArena() {
         prev || 'Could not start the match on the server. Tap Retry Start or play Offline vs Bot.'
       );
       clearAllTimers();
+      remoteQueueEpochRef.current += 1;
       remoteQueueRef.current = [];
       remoteProcessingRef.current = false;
       return;
@@ -992,7 +1015,9 @@ export function MatchArena() {
 
     matchSessionRef.current += 1;
     turnActionLockRef.current = false;
+    inFlightRollPromiseRef.current = null;
     clearAllTimers();
+    remoteQueueEpochRef.current += 1;
     remoteQueueRef.current = [];
     remoteProcessingRef.current = false;
     localSubmittedSigsRef.current.clear();
@@ -1082,15 +1107,18 @@ export function MatchArena() {
     if (remoteProcessingRef.current) return;
     remoteProcessingRef.current = true;
     const sessionId = matchSessionRef.current;
+    const queueEpoch = remoteQueueEpochRef.current;
+    const isStaleRun = () =>
+      sessionId !== matchSessionRef.current || queueEpoch !== remoteQueueEpochRef.current;
 
     try {
       while (remoteQueueRef.current.length > 0) {
-        if (sessionId !== matchSessionRef.current) return;
+        if (isStaleRun()) return;
 
         // If the board is still finishing an earlier hop, wait smoothly before starting the next remote event
         if (boardAnimatingRef.current) {
           await waitForBoardIdle(2600);
-          if (sessionId !== matchSessionRef.current) return;
+          if (isStaleRun()) return;
         }
 
         const item = remoteQueueRef.current.shift()!;
@@ -1107,7 +1135,7 @@ export function MatchArena() {
           });
           tabletopAudio.playDiceRoll();
           await sleepSession(540);
-          if (sessionId !== matchSessionRef.current) return;
+          if (isStaleRun()) return;
 
           setRemotePlayback({
             active: true,
@@ -1127,7 +1155,7 @@ export function MatchArena() {
           }
 
           await sleepSession(item.rolled === 6 ? 420 : 280);
-          if (sessionId !== matchSessionRef.current) return;
+          if (isStaleRun()) return;
         } else if (item.type === 'no-move') {
           lastRemoteRollRef.current = item.rolled;
           setRemotePlayback({
@@ -1140,7 +1168,7 @@ export function MatchArena() {
           });
           tabletopAudio.playDiceRoll();
           await sleepSession(540);
-          if (sessionId !== matchSessionRef.current) return;
+          if (isStaleRun()) return;
 
           setRemotePlayback({
             active: true,
@@ -1158,7 +1186,7 @@ export function MatchArena() {
           );
 
           await sleepSession(780);
-          if (sessionId !== matchSessionRef.current) return;
+          if (isStaleRun()) return;
         } else if (item.type === 'move') {
           setRemotePlayback({
             active: true,
@@ -1173,11 +1201,11 @@ export function MatchArena() {
           setOnlineDisplayTokens(cloneTokenPositions(item.nextTokens));
           // Allow React commit + LudoBoard's useEffect to raise boardAnimatingRef.current = true
           await sleepSession(90);
-          if (sessionId !== matchSessionRef.current) return;
+          if (isStaleRun()) return;
 
           if (boardAnimatingRef.current) {
             await waitForBoardIdle(item.capturedCount > 0 ? 4600 : 2600);
-            if (sessionId !== matchSessionRef.current) return;
+            if (isStaleRun()) return;
           }
 
           if (item.capturedCount > 0) {
@@ -1190,12 +1218,12 @@ export function MatchArena() {
           }
 
           await sleepSession(180);
-          if (sessionId !== matchSessionRef.current) return;
+          if (isStaleRun()) return;
         }
       }
     } finally {
-      remoteProcessingRef.current = false;
-      if (sessionId === matchSessionRef.current) {
+      if (!isStaleRun()) {
+        remoteProcessingRef.current = false;
         if (remoteQueueRef.current.length > 0) {
           drainRemoteQueue();
         } else {
@@ -1302,6 +1330,7 @@ export function MatchArena() {
     // If a network burst queued > 2 remote replay steps, snap cleanly to the latest board state
     // so live gameplay catches up immediately without stalling behind stale animations.
     if (remoteQueueRef.current.length >= 2) {
+      remoteQueueEpochRef.current += 1;
       remoteQueueRef.current = [];
       remoteProcessingRef.current = false;
       setOnlineDisplayTokens(cloneTokenPositions(activeRoom.tokens));
@@ -1412,6 +1441,7 @@ export function MatchArena() {
   useEffect(() => {
     if (!remotePlayback.active) return;
     const watchdog = setTimeout(() => {
+      remoteQueueEpochRef.current += 1;
       remoteQueueRef.current = [];
       remoteProcessingRef.current = false;
       boardAnimatingRef.current = false;
@@ -1507,6 +1537,41 @@ export function MatchArena() {
     ? activeRoom?.noMercyState
     : localGame.noMercyState;
   const isNoMercy = Boolean(noMercyConfig?.enabled && noMercyState);
+
+  useEffect(() => {
+    if (turnCount === 0) {
+      streakSnapshotRef.current = null;
+    }
+  }, [turnCount, activeRoomId]);
+
+  useEffect(() => {
+    if (!isNoMercy || gameStatus !== 'playing' || matchSummary || nmCoachCheckedRef.current) return;
+    nmCoachCheckedRef.current = true;
+    try {
+      const seenKey = `ludo_crown_nm_coach_v1_${myUid}`;
+      if (localStorage.getItem(seenKey) !== '1') {
+        setNmCoachOpen(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [isNoMercy, gameStatus, matchSummary, myUid]);
+
+  const handleDismissNmCoach = useCallback(
+    (completed: boolean) => {
+      setNmCoachOpen(false);
+      try {
+        localStorage.setItem(`ludo_crown_nm_coach_v1_${myUid}`, '1');
+      } catch {
+        // ignore storage errors
+      }
+      if (completed) {
+        void grantWheelReward(100, 0, 0);
+        showToast('Welcome to No Mercy! +100 Bonus Coins credited!', 'success');
+      }
+    },
+    [myUid, grantWheelReward, showToast]
+  );
 
   const activeColors = useMemo(() => seats.map((s) => s.color), [seats]);
   const currentSeat = seats[turnIndex] || seats[0];
@@ -1608,14 +1673,6 @@ export function MatchArena() {
     currentSeat &&
       (isSeatFinished(currentSeat, tokens) ||
         Boolean(isNoMercy && noMercyState?.eliminated?.[currentSeat.color]))
-  );
-  const currentSeatStale = Boolean(
-    isOnline &&
-      currentSeat &&
-      !currentSeat.isBot &&
-      currentSeat.uid !== myUid &&
-      currentSeat.lastSeenMs !== undefined &&
-      Date.now() - currentSeat.lastSeenMs > SEAT_STALE_MS
   );
 
   // Wall-clock anchor per turn state so routine seat presence heartbeats never reset the countdown or turn timeout
@@ -1848,12 +1905,12 @@ export function MatchArena() {
       return [];
     }
     if (isNoMercy && noMercyState) {
-      const nitro = noMercyState.nitroBonus[currentSeat.color] || 0;
+      const nitro = noMercyState.nitroBonus?.[currentSeat.color] || 0;
       return getNoMercyMovableTokenIndices(
         tokens,
         currentSeat.color,
         rawDiceValue + nitro,
-        noMercyState.walls,
+        noMercyState.walls || [],
         rawDiceValue
       );
     }
@@ -1964,10 +2021,23 @@ export function MatchArena() {
         !isPassAndPlay &&
         Boolean(focus && (focus.completedWithAutoPlay || focus.autoPlay || focus.forfeited));
 
+      let streakBonusCoins = 0;
+      let winStreakAfter: number | undefined;
       if (usedAutoPlayAtFinish) {
         coinsEarned = 0;
         xpEarned = 0;
         eloDelta = 0;
+      } else if (won && !isPassAndPlay) {
+        if (!streakSnapshotRef.current) {
+          const nextStreak = (profileRef.current.winStreak || 0) + 1;
+          streakSnapshotRef.current = {
+            bonus: computeWinStreakBonusCoins(nextStreak),
+            nextStreak,
+          };
+        }
+        streakBonusCoins = streakSnapshotRef.current.bonus;
+        winStreakAfter = streakSnapshotRef.current.nextStreak;
+        coinsEarned += streakBonusCoins;
       }
 
       const winnerColor =
@@ -1997,9 +2067,12 @@ export function MatchArena() {
         isFinalResults: opts.isFinalResults,
         standings,
         autoPlayForfeitedRewards: usedAutoPlayAtFinish,
+        ...(isNoMercy && noMercyConfig ? { noMercy: noMercyConfig } : {}),
+        ...(streakBonusCoins > 0 ? { streakBonusCoins } : {}),
+        ...(typeof winStreakAfter === 'number' ? { winStreakAfter } : {}),
       };
     },
-    [isOnline, isPassAndPlay, activeRoom, myUid, offlineMatch, eliminatedColors, isNoMercy, noMercyState]
+    [isOnline, isPassAndPlay, activeRoom, myUid, offlineMatch, eliminatedColors, isNoMercy, noMercyConfig, noMercyState]
   );
 
   // Observe podium finishes while the match continues so winners can celebrate & choose Spectate Match!
@@ -2233,7 +2306,7 @@ export function MatchArena() {
         boardAnimating ||
         holdPause ||
         remotePlayback.active ||
-        noMercyState.eliminated[actorSeat.color]
+        noMercyState.eliminated?.[actorSeat.color]
       ) {
         return false;
       }
@@ -2245,7 +2318,7 @@ export function MatchArena() {
         return false;
       }
 
-      if ((noMercyState.frozenTurns[actorSeat.color] || 0) > 0 && powerId !== 'cleanse_purge') {
+      if ((noMercyState.frozenTurns?.[actorSeat.color] || 0) > 0 && powerId !== 'cleanse_purge') {
         if (source === 'human') {
           showToast('Frozen! Use Cryo Cleanse or tap Roll to thaw out.', 'info');
         }
@@ -2274,10 +2347,29 @@ export function MatchArena() {
           return false;
         }
 
+        if (source === 'human') {
+          recordNoMercyPowerCast();
+        }
+
         const nextNm = res.nextNoMercy;
         maybeTriggerChaseLeaderPhase(seats, res.nextTokens, nextNm);
 
         let nextSeats = seats;
+        if (isOnline && source === 'human' && !actorSeat.isBot && !isSeatFinished(actorSeat, tokens)) {
+          const nowMs = Date.now();
+          nextSeats = seats.map((s) =>
+            !s.isBot && s.uid === actorSeat.uid
+              ? {
+                  ...s,
+                  autoPlay: false,
+                  away: false,
+                  missedTurns: 0,
+                  timedOutCurrentTurn: false,
+                  lastSeenMs: nowMs,
+                }
+              : s
+          );
+        }
         let nextStatus: 'playing' | 'finished' = 'playing';
         let nextWinnerColor = existingWinnerColor;
         let nextWinnerUid = existingWinnerUid;
@@ -2286,11 +2378,11 @@ export function MatchArena() {
 
         const powerCompletedMatch =
           Boolean(res.survivorWinner) ||
-          shouldMatchBeCompleted(seats, res.nextTokens, nextNm.eliminated);
+          shouldMatchBeCompleted(nextSeats, res.nextTokens, nextNm.eliminated);
 
         if (powerCompletedMatch) {
           const finalized = finalizeMatchStandings({
-            seats,
+            seats: nextSeats,
             tokens: res.nextTokens,
             eliminatedColors: nextNm.eliminated,
             scores: nextNm.scores,
@@ -2329,10 +2421,20 @@ export function MatchArena() {
             lastActionText: finalMessage,
             turnCount: nextStatus === 'finished' ? turnCount + 1 : turnCount,
             noMercyState: nextNm,
+            expectedState: {
+              turnCount,
+              turnIndex,
+              turnPhase: 'roll' as const,
+              diceValue: 0,
+            },
           };
           localSubmittedSigsRef.current.add(buildTurnSig(payload));
           setOnlineDisplayTokens(cloneTokenPositions(res.nextTokens));
-          await withWriteTimeout(submitMultiplayerTurn(payload));
+          const committed = await withWriteTimeout(submitMultiplayerTurn(payload));
+          if (!committed && activeRoomLatestRef.current?.tokens) {
+            setOnlineDisplayTokens(cloneTokenPositions(activeRoomLatestRef.current.tokens));
+          }
+          return committed;
         } else {
           setLocalGame((prev) => ({
             ...prev,
@@ -2384,6 +2486,7 @@ export function MatchArena() {
       consecutiveSixes,
       turnCount,
       submitMultiplayerTurn,
+      recordNoMercyPowerCast,
       showToast,
     ]
   );
@@ -2393,7 +2496,7 @@ export function MatchArena() {
       if (!isNoMercy || !noMercyState || !currentSeat || !isMyTurn || turnPhase !== 'roll') return;
       if (effectiveRollingAnim || boardAnimating || holdPause || remotePlayback.active) return;
 
-      if ((noMercyState.frozenTurns[currentSeat.color] || 0) > 0 && powerId !== 'cleanse_purge') {
+      if ((noMercyState.frozenTurns?.[currentSeat.color] || 0) > 0 && powerId !== 'cleanse_purge') {
         showToast('You are frozen! Use Cryo Cleanse or tap Roll to thaw.', 'info');
         return;
       }
@@ -2412,13 +2515,13 @@ export function MatchArena() {
       const hasEnemyOuter = seats.some(
         (s) =>
           s.color !== currentSeat.color &&
-          !noMercyState.eliminated[s.color] &&
+          !noMercyState.eliminated?.[s.color] &&
           (tokens[s.color] || []).some((step) => step >= 0 && step <= 50)
       );
       const hasExposedEnemyOuter = seats.some(
         (s) =>
           s.color !== currentSeat.color &&
-          !noMercyState.eliminated[s.color] &&
+          !noMercyState.eliminated?.[s.color] &&
           (tokens[s.color] || []).some((step) => isPinExposedOnOuterTrack(s.color, step))
       );
       const hasOwnOuter = (tokens[currentSeat.color] || []).some((step) => step >= 0 && step <= 50);
@@ -2559,7 +2662,7 @@ export function MatchArena() {
       const sessionId = matchSessionRef.current;
 
       // Frozen turn check in No Mercy — consume 1 freeze turn and thaw cleanly without rolling
-      if (isNoMercy && noMercyState && (noMercyState.frozenTurns[actorSeat.color] || 0) > 0) {
+      if (isNoMercy && noMercyState && (noMercyState.frozenTurns?.[actorSeat.color] || 0) > 0) {
         turnActionLockRef.current = true;
         tabletopAudio.playPowerFreeze();
         triggerSeatBubble(actorSeat.color, 'FROZEN! Skipped');
@@ -2598,6 +2701,12 @@ export function MatchArena() {
                 lastActionText: text,
                 turnCount: turnCount + 1,
                 noMercyState: nextNm,
+                expectedState: {
+                  turnCount,
+                  turnIndex,
+                  turnPhase: 'roll' as const,
+                  diceValue: 0,
+                },
               };
               localSubmittedSigsRef.current.add(buildTurnSig(payload));
               await withWriteTimeout(submitMultiplayerTurn(payload));
@@ -2652,19 +2761,25 @@ export function MatchArena() {
           : actorSeat.name;
 
       // Defer missedTurns / timedOutCurrentTurn until we know if legal.length > 0!
+      // IMPORTANT: Always refresh lastSeenMs & clear autoPlay/away/missedTurns on active human rolls!
       const rollingSeatPatch = (enteringMovePhase: boolean): { seats: RoomSeat[]; changed: boolean } => {
         if (!isOnline || actorSeat.isBot || isSeatFinished(actorSeat, tokens)) {
           return { seats, changed: false };
         }
         let changed = false;
+        const nowMs = Date.now();
         const mapped = seats.map((s) => {
           if (s.isBot || s.uid !== actorSeat.uid) return s;
           if (source === 'human') {
-            if ((s.missedTurns || 0) !== 0 || s.timedOutCurrentTurn) {
-              changed = true;
-              return { ...s, missedTurns: 0, timedOutCurrentTurn: false };
-            }
-            return s;
+            changed = true;
+            return {
+              ...s,
+              autoPlay: false,
+              away: false,
+              missedTurns: 0,
+              timedOutCurrentTurn: false,
+              lastSeenMs: nowMs,
+            };
           }
           // source === 'autoplay'
           if (isFirstMissGrace) {
@@ -2757,8 +2872,16 @@ export function MatchArena() {
                   lastActionText: text,
                   turnCount: turnCount + 1,
                   ...(nextNmTriple ? { noMercyState: nextNmTriple } : {}),
+                  expectedState: {
+                    turnCount,
+                    turnIndex,
+                    turnPhase: 'roll' as const,
+                    diceValue: 0,
+                  },
                 };
-                localSubmittedSigsRef.current.add(buildTurnSig(payload));
+                localSubmittedSigsRef.current.add(
+                  buildTurnSig({ ...payload, noMercyState: payload.noMercyState ?? noMercyState })
+                );
                 await withWriteTimeout(submitMultiplayerTurn(payload));
               } else {
                 setLocalGame((prev) => ({
@@ -2787,11 +2910,11 @@ export function MatchArena() {
           return;
         }
 
-        const nitroSteps = isNoMercy && noMercyState ? noMercyState.nitroBonus[actorSeat.color] || 0 : 0;
+        const nitroSteps = isNoMercy && noMercyState ? noMercyState.nitroBonus?.[actorSeat.color] || 0 : 0;
         const effectiveSteps = rolled + nitroSteps;
         const legal =
           isNoMercy && noMercyState
-            ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls, rolled)
+            ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls || [], rolled)
             : getMovableTokenIndices(tokens, actorSeat.color, rolled);
 
         // No legal move (including rolling a 6 when last pin needs < 6) — turn MUST pass with consecutiveSixes = 0.
@@ -2892,8 +3015,16 @@ export function MatchArena() {
                   lastActionText: text,
                   turnCount: turnCount + 1,
                   ...(nextNmDry ? { noMercyState: nextNmDry } : {}),
+                  expectedState: {
+                    turnCount,
+                    turnIndex,
+                    turnPhase: 'roll' as const,
+                    diceValue: 0,
+                  },
                 };
-                localSubmittedSigsRef.current.add(buildTurnSig(payload));
+                localSubmittedSigsRef.current.add(
+                  buildTurnSig({ ...payload, noMercyState: payload.noMercyState ?? noMercyState })
+                );
                 await withWriteTimeout(submitMultiplayerTurn(payload));
               } else {
                 setLocalGame((prev) => ({
@@ -2938,16 +3069,16 @@ export function MatchArena() {
             pendingDryRollCommitRef.current = () => commitDryRollPass(0);
             const passTimerId = scheduleTimer(() => {
               void commitDryRollPass(0);
-            }, 3500);
+            }, 2800);
             dryRollPassTimerRef.current = passTimerId;
           } else if (isOnline) {
             // Commit immediately to Firestore so no competing Auto-Play driver can roll a second time,
-            // while holding the rolled-dice banner visibly for 850ms.
-            void commitDryRollPass(850);
+            // while holding the rolled-dice banner visibly for 620ms.
+            void commitDryRollPass(620);
           } else {
             scheduleTimer(() => {
               void commitDryRollPass(0);
-            }, 950);
+            }, 680);
           }
           return;
         }
@@ -2986,9 +3117,23 @@ export function MatchArena() {
               winnerUid: existingWinnerUid,
               lastActionText: text,
               turnCount,
+              expectedState: {
+                turnCount,
+                turnIndex,
+                turnPhase: 'roll' as const,
+                diceValue: 0,
+              },
             };
-            localSubmittedSigsRef.current.add(buildTurnSig(payload));
-            await withWriteTimeout(submitMultiplayerTurn(payload));
+            // Include current noMercyState so buildTurnSig matches activeRoom.noMercyState.lastFx.id
+            // and never echoes our own roll back through remotePlayback!
+            localSubmittedSigsRef.current.add(buildTurnSig({ ...payload, noMercyState }));
+            const rollCommitPromise = withWriteTimeout(submitMultiplayerTurn(payload));
+            inFlightRollPromiseRef.current = rollCommitPromise;
+            const committed = await rollCommitPromise;
+            if (!committed && sessionId === matchSessionRef.current) {
+              // Server had already moved past this roll — clear any optimistic LUCKY 6 banner cleanly
+              setBoardBanner(null);
+            }
           } else {
             setLocalGame((prev) => ({
               ...prev,
@@ -3000,7 +3145,10 @@ export function MatchArena() {
             }));
           }
         } catch {
-          // Network hiccup — nudge reconnect & notify human cleanly
+          // Network hiccup — clear stale optimistic banner, nudge reconnect & notify human cleanly
+          if (sessionId === matchSessionRef.current) {
+            setBoardBanner(null);
+          }
           if (isOnline) {
             reconnectFirestore().catch(() => {});
           }
@@ -3008,9 +3156,10 @@ export function MatchArena() {
             showToast('Connection hiccup — syncing roll with table…', 'info');
           }
         } finally {
+          inFlightRollPromiseRef.current = null;
           turnActionLockRef.current = false;
         }
-      }, 620);
+      }, 460);
     },
     [
       rollingAnim,
@@ -3054,7 +3203,6 @@ export function MatchArena() {
         !actorSeat ||
         isSeatFinished(actorSeat, tokens) ||
         (isNoMercy && noMercyState?.eliminated?.[actorSeat.color]) ||
-        turnActionLockRef.current ||
         boardAnimating ||
         holdPause ||
         remotePlayback.active ||
@@ -3063,6 +3211,26 @@ export function MatchArena() {
         rawDiceValue < 1
       ) {
         return;
+      }
+
+      if (turnActionLockRef.current) {
+        // If a human tapped a bouncing pin right after an optimistic roll while the roll write is still finishing,
+        // wait smoothly for the roll commit instead of silently dropping their tap!
+        if (source === 'human' && inFlightRollPromiseRef.current) {
+          const pendingRoll = inFlightRollPromiseRef.current;
+          try {
+            const rollOk = await Promise.race([
+              pendingRoll,
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
+            ]);
+            if (!rollOk) return;
+          } catch {
+            return;
+          }
+          if (turnActionLockRef.current) return;
+        } else {
+          return;
+        }
       }
 
       if (isOnline && !networkOnline) {
@@ -3082,11 +3250,11 @@ export function MatchArena() {
         if (!isOnline || actorSeat.isBot) return;
       }
 
-      const nitroSteps = isNoMercy && noMercyState ? noMercyState.nitroBonus[actorSeat.color] || 0 : 0;
+      const nitroSteps = isNoMercy && noMercyState ? noMercyState.nitroBonus?.[actorSeat.color] || 0 : 0;
       const effectiveSteps = rawDiceValue + nitroSteps;
       const legal =
         isNoMercy && noMercyState
-          ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls, rawDiceValue)
+          ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls || [], rawDiceValue)
           : getMovableTokenIndices(tokens, actorSeat.color, rawDiceValue);
       if (!legal.includes(tokenIdx)) return;
 
@@ -3113,14 +3281,19 @@ export function MatchArena() {
       let autoSeatsPatched = false;
 
       if (isOnline && !actorSeat.isBot && !isSeatFinished(actorSeat, tokens)) {
+        const nowMs = Date.now();
         baseSeats = seats.map((s) => {
           if (s.isBot || s.uid !== actorSeat.uid) return s;
           if (source === 'human') {
-            if ((s.missedTurns || 0) !== 0 || s.timedOutCurrentTurn) {
-              autoSeatsPatched = true;
-              return { ...s, missedTurns: 0, timedOutCurrentTurn: false };
-            }
-            return s;
+            autoSeatsPatched = true;
+            return {
+              ...s,
+              autoPlay: false,
+              away: false,
+              missedTurns: 0,
+              timedOutCurrentTurn: false,
+              lastSeenMs: nowMs,
+            };
           }
           // source === 'autoplay'
           if (isGraceMoveTimeout || isSecondConsecutiveMissMove) {
@@ -3309,10 +3482,19 @@ export function MatchArena() {
               lastActionText: finalActionText,
               turnCount: turnCount + 1,
               noMercyState: nextNoMercy,
+              expectedState: {
+                turnCount,
+                turnIndex,
+                turnPhase: 'move' as const,
+                diceValue: rawDiceValue,
+              },
             };
             localSubmittedSigsRef.current.add(buildTurnSig(payload));
             setOnlineDisplayTokens(cloneTokenPositions(nextTokens));
-            await withWriteTimeout(submitMultiplayerTurn(payload));
+            const committed = await withWriteTimeout(submitMultiplayerTurn(payload));
+            if (!committed && activeRoomLatestRef.current?.tokens) {
+              setOnlineDisplayTokens(cloneTokenPositions(activeRoomLatestRef.current.tokens));
+            }
           } else {
             setLocalGame((prev) => ({
               ...prev,
@@ -3410,11 +3592,20 @@ export function MatchArena() {
             winnerUid: resolved.winnerUid,
             lastActionText: resolved.actionText,
             turnCount: turnCount + 1,
+            expectedState: {
+              turnCount,
+              turnIndex,
+              turnPhase: 'move' as const,
+              diceValue: rawDiceValue,
+            },
           };
-          localSubmittedSigsRef.current.add(buildTurnSig(payload));
+          localSubmittedSigsRef.current.add(buildTurnSig({ ...payload, noMercyState }));
           // Update local board display immediately so our own pawn jumps with zero network lag
           setOnlineDisplayTokens(cloneTokenPositions(outcome.nextTokens));
-          await withWriteTimeout(submitMultiplayerTurn(payload));
+          const committed = await withWriteTimeout(submitMultiplayerTurn(payload));
+          if (!committed && activeRoomLatestRef.current?.tokens) {
+            setOnlineDisplayTokens(cloneTokenPositions(activeRoomLatestRef.current.tokens));
+          }
         } else {
           setLocalGame((prev) => ({
             ...prev,
@@ -3541,7 +3732,7 @@ export function MatchArena() {
     }
 
     const source: 'bot' | 'autoplay' = isBotTurn ? 'bot' : 'autoplay';
-    let targetDelayMs = currentSeatFinished ? 260 : turnPhase === 'roll' ? 920 : 820;
+    let targetDelayMs = currentSeatFinished ? 220 : turnPhase === 'roll' ? 540 : 460;
 
     if (isOnline) {
       const roomNow = driverLatestRef.current.activeRoom;
@@ -3574,37 +3765,34 @@ export function MatchArena() {
       );
 
       if (currentSeatFinished) {
-        targetDelayMs = myDriverRank === 0 ? 300 : 1800 + myDriverRank * 900;
+        targetDelayMs = myDriverRank === 0 ? 240 : 1500 + myDriverRank * 750;
       } else if (isBotTurn) {
         targetDelayMs =
           myDriverRank === 0
             ? turnPhase === 'roll'
-              ? 920
-              : 820
-            : 3200 + myDriverRank * 1100;
+              ? 560
+              : 480
+            : 2200 + myDriverRank * 900;
       } else if (currentSeatAutoPlay) {
         targetDelayMs =
           myDriverRank === 0
             ? turnPhase === 'roll'
-              ? 1050
-              : 880
-            : 3400 + myDriverRank * 1200;
+              ? 660
+              : 540
+            : 2500 + myDriverRank * 900;
       } else if (turnPhase === 'move' && currentSeatTimedOutTurn) {
-        // 1st missed turn rolled a legal move — finish the pawn move promptly without another 18s wait
-        targetDelayMs = myDriverRank === 0 ? 1100 : 2800 + myDriverRank * 900;
+        // 1st missed turn rolled a legal move — finish the pawn move promptly without another full turn wait
+        targetDelayMs = myDriverRank === 0 ? 720 : 2200 + myDriverRank * 800;
       } else if (currentSeatAway) {
-        // Player backgrounded app -> brief 5.5s grace then Auto-Play steps in
-        targetDelayMs = 5500 + myDriverRank * 2400;
-      } else if (currentSeatStale) {
-        // Player's mobile network silent for 105s+ -> Auto-Play takes over after 12s
-        targetDelayMs = 12_000 + myDriverRank * 2400;
+        // Player explicitly stepped away / backgrounded app -> brief 4s grace then Auto-Play steps in
+        targetDelayMs = 4000 + myDriverRank * 1800;
       } else {
-        // Active human just idle/AFK -> comfortable 22s turn timer (+6s extra grace on poor signal)
+        // Active human turn — industry-standard 15s clock (+4s cushion on slow cellular)
         const timeoutSec =
           getNetworkQuality() === 'good'
             ? ONLINE_TURN_TIMEOUT_SECONDS
-            : ONLINE_TURN_TIMEOUT_SECONDS + 6;
-        targetDelayMs = timeoutSec * 1000 + myDriverRank * 2400;
+            : ONLINE_TURN_TIMEOUT_SECONDS + 4;
+        targetDelayMs = timeoutSec * 1000 + myDriverRank * 1800;
       }
     }
 
@@ -3718,8 +3906,16 @@ export function MatchArena() {
             lastActionText: text,
             turnCount: latest.turnCount + 1,
             ...(nextNmSkip ? { noMercyState: nextNmSkip } : {}),
+            expectedState: {
+              turnCount: latest.turnCount,
+              turnIndex: latest.turnIndex,
+              turnPhase: latest.turnPhase,
+              diceValue: latest.rawDiceValue,
+            },
           };
-          localSubmittedSigsRef.current.add(buildTurnSig(payload));
+          localSubmittedSigsRef.current.add(
+            buildTurnSig({ ...payload, noMercyState: payload.noMercyState ?? latest.noMercyState })
+          );
           withWriteTimeout(latest.submitMultiplayerTurn(payload)).catch(() => {});
         } else {
           setLocalGame((prev) => ({
@@ -3769,7 +3965,7 @@ export function MatchArena() {
       } else if (latest.turnPhase === 'move') {
         const nitro =
           latest.isNoMercy && latest.noMercyState
-            ? latest.noMercyState.nitroBonus[seatNow.color] || 0
+            ? latest.noMercyState.nitroBonus?.[seatNow.color] || 0
             : 0;
         const effectiveSteps = latest.rawDiceValue + nitro;
         let chosen = chooseAiTokenMove(
@@ -3784,7 +3980,7 @@ export function MatchArena() {
             latest.tokens,
             seatNow.color,
             effectiveSteps,
-            latest.noMercyState.walls,
+            latest.noMercyState.walls || [],
             latest.rawDiceValue
           );
           chosen = legalNm.includes(chosen) ? chosen : (legalNm[0] ?? -1);
@@ -3830,8 +4026,16 @@ export function MatchArena() {
               lastActionText: text,
               turnCount: latest.turnCount + 1,
               ...(nextNmPass ? { noMercyState: nextNmPass } : {}),
+              expectedState: {
+                turnCount: latest.turnCount,
+                turnIndex: latest.turnIndex,
+                turnPhase: 'move' as const,
+                diceValue: latest.rawDiceValue,
+              },
             };
-            localSubmittedSigsRef.current.add(buildTurnSig(payload));
+            localSubmittedSigsRef.current.add(
+              buildTurnSig({ ...payload, noMercyState: payload.noMercyState ?? latest.noMercyState })
+            );
             withWriteTimeout(latest.submitMultiplayerTurn(payload)).catch(() => {});
           } else {
             setLocalGame((prev) => ({
@@ -3870,7 +4074,6 @@ export function MatchArena() {
     currentSeatAutoPlay,
     currentSeatAway,
     currentSeatTimedOutTurn,
-    currentSeatStale,
     currentSeatFinished,
     offlineMatch?.difficulty,
     syncTurnClockElapsedMs,
@@ -4151,6 +4354,29 @@ export function MatchArena() {
     }
   };
 
+  const handleShareVictoryCard = async () => {
+    if (!matchSummary || victoryCardBusy) return;
+    setVictoryCardBusy(true);
+    try {
+      const outcome = await shareVictoryHighlightCard({
+        summary: matchSummary,
+        playerName: profile.displayName,
+        winStreak: matchSummary.winStreakAfter ?? profile.winStreak,
+        isPassAndPlay,
+        roomCode: activeRoom?.roomCode,
+      });
+      if (outcome === 'shared_image') {
+        showToast('Victory card shared!', 'success');
+      } else if (outcome === 'downloaded_and_copied') {
+        showToast('Victory card saved & caption copied!', 'success');
+      } else if (outcome === 'shared_text') {
+        showToast('Match highlight shared!', 'success');
+      }
+    } finally {
+      setVictoryCardBusy(false);
+    }
+  };
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatInput.trim()) return;
@@ -4247,15 +4473,91 @@ export function MatchArena() {
       }
       return;
     }
+    if (exitActionLockRef.current) return;
+    exitActionLockRef.current = true;
+    setExitBusy(true);
     setExitConfirmOpen(false);
     setOfflineExitConfirmOpen(false);
-    if (isOnline) {
-      await exitActiveRoom();
-    } else {
-      closeOfflineMatch();
+    setCrateRevealModal(null);
+    setActiveTargeting(null);
+    clearAllTimers();
+    try {
+      if (isOnline) {
+        await exitActiveRoom();
+      } else {
+        closeOfflineMatch();
+      }
+      if (wasFinishedMatch) {
+        maybeShowInterstitialAfterMatch();
+      }
+    } catch {
+      setActiveTab('lobby');
+    } finally {
+      exitActionLockRef.current = false;
+      if (isMountedRef.current) {
+        setExitBusy(false);
+      }
     }
-    if (wasFinishedMatch) {
-      maybeShowInterstitialAfterMatch();
+  };
+
+  const handlePermanentForfeitExit = async () => {
+    if (exitActionLockRef.current) return;
+    exitActionLockRef.current = true;
+    setExitBusy(true);
+    setExitConfirmOpen(false);
+    setCrateRevealModal(null);
+    setActiveTargeting(null);
+    clearAllTimers();
+    const roomIdToForfeit = activeRoomLatestRef.current?.id || activeRoom?.id || activeRoomId || undefined;
+    try {
+      await forfeitActiveRoom(roomIdToForfeit);
+    } catch {
+      setActiveTab('lobby');
+    } finally {
+      exitActionLockRef.current = false;
+      if (isMountedRef.current) {
+        setExitBusy(false);
+      }
+    }
+  };
+
+  const handlePauseOfflineToHome = () => {
+    if (exitActionLockRef.current || !offlineMatch) return;
+    exitActionLockRef.current = true;
+    setExitBusy(true);
+    setOfflineExitConfirmOpen(false);
+    setCrateRevealModal(null);
+    setActiveTargeting(null);
+    clearAllTimers();
+    try {
+      pauseOfflineMatchToHome({
+        config: offlineMatch,
+        seats: localGame.seats,
+        tokens: cloneTokenPositions(localGame.tokens),
+        turnIndex: localGame.turnIndex,
+        diceValue: localGame.diceValue,
+        turnPhase: localGame.turnPhase,
+        consecutiveSixes: localGame.consecutiveSixes,
+        status: localGame.status,
+        winnerColor: localGame.winnerColor,
+        winnerName: localGame.winnerName,
+        lastActionText: localGame.lastActionText,
+        turnCount: localGame.turnCount,
+        ...(localGame.noMercy ? { noMercy: localGame.noMercy } : {}),
+        ...(localGame.noMercyState
+          ? { noMercyState: cloneNoMercyState(localGame.noMercyState) }
+          : {}),
+        capturesByPlayer: playerCapturesRef.current,
+        sixesByPlayer: playerSixesRef.current,
+        savedAtMs: Date.now(),
+      });
+    } catch {
+      closeOfflineMatch();
+    } finally {
+      exitActionLockRef.current = false;
+      if (isMountedRef.current) {
+        setExitBusy(false);
+      }
     }
   };
 
@@ -4497,14 +4799,14 @@ export function MatchArena() {
       if (!activeRoom || turnActionLockRef.current) return;
       turnActionLockRef.current = true;
       try {
+        const nowMs = Date.now();
         const cleanSeats = seats.map((s) =>
-          !s.isBot && s.uid === myUid && ((s.missedTurns || 0) > 0 || s.timedOutCurrentTurn)
-            ? { ...s, missedTurns: 0, timedOutCurrentTurn: false }
+          !s.isBot && s.uid === myUid
+            ? { ...s, autoPlay: false, away: false, missedTurns: 0, timedOutCurrentTurn: false, lastSeenMs: nowMs }
             : s
         );
-        const seatsPatched = cleanSeats.some((s, idx) => s !== seats[idx]);
         const payload = {
-          ...(seatsPatched ? { seats: cleanSeats } : {}),
+          seats: cleanSeats,
           tokens,
           turnIndex,
           diceValue: 0,
@@ -4515,8 +4817,14 @@ export function MatchArena() {
           winnerUid: existingWinnerUid,
           lastActionText: `${profile.displayName} used a Re-Roll Token!`,
           turnCount,
+          expectedState: {
+            turnCount,
+            turnIndex,
+            turnPhase: 'move' as const,
+            diceValue: rawDiceValue,
+          },
         };
-        localSubmittedSigsRef.current.add(buildTurnSig(payload));
+        localSubmittedSigsRef.current.add(buildTurnSig({ ...payload, noMercyState }));
         await withWriteTimeout(submitMultiplayerTurn(payload));
         showToast('Re-Roll Token used! Tap ROLL DICE to roll again.', 'success');
       } catch {
@@ -4564,21 +4872,21 @@ export function MatchArena() {
     const meta = PLAYER_COLOR_META[seat.color];
     const bubble = seatReaction?.color === seat.color ? seatReaction.text : null;
 
-    const nmLives = isNoMercy && noMercyState ? noMercyState.lives[seat.color] || 0 : 0;
-    const nmScore = isNoMercy && noMercyState ? noMercyState.scores[seat.color] || 0 : 0;
-    const nmShields = isNoMercy && noMercyState ? noMercyState.shields[seat.color] || 0 : 0;
-    const nmDodges = isNoMercy && noMercyState ? noMercyState.dodges[seat.color] || 0 : 0;
-    const nmFrozen = isNoMercy && noMercyState ? noMercyState.frozenTurns[seat.color] || 0 : 0;
+    const nmLives = isNoMercy && noMercyState ? noMercyState.lives?.[seat.color] || 0 : 0;
+    const nmScore = isNoMercy && noMercyState ? noMercyState.scores?.[seat.color] || 0 : 0;
+    const nmShields = isNoMercy && noMercyState ? noMercyState.shields?.[seat.color] || 0 : 0;
+    const nmDodges = isNoMercy && noMercyState ? noMercyState.dodges?.[seat.color] || 0 : 0;
+    const nmFrozen = isNoMercy && noMercyState ? noMercyState.frozenTurns?.[seat.color] || 0 : 0;
     const isCrownedLeader = Boolean(
       isNoMercy &&
         noMercyState?.variant === 'chase_leader' &&
-        noMercyState.leaderPhaseActive &&
-        noMercyState.leaderColor === seat.color
+        noMercyState?.leaderPhaseActive &&
+        noMercyState?.leaderColor === seat.color
     );
 
     const isAutoSeat = !seatDone && isOnline && !seat.isBot && Boolean(seat.autoPlay || seat.away);
     const countdownLeft =
-      active && isOnline && !seat.isBot && !isAutoSeat && !isRemoteSeatRolling && turnIdleSeconds >= 5
+      active && isOnline && !seat.isBot && !isAutoSeat && !isRemoteSeatRolling && turnIdleSeconds >= 3
         ? Math.max(1, ONLINE_TURN_TIMEOUT_SECONDS - turnIdleSeconds)
         : null;
 
@@ -4632,6 +4940,15 @@ export function MatchArena() {
             <span className="text-[11px] sm:text-xs font-extrabold truncate leading-tight text-[#111827]">
               {isMe ? 'You' : seat.name.replace(/\s*\(Bot\)\s*/gi, '')}
             </span>
+            {isMe && !isPassAndPlay && (profile.winStreak || 0) >= 2 && (
+              <span
+                className="inline-flex items-center gap-0.5 text-[10px] font-mono font-black text-[#EA580C] shrink-0 leading-none"
+                title={`${profile.winStreak}-win streak`}
+              >
+                <Flame className="w-2.5 h-2.5 fill-current" />
+                {profile.winStreak}
+              </span>
+            )}
             {isNoMercy && noMercyState?.variant === 'battle_royale' && !isEliminatedNm && (
               <span className="inline-flex items-center gap-0.5 text-[10px] text-[#E11D48] font-black shrink-0 leading-none">
                 <Heart className="w-2.5 h-2.5 fill-current" />
@@ -6567,7 +6884,7 @@ export function MatchArena() {
     isNoMercy &&
       noMercyState &&
       dockActorColor &&
-      !noMercyState.eliminated[dockActorColor] &&
+      !noMercyState.eliminated?.[dockActorColor] &&
       gameStatus === 'playing' &&
       isMyTurn &&
       turnPhase === 'roll' &&
@@ -6870,7 +7187,7 @@ export function MatchArena() {
           )}
 
           {/* Compact Single-Row Power Strip right next to bottom player nameplates */}
-          {isNoMercy && noMercyState && dockActorColor && !noMercyState.eliminated[dockActorColor] && (
+          {isNoMercy && noMercyState && dockActorColor && !noMercyState.eliminated?.[dockActorColor] && (
             <div className="shrink-0 w-full">
               <NoMercyPowerDock
                 noMercyState={noMercyState}
@@ -7234,7 +7551,7 @@ export function MatchArena() {
                 )}
             </div>
 
-            {isNoMercy && noMercyState && dockActorColor && !noMercyState.eliminated[dockActorColor] && (
+            {isNoMercy && noMercyState && dockActorColor && !noMercyState.eliminated?.[dockActorColor] && (
               <div className="shrink-0">
                 <NoMercyPowerDock
                   noMercyState={noMercyState}
@@ -7655,6 +7972,15 @@ export function MatchArena() {
                   </div>
                 )}
 
+                {Boolean(matchSummary.streakBonusCoins && matchSummary.streakBonusCoins > 0) && (
+                  <div className="rounded-2xl bg-[#FFF7ED] border-2 border-[#FB923C] px-3 py-2 text-xs font-extrabold text-[#C2410C] flex items-center justify-center gap-1.5">
+                    <Flame className="w-4 h-4 shrink-0 fill-current text-[#EA580C]" />
+                    <span>
+                      {matchSummary.winStreakAfter}-Win Hot Streak · +{matchSummary.streakBonusCoins} Bonus Coins included!
+                    </span>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-3 gap-2.5 text-center">
                   <div className="p-2.5 rounded-2xl border bg-[#FEF9C3] border-[#FACC15]">
                     <div className="text-[11px] font-bold text-[#854D0E]">Coins</div>
@@ -7769,25 +8095,38 @@ export function MatchArena() {
                     </div>
                   )}
 
-                {/* One-Tap Post-Match WhatsApp + Native Share Row */}
+                {/* One-Tap Shareable Victory Card + WhatsApp / Native Share Row */}
                 {isFinalScreen && (
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-2">
                     <button
                       type="button"
-                      onClick={handleWhatsAppShareSummary}
-                      className="min-h-[42px] py-2 px-3 rounded-2xl game-btn-green font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      disabled={victoryCardBusy}
+                      onClick={handleShareVictoryCard}
+                      className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl game-btn-blue font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer touch-manipulation disabled:opacity-60"
                     >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
+                      <ImageIcon className="w-4 h-4" />
+                      <span>
+                        {victoryCardBusy ? 'Creating Victory Card...' : 'Share Victory Card Image'}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleNativeShareSummary}
-                      className="min-h-[42px] py-2 px-3 rounded-2xl font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer game-btn-white"
-                    >
-                      <Share2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                      <span>Share Result</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleWhatsAppShareSummary}
+                        className="min-h-[42px] py-2 px-3 rounded-2xl game-btn-green font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>WhatsApp</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleNativeShareSummary}
+                        className="min-h-[42px] py-2 px-3 rounded-2xl font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer game-btn-white touch-manipulation"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                        <span>Share Result</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -7875,288 +8214,286 @@ export function MatchArena() {
         );
       })()}
 
-      {/* Graceful Online Match Exit Modal */}
-      {exitConfirmOpen &&
-        isOnline &&
-        activeRoom &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[75] bg-[#0F172A]/60 backdrop-blur-xs flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Leave live table"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setExitConfirmOpen(false);
-            }}
-          >
-            <div className="w-full max-w-sm rounded-3xl p-5 space-y-4 animate-pop-in bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] text-[#111827]">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-[#FEF9C3] border-2 border-[#111827] flex items-center justify-center text-[#B45309] shrink-0">
-                    <Bot className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="font-display text-lg font-extrabold leading-tight text-[#111827]">
-                      Step out of table?
-                    </h2>
-                    <p className="text-[11px] font-mono font-bold text-[#1D4ED8]">
-                      Room {activeRoom.roomCode}
-                    </p>
-                  </div>
+      {/* Graceful Online Match Exit Bottom Sheet (non-portaled for zero unmount races on mobile WebView) */}
+      {exitConfirmOpen && isOnline && activeRoom && (
+        <div
+          className="fixed inset-0 z-[75] bg-[#0F172A]/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Leave live table"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !exitBusy) setExitConfirmOpen(false);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 animate-pop-in bg-white border-t-2 sm:border-2 border-[#111827] shadow-[0_-4px_24px_rgba(15,23,42,0.28)] sm:shadow-[0_6px_0_#111827] text-[#111827]">
+            <div className="mx-auto w-10 h-1.5 rounded-full bg-[#CBD5E1] sm:hidden" aria-hidden="true" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-2xl border-2 border-[#111827] flex items-center justify-center shrink-0 ${
+                    isNoMercy ? 'bg-[#FFE4E6] text-[#BE123C]' : 'bg-[#FEF9C3] text-[#B45309]'
+                  }`}
+                >
+                  {isNoMercy ? <Zap className="w-5 h-5" /> : <Bot className="w-5 h-5" />}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setExitConfirmOpen(false)}
-                  className="min-h-[34px] min-w-[34px] p-1.5 rounded-xl flex items-center justify-center cursor-pointer bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155]"
-                  aria-label="Stay in match"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="rounded-2xl border p-3 text-xs leading-relaxed bg-[#ECFDF5] border-[#86EFAC] text-[#065F46]">
-                <strong>Auto-Play will cover your turns</strong> so the match stays live while you&apos;re
-                away, and you can <strong>Rejoin</strong> from Home anytime. Matches completed in
-                Auto-Play earn <strong>no rewards</strong>.
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => setExitConfirmOpen(false)}
-                  className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm cursor-pointer game-btn-blue"
-                >
-                  Stay in Match
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleLeaveMatch(true)}
-                  className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl game-btn-gold font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Bot className="w-4 h-4" />
-                  <span>Step Out (Auto-Play On)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setExitConfirmOpen(false);
-                    await forfeitActiveRoom(activeRoom.id);
-                  }}
-                  className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl bg-[#FEE2E2] hover:bg-[#FECACA] text-[#B91C1C] border-2 border-[#111827] shadow-[0_3px_0_#111827] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Exit Match Permanently (No Rewards)</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* Offline Pause / Save / End Modal */}
-      {offlineExitConfirmOpen &&
-        !isOnline &&
-        offlineMatch &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[75] bg-[#0F172A]/60 backdrop-blur-xs flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Pause offline match"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setOfflineExitConfirmOpen(false);
-            }}
-          >
-            <div className="w-full max-w-sm rounded-3xl p-5 space-y-4 animate-pop-in bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] text-[#111827]">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-[#DBEAFE] border-2 border-[#111827] flex items-center justify-center text-[#1D4ED8] shrink-0">
-                    <Pause className="w-5 h-5" />
-                  </div>
-                  <div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <h2 className="font-display text-lg font-extrabold leading-tight text-[#111827]">
-                      Pause Offline Match?
+                      Leave Live Match?
                     </h2>
-                    <p className="text-[11px] font-mono font-bold text-[#475569]">
-                      Turn {turnCount + 1} · {isNoMercy ? 'No Mercy Arena' : isPassAndPlay ? 'Pass & Play' : 'VS Computer'}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOfflineExitConfirmOpen(false)}
-                  className="min-h-[34px] min-w-[34px] p-1.5 rounded-xl flex items-center justify-center cursor-pointer bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155]"
-                  aria-label="Stay in match"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="rounded-2xl border p-3 text-xs leading-relaxed bg-[#EFF6FF] border-[#93C5FD] text-[#1E3A8A]">
-                Pause &amp; save your current board progress to Home so you can resume right from this turn later.
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => setOfflineExitConfirmOpen(false)}
-                  className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm cursor-pointer game-btn-blue"
-                >
-                  Stay in Match
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOfflineExitConfirmOpen(false);
-                    pauseOfflineMatchToHome({
-                      config: offlineMatch,
-                      seats: localGame.seats,
-                      tokens: cloneTokenPositions(localGame.tokens),
-                      turnIndex: localGame.turnIndex,
-                      diceValue: localGame.diceValue,
-                      turnPhase: localGame.turnPhase,
-                      consecutiveSixes: localGame.consecutiveSixes,
-                      status: localGame.status,
-                      winnerColor: localGame.winnerColor,
-                      winnerName: localGame.winnerName,
-                      lastActionText: localGame.lastActionText,
-                      turnCount: localGame.turnCount,
-                      ...(localGame.noMercy ? { noMercy: localGame.noMercy } : {}),
-                      ...(localGame.noMercyState
-                        ? { noMercyState: cloneNoMercyState(localGame.noMercyState) }
-                        : {}),
-                      capturesByPlayer: playerCapturesRef.current,
-                      sixesByPlayer: playerSixesRef.current,
-                      savedAtMs: Date.now(),
-                    });
-                  }}
-                  className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl game-btn-gold font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Pause className="w-4 h-4" />
-                  <span>Pause &amp; Save to Home</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleLeaveMatch(true)}
-                  className="min-h-[44px] w-full py-2.5 px-4 rounded-2xl bg-[#FEE2E2] hover:bg-[#FECACA] text-[#B91C1C] border-2 border-[#111827] shadow-[0_3px_0_#111827] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>End Match Permanently</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* Mystery Crate Spin Reveal Modal */}
-      {crateRevealModal &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[78] bg-[#0F172A]/65 backdrop-blur-xs flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Mystery Crate Unlocked"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setCrateRevealModal(null);
-            }}
-          >
-            <div className="bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] w-full max-w-sm rounded-3xl p-4 sm:p-5 text-[#111827] space-y-4 animate-pop-in">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[#111827] bg-[#FEF08A] px-3 py-1 text-[10px] font-display font-black uppercase tracking-wider text-[#111827]">
-                  <Sparkles className="w-3 h-3" />
-                  MYSTERY CRATE
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCrateRevealModal(null)}
-                  className="min-h-[36px] min-w-[36px] rounded-xl bg-[#F1F5F9] border border-[#CBD5E1] flex items-center justify-center text-[#334155] hover:border-[#111827] cursor-pointer"
-                  aria-label="Close crate reveal"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Crate Artwork Frame */}
-              <div className="relative h-32 rounded-2xl overflow-hidden border-2 border-[#111827] bg-[#EFF6FF]">
-                <img
-                  src={NM_MYSTERY_CRATE_IMAGE}
-                  alt="Mystery Crate Burst"
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-center"
-                />
-                <span className="absolute top-2.5 right-2.5 rounded-full bg-[#FACC15] border-2 border-[#111827] px-2.5 py-0.5 text-[10px] font-display font-black uppercase tracking-wider text-[#111827] shadow">
-                  NEW POWER
-                </span>
-              </div>
-
-              <div className="text-center space-y-1">
-                <h2 className="font-display text-2xl font-black text-[#111827] tracking-tight">
-                  Crate Unlocked
-                </h2>
-                <p className="text-xs font-medium text-[#475569]">
-                  Your reel landed on an arena powerup.
-                </p>
-              </div>
-
-              {/* 3-Slot Reel Centered on Awarded Power */}
-              <div className="grid grid-cols-3 gap-2">
-                {crateRevealModal.reelPowers.map((slotDef, idx) => {
-                  const isCenter = idx === 1;
-                  return (
-                    <div
-                      key={`${slotDef.id}-${idx}`}
-                      className={`rounded-2xl p-2.5 flex flex-col items-center justify-center gap-1.5 text-center transition-all ${
-                        isCenter
-                          ? 'bg-[#FEF9C3] border-2 border-[#111827] shadow-[0_3px_0_#111827] animate-nm-reel'
-                          : 'bg-[#F8FAFC] border border-[#CBD5E1] opacity-60 scale-95'
-                      }`}
-                    >
-                      <div
-                        className={`w-9 h-9 rounded-xl bg-gradient-to-br ${slotDef.bgGradient} border-2 border-[#111827] flex items-center justify-center text-white`}
-                      >
-                        <NoMercyPowerIcon powerId={slotDef.id} className="w-4 h-4" />
-                      </div>
-                      <span
-                        className={`text-[11px] font-display font-black truncate w-full ${
-                          isCenter ? 'text-[#111827]' : 'text-[#64748B]'
-                        }`}
-                      >
-                        {slotDef.shortName}
+                    {isNoMercy && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-display font-black uppercase tracking-wide">
+                        No Mercy
                       </span>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Awarded Power Summary Box */}
-              <div className="rounded-2xl bg-[#F8FAFC] border-2 border-[#E2E8F0] p-3 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-sm font-black text-[#111827]">
-                    {crateRevealModal.powerDef.name}
-                  </span>
-                  <span className="rounded-md bg-[#DBEAFE] border border-[#93C5FD] px-2 py-0.5 text-[9px] font-display font-black uppercase tracking-wider text-[#1D4ED8]">
-                    {crateRevealModal.powerDef.category}
-                  </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] font-mono font-bold text-[#1D4ED8] truncate">
+                    Table {activeRoom.roomCode} · Turn {turnCount + 1}
+                  </p>
                 </div>
-                <p className="text-xs text-[#475569] leading-snug">
-                  {crateRevealModal.powerDef.description}
-                </p>
               </div>
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={() => setExitConfirmOpen(false)}
+                className="min-h-[38px] min-w-[38px] p-1.5 rounded-xl flex items-center justify-center cursor-pointer bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155] touch-manipulation disabled:opacity-50"
+                aria-label="Stay in match"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
+            <div className="rounded-2xl border p-3 text-xs leading-relaxed bg-[#ECFDF5] border-[#86EFAC] text-[#065F46]">
+              <strong>Step Out with Auto-Play</strong> keeps your seat active so you can{' '}
+              <strong>Rejoin</strong> from Home anytime. Matches finished in Auto-Play or permanent
+              exits earn <strong>no rewards</strong>.
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={() => setExitConfirmOpen(false)}
+                className="min-h-[48px] w-full py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm cursor-pointer game-btn-blue touch-manipulation disabled:opacity-60"
+              >
+                Stay in Match
+              </button>
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={() => void handleLeaveMatch(true)}
+                className="min-h-[48px] w-full py-2.5 px-4 rounded-2xl game-btn-gold font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer touch-manipulation disabled:opacity-60"
+              >
+                <Bot className="w-4 h-4 shrink-0" />
+                <span>{exitBusy ? 'Returning Home...' : 'Step Out (Auto-Play On)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={() => void handlePermanentForfeitExit()}
+                className="min-h-[48px] w-full py-2.5 px-4 rounded-2xl bg-[#FEE2E2] hover:bg-[#FECACA] text-[#B91C1C] border-2 border-[#111827] shadow-[0_3px_0_#111827] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors touch-manipulation disabled:opacity-60"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>{exitBusy ? 'Exiting Match...' : 'Exit Match Permanently (No Rewards)'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Offline Pause / Save / End Bottom Sheet (non-portaled for zero unmount races on mobile WebView) */}
+      {offlineExitConfirmOpen && !isOnline && offlineMatch && (
+        <div
+          className="fixed inset-0 z-[75] bg-[#0F172A]/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pause offline match"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !exitBusy) setOfflineExitConfirmOpen(false);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 animate-pop-in bg-white border-t-2 sm:border-2 border-[#111827] shadow-[0_-4px_24px_rgba(15,23,42,0.28)] sm:shadow-[0_6px_0_#111827] text-[#111827]">
+            <div className="mx-auto w-10 h-1.5 rounded-full bg-[#CBD5E1] sm:hidden" aria-hidden="true" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-2xl border-2 border-[#111827] flex items-center justify-center shrink-0 ${
+                    isNoMercy ? 'bg-[#FFE4E6] text-[#BE123C]' : 'bg-[#DBEAFE] text-[#1D4ED8]'
+                  }`}
+                >
+                  <Pause className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h2 className="font-display text-lg font-extrabold leading-tight text-[#111827]">
+                      Pause Match?
+                    </h2>
+                    {isNoMercy && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-display font-black uppercase tracking-wide">
+                        No Mercy
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] font-mono font-bold text-[#475569] truncate">
+                    Turn {turnCount + 1} · {isNoMercy ? 'No Mercy Arena' : isPassAndPlay ? 'Pass & Play' : 'VS Computer'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={() => setOfflineExitConfirmOpen(false)}
+                className="min-h-[38px] min-w-[38px] p-1.5 rounded-xl flex items-center justify-center cursor-pointer bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155] touch-manipulation disabled:opacity-50"
+                aria-label="Stay in match"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border p-3 text-xs leading-relaxed bg-[#EFF6FF] border-[#93C5FD] text-[#1E3A8A]">
+              Pause &amp; save your current board progress to Home so you can resume right from this turn later.
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={() => setOfflineExitConfirmOpen(false)}
+                className="min-h-[48px] w-full py-2.5 px-4 rounded-2xl font-display font-extrabold text-sm cursor-pointer game-btn-blue touch-manipulation disabled:opacity-60"
+              >
+                Stay in Match
+              </button>
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={handlePauseOfflineToHome}
+                className="min-h-[48px] w-full py-2.5 px-4 rounded-2xl game-btn-gold font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer touch-manipulation disabled:opacity-60"
+              >
+                <Pause className="w-4 h-4 shrink-0" />
+                <span>{exitBusy ? 'Saving...' : 'Pause & Save to Home'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={exitBusy}
+                onClick={() => void handleLeaveMatch(true)}
+                className="min-h-[48px] w-full py-2.5 px-4 rounded-2xl bg-[#FEE2E2] hover:bg-[#FECACA] text-[#B91C1C] border-2 border-[#111827] shadow-[0_3px_0_#111827] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors touch-manipulation disabled:opacity-60"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>{exitBusy ? 'Ending Match...' : 'End Match Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mystery Crate Spin Reveal Modal (non-portaled for clean mobile teardown) */}
+      {crateRevealModal && (
+        <div
+          className="fixed inset-0 z-[78] bg-[#0F172A]/65 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mystery Crate Unlocked"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCrateRevealModal(null);
+          }}
+        >
+          <div className="bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] w-full max-w-sm rounded-3xl p-4 sm:p-5 text-[#111827] space-y-4 animate-pop-in">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[#111827] bg-[#FEF08A] px-3 py-1 text-[10px] font-display font-black uppercase tracking-wider text-[#111827]">
+                <Sparkles className="w-3 h-3" />
+                MYSTERY CRATE
+              </span>
               <button
                 type="button"
                 onClick={() => setCrateRevealModal(null)}
-                className="min-h-[46px] w-full py-2.5 px-4 rounded-2xl game-btn-gold font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[36px] min-w-[36px] rounded-xl bg-[#F1F5F9] border border-[#CBD5E1] flex items-center justify-center text-[#334155] hover:border-[#111827] cursor-pointer"
+                aria-label="Close crate reveal"
               >
-                <Zap className="w-4 h-4 fill-current" />
-                <span>Equip Power</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </div>,
-          document.body
-        )}
+
+            {/* Crate Artwork Frame */}
+            <div className="relative h-32 rounded-2xl overflow-hidden border-2 border-[#111827] bg-[#EFF6FF]">
+              <img
+                src={NM_MYSTERY_CRATE_IMAGE}
+                alt="Mystery Crate Burst"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-center"
+              />
+              <span className="absolute top-2.5 right-2.5 rounded-full bg-[#FACC15] border-2 border-[#111827] px-2.5 py-0.5 text-[10px] font-display font-black uppercase tracking-wider text-[#111827] shadow">
+                NEW POWER
+              </span>
+            </div>
+
+            <div className="text-center space-y-1">
+              <h2 className="font-display text-2xl font-black text-[#111827] tracking-tight">
+                Crate Unlocked
+              </h2>
+              <p className="text-xs font-medium text-[#475569]">
+                Your reel landed on an arena powerup.
+              </p>
+            </div>
+
+            {/* 3-Slot Reel Centered on Awarded Power */}
+            <div className="grid grid-cols-3 gap-2">
+              {crateRevealModal.reelPowers.map((slotDef, idx) => {
+                const isCenter = idx === 1;
+                return (
+                  <div
+                    key={`${slotDef.id}-${idx}`}
+                    className={`rounded-2xl p-2.5 flex flex-col items-center justify-center gap-1.5 text-center transition-all ${
+                      isCenter
+                        ? 'bg-[#FEF9C3] border-2 border-[#111827] shadow-[0_3px_0_#111827] animate-nm-reel'
+                        : 'bg-[#F8FAFC] border border-[#CBD5E1] opacity-60 scale-95'
+                    }`}
+                  >
+                    <div
+                      className={`w-9 h-9 rounded-xl bg-gradient-to-br ${slotDef.bgGradient} border-2 border-[#111827] flex items-center justify-center text-white`}
+                    >
+                      <NoMercyPowerIcon powerId={slotDef.id} className="w-4 h-4" />
+                    </div>
+                    <span
+                      className={`text-[11px] font-display font-black truncate w-full ${
+                        isCenter ? 'text-[#111827]' : 'text-[#64748B]'
+                      }`}
+                    >
+                      {slotDef.shortName}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Awarded Power Summary Box */}
+            <div className="rounded-2xl bg-[#F8FAFC] border-2 border-[#E2E8F0] p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display text-sm font-black text-[#111827]">
+                  {crateRevealModal.powerDef.name}
+                </span>
+                <span className="rounded-md bg-[#DBEAFE] border border-[#93C5FD] px-2 py-0.5 text-[9px] font-display font-black uppercase tracking-wider text-[#1D4ED8]">
+                  {crateRevealModal.powerDef.category}
+                </span>
+              </div>
+              <p className="text-xs text-[#475569] leading-snug">
+                {crateRevealModal.powerDef.description}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCrateRevealModal(null)}
+              className="min-h-[46px] w-full py-2.5 px-4 rounded-2xl game-btn-gold font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+            >
+              <Zap className="w-4 h-4 fill-current" />
+              <span>Equip Power</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <NoMercyQuickCoach open={nmCoachOpen} onDismiss={handleDismissNmCoach} />
     </div>
   );
 }

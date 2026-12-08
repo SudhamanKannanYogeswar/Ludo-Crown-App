@@ -134,11 +134,11 @@ export function NoMercyPowerDock({
   onSelectPower,
   onCancelTarget,
 }: NoMercyPowerDockProps) {
-  const held = noMercyState.heldPowers[actorColor] || [];
-  const frozen = noMercyState.frozenTurns[actorColor] || 0;
-  const nitro = noMercyState.nitroBonus[actorColor] || 0;
-  const shields = noMercyState.shields[actorColor] || 0;
-  const dodges = noMercyState.dodges[actorColor] || 0;
+  const held = noMercyState?.heldPowers?.[actorColor] || [];
+  const frozen = noMercyState?.frozenTurns?.[actorColor] || 0;
+  const nitro = noMercyState?.nitroBonus?.[actorColor] || 0;
+  const shields = noMercyState?.shields?.[actorColor] || 0;
+  const dodges = noMercyState?.dodges?.[actorColor] || 0;
 
   const [inspectedPowerId, setInspectedPowerId] = useState<NoMercyPowerId | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -148,18 +148,21 @@ export function NoMercyPowerDock({
   const longPressTriggeredRef = useRef(false);
 
   useEffect(() => {
-    if (noMercyState.variant !== 'chase_leader' || noMercyState.leaderPhaseActive) return;
+    if (noMercyState?.variant !== 'chase_leader' || noMercyState?.leaderPhaseActive) return;
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [noMercyState.variant, noMercyState.leaderPhaseActive]);
+  }, [noMercyState?.variant, noMercyState?.leaderPhaseActive]);
 
-  const remainingMs = Math.max(0, noMercyState.startedAtMs + noMercyState.chaseDurationMs - nowMs);
+  const remainingMs = Math.max(
+    0,
+    (noMercyState?.startedAtMs || 0) + (noMercyState?.chaseDurationMs || 0) - nowMs
+  );
   const mins = Math.floor(remainingMs / 60000);
   const secs = Math.floor((remainingMs % 60000) / 1000);
   const countdownText = `${mins}:${secs.toString().padStart(2, '0')}`;
 
-  const aliveCount = seats.filter((s) => !s.forfeited && !noMercyState.eliminated[s.color]).length;
-  const isReversed = noMercyState.turnDirection === -1;
+  const aliveCount = seats.filter((s) => !s.forfeited && !noMercyState?.eliminated?.[s.color]).length;
+  const isReversed = noMercyState?.turnDirection === -1;
 
   const allPowerDefs = useMemo(
     () => ALL_NO_MERCY_POWER_IDS.map((id) => getNoMercyPowerDef(id)),
@@ -191,7 +194,7 @@ export function NoMercyPowerDock({
     const enemySteps: number[] = [];
     if (tokens) {
       (['red', 'green', 'yellow', 'blue'] as PlayerColor[]).forEach((c) => {
-        if (c === actorColor || noMercyState.eliminated[c]) return;
+        if (c === actorColor || noMercyState?.eliminated?.[c]) return;
         (tokens[c] || []).forEach((s) => {
           if (s >= 0 && s <= 50) enemySteps.push(s);
         });
@@ -215,7 +218,7 @@ export function NoMercyPowerDock({
       return 'nitro_boost';
     }
     return null;
-  }, [canCastNow, held, frozen, tokens, actorColor, noMercyState.eliminated, nitro, shields, dodges]);
+  }, [canCastNow, held, frozen, tokens, actorColor, noMercyState?.eliminated, nitro, shields, dodges]);
 
   const startLongPress = (powerId: NoMercyPowerId) => {
     longPressTriggeredRef.current = false;

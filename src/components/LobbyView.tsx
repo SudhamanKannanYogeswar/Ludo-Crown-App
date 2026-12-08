@@ -67,6 +67,8 @@ import {
   NoMercyVariant,
   RoomDoc,
 } from '../types';
+import { NO_MERCY_DAILY_MISSIONS } from '../services/noMercyMissionsService';
+import { LobbyVisualV2 } from './LobbyVisualV2';
 import { NoMercyPowerIcon } from './NoMercyPowerHud';
 import { PinSkinEmblem } from './PinSkinEmblem';
 
@@ -91,31 +93,44 @@ function getVariantBadgeStyle(variant: NoMercyVariant): {
   icon: React.ReactNode;
   iconBg: string;
   selectedCard: string;
+  idleCard: string;
 } {
   switch (variant) {
     case 'classic_chaos':
       return {
         icon: <Zap className="h-4 w-4 text-[#111827] fill-[#111827]" />,
         iconBg: 'bg-gradient-to-b from-[#FFF066] to-[#FACC15]',
-        selectedCard: 'bg-[#FEF9C3] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        selectedCard:
+          'bg-gradient-to-b from-[#FEF08A] to-[#FDE047] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        idleCard:
+          'bg-[#FFFDF0] border-2 border-[#FDE047] hover:border-[#111827]',
       };
     case 'custom_draft':
       return {
         icon: <SlidersHorizontal className="h-4 w-4 text-white" />,
         iconBg: 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8]',
-        selectedCard: 'bg-[#DBEAFE] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        selectedCard:
+          'bg-gradient-to-b from-[#DBEAFE] to-[#93C5FD] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        idleCard:
+          'bg-[#F0F9FF] border-2 border-[#93C5FD] hover:border-[#111827]',
       };
     case 'battle_royale':
       return {
         icon: <Skull className="h-4 w-4 text-white" />,
         iconBg: 'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48]',
-        selectedCard: 'bg-[#FFE4E6] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        selectedCard:
+          'bg-gradient-to-b from-[#FFE4E6] to-[#FDA4AF] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        idleCard:
+          'bg-[#FFF1F2] border-2 border-[#FDA4AF] hover:border-[#111827]',
       };
     case 'chase_leader':
       return {
         icon: <Crown className="h-4 w-4 text-white" />,
         iconBg: 'bg-gradient-to-b from-[#34F59F] to-[#059669]',
-        selectedCard: 'bg-[#DCFCE7] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        selectedCard:
+          'bg-gradient-to-b from-[#D1FAE5] to-[#6EE7B7] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+        idleCard:
+          'bg-[#ECFDF5] border-2 border-[#6EE7B7] hover:border-[#111827]',
       };
   }
 }
@@ -145,6 +160,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     resumeOfflineMatch,
     clearOfflineGameSnapshot,
     claimDailyStreak,
+    noMercyMissions,
     triggerRewardedAd,
     signingIn,
     signInWithGoogle,
@@ -162,7 +178,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     clearPendingDeepLinkRoom,
   } = useApp();
 
-  const [mode, setMode] = useState<GameMode>('quick');
+  const [mode, setMode] = useState<GameMode>('classic');
   const [playerCount, setPlayerCount] = useState<2 | 3 | 4>(4);
   const [stake, setStake] = useState<100 | 250 | 500>(100);
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('tactical');
@@ -180,7 +196,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   const [noMercyDeckModalOpen, setNoMercyDeckModalOpen] = useState(false);
   const [socialTablesModalOpen, setSocialTablesModalOpen] = useState(false);
   const [passPlayCount, setPassPlayCount] = useState<2 | 3 | 4>(4);
-  const [passPlayMode, setPassPlayMode] = useState<GameMode>('quick');
+  const [passPlayMode, setPassPlayMode] = useState<GameMode>('classic');
   const [passPlayNames, setPassPlayNames] = useState<string[]>([
     '',
     'Player 2',
@@ -278,6 +294,15 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
 
   const today = getTodayDateString();
   const dailyChestReady = wallet.lastDailyClaimDate !== today;
+  const hasClaimableNoMercyMission = useMemo(
+    () =>
+      NO_MERCY_DAILY_MISSIONS.some(
+        (m) =>
+          !noMercyMissions.claimedIds.includes(m.id) &&
+          (noMercyMissions.progress[m.metric] || 0) >= m.target
+      ),
+    [noMercyMissions]
+  );
 
   const profileLookup = useMemo(() => {
     const map = new Map<string, (typeof leaderboard)[number]>();
@@ -801,12 +826,63 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
           {/* LEFT / PRIMARY COLUMN (7 cols on desktop) */}
           <div className="lg:col-span-7 space-y-3.5 sm:space-y-5">
+            {FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL ? (
+              <LobbyVisualV2
+                isNoMercyTab={isNoMercyTab}
+                busyAction={busyAction}
+                mode={mode}
+                playerCount={playerCount}
+                setPlayerCount={setPlayerCount}
+                stake={stake}
+                aiDifficulty={aiDifficulty}
+                noMercyConfig={noMercyConfig}
+                setNoMercyConfig={setNoMercyConfig}
+                onSelectVariant={handleSelectVariant}
+                onQuickOnlineMode={handleQuickOnlineMode}
+                onCreatePrivate={handleCreatePrivate}
+                onOpenJoinModal={() => setJoinModalOpen(true)}
+                onOpenOptionsModal={() => setOptionsModalOpen(true)}
+                onOpenRandomMatchModal={() => setRandomMatchModalOpen(true)}
+                onOpenPassPlay={handleOpenPassPlay}
+                onOpenNoMercyDeckModal={() => setNoMercyDeckModalOpen(true)}
+                onOpenSocialTablesModal={() => setSocialTablesModalOpen(true)}
+                onLaunchOfflineBots={(withNoMercy) =>
+                  launchOfflinePractice({
+                    mode,
+                    playerCount,
+                    difficulty: aiDifficulty,
+                    ...(withNoMercy ? { noMercy: noMercyConfig } : {}),
+                  })
+                }
+                onOpenWheel={onOpenWheel}
+                onClaimOrOpenRewards={() =>
+                  dailyChestReady ? claimDailyStreak() : setActiveTab('rewards')
+                }
+                onOpenCups={() => setActiveTab('tournaments')}
+                onOpenAtelier={() => {
+                  setAtelierSection('pins_fx');
+                  setActiveTab('atelier');
+                }}
+                onClaimFreeCoinsAd={() =>
+                  triggerRewardedAd('daily_bonus_coins', () => {
+                    showToast('+250 Coins credited!', 'success');
+                  })
+                }
+                dailyChestReady={dailyChestReady}
+                freeTournamentTickets={wallet.freeTournamentTickets}
+                onlineFriendsCount={onlineFriendsCount}
+                openRoomsCount={openRooms.length}
+                equippedBoardThemeId={profile.boardTheme}
+                hasClaimableNoMercyMission={hasClaimableNoMercyMission}
+              />
+            ) : (
+              <>
             {isNoMercyTab ? (
               /* ==============================================================
                  NO MERCY ARENA HUB — BRIGHT CLASSIC LUDO LIGHT THEME
                  Clean, simplified single-screen layout with zero clutter
                  ============================================================== */
-              <section className="studio-card rounded-3xl p-3 sm:p-4 space-y-2.5 sm:space-y-3 text-[#111827] animate-pop-in">
+              <section className="relative studio-card rounded-3xl p-3 sm:p-4 space-y-2.5 sm:space-y-3 text-[#111827] animate-pop-in">
                 {/* Clean Illustrated Hero Banner */}
                 <div className="relative rounded-2xl overflow-hidden border-2 border-[#111827] bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15] h-[84px] sm:h-[124px] shadow-[inset_0_2px_0_rgba(255,255,255,0.5)]">
                   <img
@@ -921,10 +997,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                           key={meta.id}
                           type="button"
                           onClick={() => handleSelectVariant(meta.id)}
-                          className={`group rounded-2xl p-2 text-left transition-all cursor-pointer flex items-center gap-2.5 min-h-[54px] ${
-                            selected
-                              ? badgeStyle.selectedCard
-                              : 'bg-[#F8FAFC] border-2 border-[#CBD5E1] hover:border-[#111827]'
+                          className={`group rounded-2xl p-2 text-left transition-all cursor-pointer flex items-center gap-2.5 min-h-[54px] touch-manipulation ${
+                            selected ? badgeStyle.selectedCard : badgeStyle.idleCard
                           }`}
                         >
                           <div className="relative w-10 h-10 rounded-xl border-2 border-[#111827] overflow-hidden shrink-0 shadow-xs bg-[#0f172a]">
@@ -1071,9 +1145,9 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                  ============================================================== */
               <>
                 {/* TOP HERO CARD: Vivid Animated AAA Game Showcase + Play with friends */}
-                <section className="studio-card rounded-3xl p-3.5 sm:p-5 space-y-3 sm:space-y-4">
+                <section className="relative studio-card rounded-3xl p-3 sm:p-4 space-y-2.5 sm:space-y-3">
                   {/* Illustrated Board Showcase (~Top 1/3rd on Mobile) with Animated Graphic Overlays */}
-                  <div className="relative rounded-2xl overflow-hidden border-2 border-[#111827] bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15] h-[19dvh] min-h-[136px] max-h-[212px] shadow-[inset_0_2px_0_rgba(255,255,255,0.6)]">
+                  <div className="relative rounded-2xl overflow-hidden border-2 border-[#111827] bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15] h-[16dvh] min-h-[116px] max-h-[206px] shadow-[inset_0_2px_0_rgba(255,255,255,0.6)]">
                     <img
                       src={HERO_STUDIO_BOARD_IMAGE}
                       alt="Ludo Crown Festive Arcade Tabletop Board"
@@ -1195,29 +1269,20 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     </div>
                   </div>
 
-                  {/* Play with friends Heading + Private Pill */}
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <h1 className="font-display text-2xl font-extrabold text-[#111827] tracking-tight">
-                        Play with friends
-                      </h1>
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gradient-to-b from-[#DCFCE7] to-[#A7F3D0] border-2 border-[#059669] text-[11px] font-display font-extrabold text-[#065F46] shadow-xs">
-                        <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-                        Private
-                      </span>
-                    </div>
-                    <p className="text-sm text-[#475569] mt-1">
-                      Host a private 2 to 4 player table, invite your squad, or join by room code.
-                    </p>
+                  {/* Clean Play with friends Title (extra breathing room for mode cards below) */}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#111827] tracking-tight leading-none">
+                      Play with friends
+                    </h1>
                   </div>
 
                   {/* Primary Dual Buttons: Create room (Glossy Sky-Blue) + Join code (Sunburst Gold) */}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     <button
                       type="button"
                       disabled={busyAction !== null}
                       onClick={handleCreatePrivate}
-                      className="min-h-[48px] py-3 px-3 rounded-2xl game-btn-blue btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      className="min-h-[46px] sm:min-h-[48px] py-2.5 px-3 rounded-2xl game-btn-blue btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap touch-manipulation"
                     >
                       <PlusSquare className="w-4 h-4 shrink-0" />
                       <span>{busyAction === 'private' ? 'Creating...' : 'Create room'}</span>
@@ -1227,7 +1292,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => setJoinModalOpen(true)}
-                      className="min-h-[48px] py-3 px-3 rounded-2xl game-btn-gold btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      className="min-h-[46px] sm:min-h-[48px] py-2.5 px-3 rounded-2xl game-btn-gold btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap touch-manipulation"
                     >
                       <KeyRound className="w-4 h-4 shrink-0" />
                       <span>Join code</span>
@@ -1235,70 +1300,93 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                   </div>
                 </section>
 
-                {/* MORE WAYS TO PLAY: 3 Distinct Tactile Mode Cards (Single Balanced Row) */}
-                <section className="space-y-2.5 sm:space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h2 className="font-display text-base sm:text-lg font-extrabold text-[#111827]">
-                      More ways to play
-                    </h2>
-                    <span className="px-2.5 py-0.5 rounded-full bg-white/90 border border-[#CBD5E1] text-[11px] font-display font-extrabold text-[#1D4ED8]">
-                      3 modes
-                    </span>
-                  </div>
+                {/* MORE WAYS TO PLAY: Clean 1+2 Tactile Game Cards (Featured Online Banner + Side-by-Side Offline Row) */}
+                <section className="space-y-2.5">
+                  <h2 className="font-display text-base sm:text-lg font-extrabold text-[#111827] leading-tight">
+                    More ways to play
+                  </h2>
 
-                  <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                    <button
-                      type="button"
-                      disabled={busyAction !== null}
-                      onClick={() => setRandomMatchModalOpen(true)}
-                      className="group relative overflow-hidden rounded-3xl p-3 sm:p-3.5 text-center sm:text-left bg-gradient-to-b from-[#ECFFF6] via-[#D1FAE5] to-[#A7F3D0] border-2 border-[#111827] shadow-[0_4px_0_#111827,0_8px_16px_rgba(16,185,129,0.14)] hover:-translate-y-1 active:translate-y-0.5 transition-transform cursor-pointer disabled:opacity-60 flex flex-col items-center sm:items-start justify-between min-h-[114px] sm:min-h-[126px]"
-                    >
-                      <div className="relative w-12 h-12 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-[#10B981] animate-badge-bob">
+                  {/* Featured Full-Width Card: Classic Online */}
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setRandomMatchModalOpen(true)}
+                    className={`group relative overflow-hidden w-full rounded-2xl sm:rounded-3xl px-3 py-2.5 sm:px-4 sm:py-3 text-left border-2 border-[#111827] hover:-translate-y-0.5 active:translate-y-0.5 transition-transform cursor-pointer disabled:opacity-60 flex items-center justify-between gap-3 touch-manipulation ${
+                      FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
+                        ? 'bg-white shadow-[0_4px_0_#111827,0_8px_18px_rgba(15,23,42,0.07)]'
+                        : 'bg-gradient-to-r from-[#ECFDF5] via-[#D1FAE5] to-[#A7F3D0] shadow-[0_4px_0_#111827,0_8px_16px_rgba(16,185,129,0.14)]'
+                    }`}
+                  >
+                    {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-y-4 left-0 w-[56%] bg-gradient-to-r from-transparent via-[#10B981]/24 to-transparent animate-card-color-sheen"
+                        style={{ animationDelay: '0.4s' }}
+                      />
+                    )}
+                    <div className="relative z-10 flex items-center gap-3 min-w-0">
+                      <div className="relative w-12 h-12 sm:w-13 sm:h-13 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-[#10B981] shrink-0">
                         <img
                           src={MODE_DUEL1V1_IMAGE}
                           alt="Classic Online"
                           draggable={false}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover scale-[1.12] group-hover:scale-[1.22] transition-transform duration-200"
+                          className="w-full h-full object-cover scale-[1.12] group-hover:scale-[1.2] transition-transform duration-200"
                         />
                         <div
                           aria-hidden="true"
                           className="pointer-events-none absolute inset-x-0 top-0 h-1/3 bg-gradient-to-b from-white/45 to-transparent"
                         />
                       </div>
-                      <div className="mt-2.5 w-full">
-                        <div className="font-display text-xs sm:text-sm font-extrabold text-[#111827] leading-tight truncate">
+                      <div className="min-w-0">
+                        <div className="font-display text-sm sm:text-base font-black text-[#111827] leading-tight truncate">
                           {busyAction === 'random_online' ? 'Matching...' : 'Classic Online'}
                         </div>
-                        <div className="text-[10px] sm:text-[11px] font-bold text-[#047857] mt-0.5 truncate">
-                          Live players · 2P/3P/4P
+                        <div className="text-[11px] sm:text-xs font-bold text-[#059669] mt-0.5 truncate">
+                          Match with live players
                         </div>
                       </div>
-                    </button>
+                    </div>
 
+                    <span className="relative z-10 shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-xl game-btn-green font-display text-xs font-extrabold whitespace-nowrap">
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>Play</span>
+                    </span>
+                  </button>
+
+                  {/* Secondary 2-Column Horizontal Cards: Pass & Play + VS Computer */}
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     <button
                       type="button"
                       onClick={handleOpenPassPlay}
-                      className="group relative overflow-hidden rounded-3xl p-3 sm:p-3.5 text-center sm:text-left bg-gradient-to-b from-[#FFFDF0] via-[#FEF9C3] to-[#FDE047] border-2 border-[#111827] shadow-[0_4px_0_#111827,0_8px_16px_rgba(234,179,8,0.18)] hover:-translate-y-1 active:translate-y-0.5 transition-transform cursor-pointer flex flex-col items-center sm:items-start justify-between min-h-[114px] sm:min-h-[126px]"
+                      className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl p-2.5 sm:p-3 text-left border-2 border-[#111827] hover:-translate-y-0.5 active:translate-y-0.5 transition-transform cursor-pointer flex items-center gap-2.5 min-h-[68px] sm:min-h-[74px] touch-manipulation ${
+                        FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
+                          ? 'bg-white shadow-[0_4px_0_#111827,0_8px_18px_rgba(15,23,42,0.07)]'
+                          : 'bg-gradient-to-br from-[#FFFDF2] via-[#FEF9C3] to-[#FDE047] shadow-[0_4px_0_#111827,0_8px_16px_rgba(234,179,8,0.16)]'
+                      }`}
                     >
-                      <div
-                        className="relative w-12 h-12 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-gradient-to-b from-[#F59E0B] to-[#D97706] flex items-center justify-center animate-badge-bob"
-                        style={{ animationDelay: '0.45s' }}
-                      >
+                      {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -inset-y-4 left-0 w-[64%] bg-gradient-to-r from-transparent via-[#F59E0B]/24 to-transparent animate-card-color-sheen"
+                          style={{ animationDelay: '2.8s' }}
+                        />
+                      )}
+                      <div className="relative z-10 w-10 h-10 sm:w-12 sm:h-12 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-gradient-to-b from-[#F59E0B] to-[#D97706] shrink-0">
                         <img
                           src={MODE_PASSPLAY_IMAGE}
                           alt="Pass and Play"
                           draggable={false}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover scale-[1.14] group-hover:scale-[1.24] transition-transform duration-200"
+                          className="w-full h-full object-cover scale-[1.14] group-hover:scale-[1.22] transition-transform duration-200"
                         />
                         <div
                           aria-hidden="true"
                           className="pointer-events-none absolute inset-x-0 top-0 h-1/3 bg-gradient-to-b from-white/45 to-transparent"
                         />
                       </div>
-                      <div className="mt-2.5 w-full">
-                        <div className="font-display text-xs sm:text-sm font-extrabold text-[#111827] leading-tight truncate">
+                      <div className="relative z-10 min-w-0 flex-1">
+                        <div className="font-display text-xs sm:text-sm font-black text-[#111827] leading-tight truncate">
                           Pass &amp; Play
                         </div>
                         <div className="text-[10px] sm:text-[11px] font-bold text-[#B45309] mt-0.5 truncate">
@@ -1316,26 +1404,34 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                           difficulty: aiDifficulty,
                         })
                       }
-                      className="group relative overflow-hidden rounded-3xl p-3 sm:p-3.5 text-center sm:text-left bg-gradient-to-b from-[#EFF8FF] via-[#DBEAFE] to-[#BFDBFE] border-2 border-[#111827] shadow-[0_4px_0_#111827,0_8px_16px_rgba(37,99,235,0.14)] hover:-translate-y-1 active:translate-y-0.5 transition-transform cursor-pointer flex flex-col items-center sm:items-start justify-between min-h-[114px] sm:min-h-[126px]"
+                      className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl p-2.5 sm:p-3 text-left border-2 border-[#111827] hover:-translate-y-0.5 active:translate-y-0.5 transition-transform cursor-pointer flex items-center gap-2.5 min-h-[68px] sm:min-h-[74px] touch-manipulation ${
+                        FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
+                          ? 'bg-white shadow-[0_4px_0_#111827,0_8px_18px_rgba(15,23,42,0.07)]'
+                          : 'bg-gradient-to-br from-[#F0F9FF] via-[#DBEAFE] to-[#BFDBFE] shadow-[0_4px_0_#111827,0_8px_16px_rgba(37,99,235,0.14)]'
+                      }`}
                     >
-                      <div
-                        className="relative w-12 h-12 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-[#2563EB] animate-badge-bob"
-                        style={{ animationDelay: '0.9s' }}
-                      >
+                      {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -inset-y-4 left-0 w-[64%] bg-gradient-to-r from-transparent via-[#2563EB]/20 to-transparent animate-card-color-sheen"
+                          style={{ animationDelay: '5.2s' }}
+                        />
+                      )}
+                      <div className="relative z-10 w-10 h-10 sm:w-12 sm:h-12 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-[#2563EB] shrink-0">
                         <img
                           src={MODE_VSBOT_IMAGE}
                           alt="VS Computer"
                           draggable={false}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover scale-[1.15] group-hover:scale-[1.24] transition-transform duration-200"
+                          className="w-full h-full object-cover scale-[1.15] group-hover:scale-[1.22] transition-transform duration-200"
                         />
                         <div
                           aria-hidden="true"
                           className="pointer-events-none absolute inset-x-0 top-0 h-1/3 bg-gradient-to-b from-white/45 to-transparent"
                         />
                       </div>
-                      <div className="mt-2.5 w-full">
-                        <div className="font-display text-xs sm:text-sm font-extrabold text-[#111827] leading-tight truncate">
+                      <div className="relative z-10 min-w-0 flex-1">
+                        <div className="font-display text-xs sm:text-sm font-black text-[#111827] leading-tight truncate">
                           VS Computer
                         </div>
                         <div className="text-[10px] sm:text-[11px] font-bold text-[#1D4ED8] mt-0.5 truncate">
@@ -1353,16 +1449,27 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
               <button
                 type="button"
                 onClick={() => (dailyChestReady ? claimDailyStreak() : setActiveTab('rewards'))}
-                className={`${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center border-[#111827] shadow-[0_3px_0_#111827] text-[#111827] ${
-                  dailyChestReady
-                    ? 'bg-gradient-to-b from-[#FFF599] to-[#FDE047] animate-chest-wiggle'
-                    : 'bg-gradient-to-b from-[#FFFDF0] to-[#FEF9C3]'
+                className={`relative overflow-hidden ${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center border-[#111827] shadow-[0_3px_0_#111827] text-[#111827] ${
+                  FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
+                    ? dailyChestReady
+                      ? 'bg-white animate-chest-wiggle'
+                      : 'bg-white'
+                    : dailyChestReady
+                      ? 'bg-gradient-to-b from-[#FFF599] to-[#FDE047] animate-chest-wiggle'
+                      : 'bg-gradient-to-b from-[#FFFDF0] to-[#FEF9C3]'
                 }`}
               >
-                <div className={`${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FFE84D] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shadow-xs`}>
+                {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#F59E0B]/22 to-transparent animate-card-color-sheen"
+                    style={{ animationDelay: '1.1s' }}
+                  />
+                )}
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FFE84D] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shadow-xs`}>
                   <Gift className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                 </div>
-                <span className="mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
                   {dailyChestReady ? 'Claim Gift' : 'Daily Gift'}
                 </span>
               </button>
@@ -1370,12 +1477,23 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
               <button
                 type="button"
                 onClick={onOpenWheel}
-                className={`${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center bg-gradient-to-b from-[#FFF1F5] to-[#FFE4EC] border-[#111827] shadow-[0_3px_0_#111827] text-[#111827]`}
+                className={`relative overflow-hidden ${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center border-[#111827] shadow-[0_3px_0_#111827] text-[#111827] ${
+                  FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
+                    ? 'bg-white'
+                    : 'bg-gradient-to-b from-[#FFF1F5] to-[#FFE4EC]'
+                }`}
               >
-                <div className={`${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
+                {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#F43F5E]/20 to-transparent animate-card-color-sheen"
+                    style={{ animationDelay: '2.9s' }}
+                  />
+                )}
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
                   <Sparkles className="w-3 h-3 sm:w-3.5 sm:h-3.5 animate-wheel-spin-idle" />
                 </div>
-                <span className="mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
                   Lucky Spin
                 </span>
               </button>
@@ -1383,12 +1501,23 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
               <button
                 type="button"
                 onClick={() => setActiveTab('tournaments')}
-                className={`${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center bg-gradient-to-b from-[#EFF8FF] to-[#DBEAFE] border-[#111827] shadow-[0_3px_0_#111827] text-[#111827]`}
+                className={`relative overflow-hidden ${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center border-[#111827] shadow-[0_3px_0_#111827] text-[#111827] ${
+                  FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
+                    ? 'bg-white'
+                    : 'bg-gradient-to-b from-[#EFF8FF] to-[#DBEAFE]'
+                }`}
               >
-                <div className={`${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
+                {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#2563EB]/20 to-transparent animate-card-color-sheen"
+                    style={{ animationDelay: '4.7s' }}
+                  />
+                )}
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
                   <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5 animate-badge-bob" />
                 </div>
-                <span className="mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
                   Cups ({wallet.freeTournamentTickets})
                 </span>
               </button>
@@ -1400,16 +1529,29 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     showToast('+250 Coins credited!', 'success');
                   })
                 }
-                className={`${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center bg-gradient-to-b from-[#ECFFF6] to-[#CCFBF1] border-[#111827] shadow-[0_3px_0_#111827] text-[#111827]`}
+                className={`relative overflow-hidden ${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center border-[#111827] shadow-[0_3px_0_#111827] text-[#111827] ${
+                  FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
+                    ? 'bg-white'
+                    : 'bg-gradient-to-b from-[#ECFFF6] to-[#CCFBF1]'
+                }`}
               >
-                <div className={`${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#34F59F] to-[#059669] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
+                {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#10B981]/22 to-transparent animate-card-color-sheen"
+                    style={{ animationDelay: '6.3s' }}
+                  />
+                )}
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#34F59F] to-[#059669] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
                   <Coins className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                 </div>
-                <span className="mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
                   +250 Free
                 </span>
               </button>
             </section>
+              </>
+            )}
 
             {/* Phase 2: Seasonal Event Banner & Chibi Pin Showcase (Classic on all sizes, Desktop on No Mercy) */}
             {FEATURE_FLAGS.HERO_FX_PHASE_1 && FEATURE_FLAGS.SEASONAL_SHOWCASE_PHASE_2 && (
@@ -1506,7 +1648,13 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <h2 className="font-display text-lg font-extrabold text-[#111827]">
+                  <h2
+                    className={`font-display text-lg font-extrabold ${
+                      FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL
+                        ? 'text-white drop-shadow-[0_1.5px_1px_rgba(15,23,42,0.55)]'
+                        : 'text-[#111827]'
+                    }`}
+                  >
                     Friends
                   </h2>
                   <span
@@ -1523,7 +1671,11 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 <button
                   type="button"
                   onClick={() => setActiveTab('friends')}
-                  className="min-h-[36px] px-2 text-xs font-display font-extrabold text-[#1D4ED8] hover:underline cursor-pointer"
+                  className={`min-h-[36px] px-2 text-xs font-display font-extrabold hover:underline cursor-pointer ${
+                    FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL
+                      ? 'text-[#FEF08A] drop-shadow-[0_1px_1px_rgba(15,23,42,0.55)]'
+                      : 'text-[#1D4ED8]'
+                  }`}
                 >
                   See all
                 </button>
@@ -2255,7 +2407,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       key={m}
                       type="button"
                       onClick={() => setMode(m)}
-                      className={`min-h-[44px] py-2.5 rounded-xl font-display text-sm font-extrabold cursor-pointer ${
+                      className={`min-h-[48px] py-2 px-2 rounded-xl font-display text-sm font-extrabold cursor-pointer leading-tight ${
                         mode === m
                           ? 'game-btn-gold'
                           : isNoMercyTab
@@ -2263,7 +2415,10 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                             : 'bg-[#F8FAFC] border-2 border-[#CBD5E1] text-[#334155]'
                       }`}
                     >
-                      {m === 'classic' ? 'Classic Ludo' : 'Quick Match'}
+                      <div>{m === 'classic' ? 'Classic Ludo' : 'Quick Match'}</div>
+                      <div className="text-[10px] font-semibold opacity-75 mt-0.5">
+                        {m === 'classic' ? '4 pawns · Full race' : '2 pawns · 1 out fast'}
+                      </div>
                     </button>
                   ))}
                 </div>
@@ -2432,12 +2587,12 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     Rule set
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {(['quick', 'classic'] as GameMode[]).map((m) => (
+                    {(['classic', 'quick'] as GameMode[]).map((m) => (
                       <button
                         key={m}
                         type="button"
                         onClick={() => setPassPlayMode(m)}
-                        className={`min-h-[44px] py-2 rounded-xl font-display text-xs font-extrabold capitalize cursor-pointer ${
+                        className={`min-h-[48px] py-2 px-2 rounded-xl font-display text-xs font-extrabold cursor-pointer leading-tight ${
                           passPlayMode === m
                             ? 'game-btn-gold'
                             : isNoMercyTab
@@ -2445,7 +2600,10 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                               : 'bg-[#F8FAFC] border-2 border-[#CBD5E1] text-[#334155]'
                         }`}
                       >
-                        {m} rules
+                        <div>{m === 'classic' ? 'Classic Ludo' : 'Quick Match'}</div>
+                        <div className="text-[10px] font-semibold opacity-75 mt-0.5">
+                          {m === 'classic' ? '4 pawns · Full race' : '2 pawns · Fast'}
+                        </div>
                       </button>
                     ))}
                   </div>
@@ -2650,13 +2808,16 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                         key={m}
                         type="button"
                         onClick={() => setMode(m)}
-                        className={`min-h-[44px] py-2 rounded-xl font-display text-xs font-extrabold cursor-pointer ${
+                        className={`min-h-[48px] py-2 px-2 rounded-xl font-display text-xs font-extrabold cursor-pointer leading-tight ${
                           mode === m
                             ? 'game-btn-gold'
                             : 'bg-[#F8FAFC] border-2 border-[#CBD5E1] text-[#334155]'
                         }`}
                       >
-                        {m === 'classic' ? 'Classic Ludo' : 'Quick Match'}
+                        <div>{m === 'classic' ? 'Classic Ludo' : 'Quick Match'}</div>
+                        <div className="text-[10px] font-semibold opacity-75 mt-0.5">
+                          {m === 'classic' ? '4 pawns · Full race' : '2 pawns · Fast'}
+                        </div>
                       </button>
                     ))}
                   </div>

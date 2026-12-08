@@ -582,7 +582,7 @@ export async function createMultiplayerRoom(
       openPublic: options.visibility === 'public',
       playerUids: [profile.uid],
       seats: [hostSeat],
-      tokens: createInitialTokens(options.mode, activeColors),
+      tokens: createInitialTokens(noMercyClean ? 'classic' : options.mode, activeColors),
       turnIndex: 0,
       diceValue: 0,
       turnPhase: 'roll',
@@ -1040,7 +1040,10 @@ export async function startMultiplayerRoom(
 
         const boundedSeats = seats.slice(0, latestRoom.maxPlayers);
         const activeColors = boundedSeats.map((s) => s.color);
-        const initialTokens = createInitialTokens(latestRoom.mode, activeColors);
+        const initialTokens = createInitialTokens(
+          latestRoom.noMercy?.enabled ? 'classic' : latestRoom.mode,
+          activeColors
+        );
         const initialNoMercyState = latestRoom.noMercy?.enabled
           ? createInitialNoMercyState(latestRoom.noMercy, boundedSeats, initialTokens, nowMs)
           : undefined;
@@ -1206,6 +1209,13 @@ function sanitizeNoMercyStateForFirestore(state: NoMercyRoomState): Record<strin
   return out;
 }
 
+export interface ExpectedTurnState {
+  turnCount: number;
+  turnIndex: number;
+  turnPhase: 'roll' | 'move';
+  diceValue?: number;
+}
+
 export async function updateMultiplayerTurn(
   roomId: string,
   payload: {
@@ -1221,12 +1231,14 @@ export async function updateMultiplayerTurn(
     lastActionText: string;
     turnCount: number;
     noMercyState?: NoMercyRoomState;
+    expectedState?: ExpectedTurnState;
   }
 ): Promise<boolean> {
   const path = `rooms/${roomId}`;
   const incomingTurnCount = Math.max(0, Math.min(10000, Math.floor(payload.turnCount || 0)));
   const clampedTurnIndex = Math.max(0, Math.min(3, Math.floor(payload.turnIndex || 0)));
   const clampedDiceValue = Math.max(0, Math.min(6, Math.floor(payload.diceValue || 0)));
+  const expected = payload.expectedState;
   const baseUpdateBody: Record<string, unknown> = {
     tokens: payload.tokens,
     turnIndex: clampedTurnIndex,
@@ -1262,10 +1274,34 @@ export async function updateMultiplayerTurn(
           const snap = await tx.get(ref);
           if (!snap.exists()) return false;
           const current = snap.data() as Partial<RoomDoc>;
-          // Hard invariant: NEVER resurrect a finished room or accept a stale turn from a rejoining device!
+          // Hard invariant: NEVER resurrect a finished room or accept a stale turn from a rejoining/competing device!
           if (current.status !== 'playing') return false;
           const serverTurnCount = typeof current.turnCount === 'number' ? current.turnCount : 0;
+          const serverTurnIndex = typeof current.turnIndex === 'number' ? current.turnIndex : 0;
+          const serverTurnPhase = current.turnPhase === 'move' ? 'move' : 'roll';
+          const serverDiceValue = typeof current.diceValue === 'number' ? current.diceValue : 0;
+
           if (incomingTurnCount < serverTurnCount) return false;
+
+          if (expected) {
+            if (
+              serverTurnCount !== expected.turnCount ||
+              serverTurnIndex !== expected.turnIndex ||
+              serverTurnPhase !== expected.turnPhase ||
+              (expected.diceValue !== undefined && serverDiceValue !== expected.diceValue)
+            ) {
+              // Another client or a newer phase already advanced this turn — reject stale write cleanly!
+              return false;
+            }
+          } else if (
+            incomingTurnCount === serverTurnCount &&
+            serverTurnPhase === 'move' &&
+            payload.turnPhase === 'move' &&
+            serverDiceValue > 0
+          ) {
+            // Even without expectedState, never let a duplicate roll overwrite an already-rolled move phase!
+            return false;
+          }
 
           const updateBody: Record<string, unknown> = { ...baseUpdateBody };
           if (Array.isArray(payload.seats) && payload.seats.length > 0) {

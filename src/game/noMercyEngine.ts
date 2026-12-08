@@ -49,24 +49,34 @@ function emptyBoolRecord(defaultVal = false): Record<PlayerColor, boolean> {
 }
 
 export function cloneNoMercyState(state: NoMercyRoomState): NoMercyRoomState {
+  const held = state?.heldPowers || ({} as Partial<Record<PlayerColor, NoMercyPowerId[]>>);
   return {
     ...state,
-    mysteryTiles: [...state.mysteryTiles],
-    walls: state.walls.map((w) => ({ ...w })),
+    variant: state?.variant || 'classic_chaos',
+    turnDirection: state?.turnDirection === -1 ? -1 : 1,
+    mysteryTiles: Array.isArray(state?.mysteryTiles) ? [...state.mysteryTiles] : [],
+    walls: Array.isArray(state?.walls) ? state.walls.map((w) => ({ ...w })) : [],
     heldPowers: {
-      red: [...(state.heldPowers.red || [])],
-      green: [...(state.heldPowers.green || [])],
-      yellow: [...(state.heldPowers.yellow || [])],
-      blue: [...(state.heldPowers.blue || [])],
+      red: Array.isArray(held.red) ? [...held.red] : [],
+      green: Array.isArray(held.green) ? [...held.green] : [],
+      yellow: Array.isArray(held.yellow) ? [...held.yellow] : [],
+      blue: Array.isArray(held.blue) ? [...held.blue] : [],
     },
-    shields: { ...state.shields },
-    dodges: { ...state.dodges },
-    frozenTurns: { ...state.frozenTurns },
-    scores: { ...state.scores },
-    lives: { ...state.lives },
-    eliminated: { ...state.eliminated },
-    nitroBonus: { ...state.nitroBonus },
-    lastFx: state.lastFx ? { ...state.lastFx, trackIndices: [...state.lastFx.trackIndices] } : undefined,
+    shields: { ...emptyNumberRecord(0), ...(state?.shields || {}) },
+    dodges: { ...emptyNumberRecord(0), ...(state?.dodges || {}) },
+    frozenTurns: { ...emptyNumberRecord(0), ...(state?.frozenTurns || {}) },
+    scores: { ...emptyNumberRecord(0), ...(state?.scores || {}) },
+    lives: { ...emptyNumberRecord(0), ...(state?.lives || {}) },
+    eliminated: { ...emptyBoolRecord(false), ...(state?.eliminated || {}) },
+    nitroBonus: { ...emptyNumberRecord(0), ...(state?.nitroBonus || {}) },
+    lastFx: state?.lastFx
+      ? {
+          ...state.lastFx,
+          trackIndices: Array.isArray(state.lastFx.trackIndices)
+            ? [...state.lastFx.trackIndices]
+            : [],
+        }
+      : undefined,
   };
 }
 

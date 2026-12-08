@@ -213,6 +213,71 @@
   animation: shine-sweep 4.4s ease-in-out infinite;
 }
 
+/* Full-color 3D Glossy Arcade Game Tiles (V2 Visual Overhaul) */
+.arcade-tile-emerald {
+  background: linear-gradient(180deg, #34d399 0%, #10b981 46%, #047857 100%);
+  border: 2px solid #111827;
+  border-bottom: 5px solid #111827;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.48), 0 8px 18px rgba(4, 120, 87, 0.28);
+  transition: transform 130ms cubic-bezier(0.16, 1, 0.3, 1), filter 130ms ease;
+}
+.arcade-tile-emerald:hover:not(:disabled) {
+  filter: brightness(1.06) saturate(1.08);
+  transform: translateY(-2px);
+}
+.arcade-tile-emerald:active:not(:disabled) {
+  transform: translateY(2.5px);
+  border-bottom-width: 2px;
+}
+
+.arcade-tile-gold {
+  background: linear-gradient(180deg, #fef08a 0%, #facc15 48%, #f59e0b 100%);
+  border: 2px solid #111827;
+  border-bottom: 5px solid #111827;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.72), 0 8px 18px rgba(217, 119, 6, 0.26);
+  transition: transform 130ms cubic-bezier(0.16, 1, 0.3, 1), filter 130ms ease;
+}
+.arcade-tile-gold:hover:not(:disabled) {
+  filter: brightness(1.04) saturate(1.06);
+  transform: translateY(-2px);
+}
+.arcade-tile-gold:active:not(:disabled) {
+  transform: translateY(2.5px);
+  border-bottom-width: 2px;
+}
+
+.arcade-tile-cobalt {
+  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 48%, #1d4ed8 100%);
+  border: 2px solid #111827;
+  border-bottom: 5px solid #111827;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.48), 0 8px 18px rgba(29, 78, 216, 0.28);
+  transition: transform 130ms cubic-bezier(0.16, 1, 0.3, 1), filter 130ms ease;
+}
+.arcade-tile-cobalt:hover:not(:disabled) {
+  filter: brightness(1.06) saturate(1.08);
+  transform: translateY(-2px);
+}
+.arcade-tile-cobalt:active:not(:disabled) {
+  transform: translateY(2.5px);
+  border-bottom-width: 2px;
+}
+
+.arcade-tile-crimson {
+  background: linear-gradient(180deg, #fb7185 0%, #e11d48 50%, #be123c 100%);
+  border: 2px solid #111827;
+  border-bottom: 5px solid #111827;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.42), 0 8px 18px rgba(190, 18, 60, 0.28);
+  transition: transform 130ms cubic-bezier(0.16, 1, 0.3, 1), filter 130ms ease;
+}
+.arcade-tile-crimson:hover:not(:disabled) {
+  filter: brightness(1.06) saturate(1.08);
+  transform: translateY(-2px);
+}
+.arcade-tile-crimson:active:not(:disabled) {
+  transform: translateY(2.5px);
+  border-bottom-width: 2px;
+}
+
 /* ==========================================================================
    GPU Compositor-Only Game Animations & FX
    ========================================================================== */
@@ -832,7 +897,138 @@
   .animate-taunt-shiver,
   .animate-taunt-sweat-drop,
   .animate-taunt-hug,
+  .animate-dice-cascade,
+  .animate-sticker-peek-left,
+  .animate-sticker-peek-right,
   .btn-gloss-sheen::after {
     animation: none;
+  }
+}
+
+/* Gentle Falling Background Dice & Cartoon Stickers (GPU transform+opacity only) */
+@keyframes dice-cascade-fall {
+  0% {
+    transform: translate3d(0, -14vh, 0) rotate(0deg) scale(0.92);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--cascade-opacity, 0.45);
+  }
+  50% {
+    transform: translate3d(var(--cascade-sway, 16px), 48vh, 0) rotate(185deg) scale(1);
+    opacity: var(--cascade-opacity, 0.45);
+  }
+  90% {
+    opacity: var(--cascade-opacity, 0.42);
+  }
+  100% {
+    transform: translate3d(calc(var(--cascade-sway, 16px) * -0.6), 112vh, 0) rotate(360deg) scale(0.94);
+    opacity: 0;
+  }
+}
+
+.animate-dice-cascade {
+  animation-name: dice-cascade-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* Playful Edge Peek-a-Boo Cartoon Stickers */
+@keyframes sticker-peek-left {
+  0% {
+    transform: translate3d(-115%, 10px, 0) rotate(-14deg) scale(0.84);
+    opacity: 0;
+  }
+  16% {
+    transform: translate3d(0%, 0px, 0) rotate(6deg) scale(1.04);
+    opacity: 1;
+  }
+  28% {
+    transform: translate3d(2%, -3px, 0) rotate(-3deg) scale(1);
+    opacity: 1;
+  }
+  55% {
+    transform: translate3d(1%, -5px, 0) rotate(4deg) scale(1.02);
+    opacity: 1;
+  }
+  80% {
+    transform: translate3d(0%, 0px, 0) rotate(-2deg) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-115%, 12px, 0) rotate(-16deg) scale(0.84);
+    opacity: 0;
+  }
+}
+
+@keyframes sticker-peek-right {
+  0% {
+    transform: translate3d(115%, 10px, 0) rotate(14deg) scale(0.84);
+    opacity: 0;
+  }
+  16% {
+    transform: translate3d(0%, 0px, 0) rotate(-6deg) scale(1.04);
+    opacity: 1;
+  }
+  28% {
+    transform: translate3d(-2%, -3px, 0) rotate(3deg) scale(1);
+    opacity: 1;
+  }
+  55% {
+    transform: translate3d(-1%, -5px, 0) rotate(-4deg) scale(1.02);
+    opacity: 1;
+  }
+  80% {
+    transform: translate3d(0%, 0px, 0) rotate(2deg) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(115%, 12px, 0) rotate(16deg) scale(0.84);
+    opacity: 0;
+  }
+}
+
+.animate-sticker-peek-left {
+  animation: sticker-peek-left 3.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-sticker-peek-right {
+  animation: sticker-peek-right 3.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes card-color-sheen {
+  0% {
+    transform: translate3d(-160%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+  5% {
+    opacity: 1;
+  }
+  27% {
+    transform: translate3d(260%, 0, 0) skewX(-20deg);
+    opacity: 1;
+  }
+  33%,
+  100% {
+    transform: translate3d(260%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.animate-card-color-sheen {
+  animation: card-color-sheen 7.2s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-dice-cascade,
+  .animate-sticker-peek-left,
+  .animate-sticker-peek-right,
+  .animate-card-color-sheen {
+    animation: none;
+    display: none;
   }
 }

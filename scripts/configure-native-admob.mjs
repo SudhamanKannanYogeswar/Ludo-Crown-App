@@ -189,6 +189,9 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -197,9 +200,47 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private volatile boolean keepScreenOnRequested = false;
+    private boolean screenBridgeAttached = false;
+
+    private final class NativeScreenBridge {
+        @JavascriptInterface
+        public void setKeepScreenOn(final boolean keepOn) {
+            keepScreenOnRequested = keepOn;
+            applyKeepScreenOnFlag(keepOn);
+        }
+    }
+
+    private void applyKeepScreenOnFlag(final boolean keepOn) {
+        runOnUiThread(() -> {
+            Window window = getWindow();
+            if (window == null) return;
+            if (keepOn) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
+
+    private void attachScreenBridgeIfReady() {
+        if (screenBridgeAttached) return;
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                webView.addJavascriptInterface(new NativeScreenBridge(), "LudoNativeScreen");
+                screenBridgeAttached = true;
+            }
+        } catch (Exception ignored) {
+            // Keep app startup completely resilient
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        attachScreenBridgeIfReady();
 
         Window window = getWindow();
         window.setStatusBarColor(Color.WHITE);
@@ -230,12 +271,25 @@ public class MainActivity extends BridgeActivity {
             ViewCompat.requestApplyInsets(contentView);
         }
     }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        attachScreenBridgeIfReady();
+        applyKeepScreenOnFlag(keepScreenOnRequested);
+    }
+
+    @Override
+    public void onPause() {
+        applyKeepScreenOnFlag(false);
+        super.onPause();
+    }
 }
 `;
 
   fs.writeFileSync(mainActivityPath, mainActivitySource, 'utf8');
   console.log(
-    'Patched MainActivity.java with Android 15 WindowInsetsCompat system bar & navigation bar safe-area handling'
+    'Patched MainActivity.java with Android 15 WindowInsetsCompat safe-area handling & FLAG_KEEP_SCREEN_ON gameplay bridge'
   );
 }
 

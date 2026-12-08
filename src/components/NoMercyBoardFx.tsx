@@ -42,9 +42,11 @@ interface NoMercyBoardFxProps {
  * Thick ink outlines (#111827), crisp comic starbursts, space/retro motifs, and snappy auto-fade.
  */
 export function NoMercyBoardFx({ fx }: NoMercyBoardFxProps) {
-  const anchorTrack = fx.trackIndices[0] !== undefined ? getTrackCenter(fx.trackIndices[0]) : null;
+  if (!fx) return null;
+  const trackIndices = Array.isArray(fx.trackIndices) ? fx.trackIndices : [];
+  const anchorTrack = trackIndices[0] !== undefined ? getTrackCenter(trackIndices[0]) : null;
   const actorYard = YARD_CENTERS[fx.actorColor] || [300, 300];
-  const targetYard = fx.targetColor ? YARD_CENTERS[fx.targetColor] : actorYard;
+  const targetYard = fx.targetColor ? YARD_CENTERS[fx.targetColor] || actorYard : actorYard;
 
   const calloutX = anchorTrack
     ? Math.max(76, Math.min(524, anchorTrack[0]))
@@ -76,7 +78,7 @@ export function NoMercyBoardFx({ fx }: NoMercyBoardFxProps) {
             rx={12}
             fill="rgba(250, 204, 21, 0.14)"
           />
-          {fx.trackIndices.map((gIdx, idx) => {
+          {trackIndices.map((gIdx, idx) => {
             const pt = getTrackCenter(gIdx);
             if (!pt) return null;
             const [tx, ty] = pt;
@@ -227,7 +229,7 @@ export function NoMercyBoardFx({ fx }: NoMercyBoardFxProps) {
         return (
           <g>
             {/* Secondary Mini-Blasts on Adjacent Affected Tiles */}
-            {fx.trackIndices.slice(1).map((gIdx, idx) => {
+            {trackIndices.slice(1).map((gIdx, idx) => {
               const p = getTrackCenter(gIdx);
               if (!p) return null;
               return (
@@ -290,7 +292,7 @@ export function NoMercyBoardFx({ fx }: NoMercyBoardFxProps) {
       {/* 4. SHOCKWAVE -5 (KNOCKBACK) — Boomerang Arc + Kinetic Push Wave */}
       {fx.powerId === 'knockback_5' && anchorTrack && (() => {
         const [x1, y1] = anchorTrack;
-        const p2 = fx.trackIndices[1] !== undefined ? getTrackCenter(fx.trackIndices[1]) : null;
+        const p2 = trackIndices[1] !== undefined ? getTrackCenter(trackIndices[1]) : null;
         return (
           <g>
             {p2 && (
@@ -556,10 +558,10 @@ export function NoMercyBoardFx({ fx }: NoMercyBoardFxProps) {
 
       {/* 11. QUANTUM SWAP — Cute Space UFO + Tractor Beams Connecting Swapped Pins */}
       {fx.powerId === 'pin_swap' &&
-        fx.trackIndices.length >= 2 &&
+        trackIndices.length >= 2 &&
         (() => {
-          const p1 = getTrackCenter(fx.trackIndices[0]);
-          const p2 = getTrackCenter(fx.trackIndices[1]);
+          const p1 = getTrackCenter(trackIndices[0]);
+          const p2 = getTrackCenter(trackIndices[1]);
           if (!p1 || !p2) return null;
           const midX = (p1[0] + p2[0]) / 2;
           const midY = (p1[1] + p2[1]) / 2 - 26;

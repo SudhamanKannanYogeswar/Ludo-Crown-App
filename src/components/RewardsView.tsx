@@ -1,4 +1,4 @@
-import { Bell, BellRing, Check, Crown, Gem, Gift, LifeBuoy, Play, RotateCcw, Ticket } from 'lucide-react';
+import { Bell, BellRing, Check, Crown, Flame, Gem, Gift, LifeBuoy, Play, RotateCcw, Ticket } from 'lucide-react';
 import { MAX_REROLL_TOKENS, useApp } from '../contexts/AppContext';
 import {
   DAILY_CHALLENGES,
@@ -6,6 +6,7 @@ import {
   getTodayDateString,
 } from '../data/catalog';
 import { ADMOB_CONFIG } from '../services/adMobService';
+import { NO_MERCY_DAILY_MISSIONS } from '../services/noMercyMissionsService';
 import { AndroidAdMobGuideCard } from './AdMobOverlays';
 
 export function RewardsView() {
@@ -13,6 +14,8 @@ export function RewardsView() {
     wallet,
     claimDailyStreak,
     claimDailyChallenge,
+    noMercyMissions,
+    claimNoMercyMission,
     triggerRewardedAd,
     notificationPrefs,
     notificationPermission,
@@ -120,56 +123,123 @@ export function RewardsView() {
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Daily Quests */}
-        <section className="lg:col-span-7 studio-card rounded-3xl p-5 space-y-3">
-          <div className="font-display text-lg font-extrabold text-[#111827]">Daily Table Quests</div>
-          <div className="divide-y divide-[#E2E8F0]">
-            {DAILY_CHALLENGES.map((ch) => {
-              const progress = wallet.challengeProgress[ch.metric] || 0;
-              const clamped = Math.min(ch.target, progress);
-              const pct = Math.round((clamped / ch.target) * 100);
-              const isClaimed = wallet.claimedChallenges.includes(ch.id);
-              const canClaim = !isClaimed && progress >= ch.target;
+        {/* Daily Quests & No Mercy Missions */}
+        <div className="lg:col-span-7 space-y-5">
+          <section className="studio-card rounded-3xl p-5 space-y-3">
+            <div className="font-display text-lg font-extrabold text-[#111827]">Daily Table Quests</div>
+            <div className="divide-y divide-[#E2E8F0]">
+              {DAILY_CHALLENGES.map((ch) => {
+                const progress = wallet.challengeProgress[ch.metric] || 0;
+                const clamped = Math.min(ch.target, progress);
+                const pct = Math.round((clamped / ch.target) * 100);
+                const isClaimed = wallet.claimedChallenges.includes(ch.id);
+                const canClaim = !isClaimed && progress >= ch.target;
 
-              return (
-                <div key={ch.id} className="py-3.5 first:pt-1 last:pb-0 flex items-center justify-between gap-4">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-display text-sm font-extrabold text-[#111827]">{ch.title}</span>
-                      <span className="text-xs font-mono font-extrabold text-[#1D4ED8]">
-                        +{ch.rewardCoins} Coins · +{ch.rewardGems} Gems
-                      </span>
-                    </div>
-                    <p className="text-xs text-[#64748B] mt-0.5">{ch.description}</p>
-                    <div className="mt-2 flex items-center gap-2.5">
-                      <div className="flex-1 h-2.5 rounded-full bg-[#E2E8F0] overflow-hidden max-w-xs">
-                        <div className="h-full bg-[#10B981]" style={{ width: `${pct}%` }} />
+                return (
+                  <div key={ch.id} className="py-3.5 first:pt-1 last:pb-0 flex items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-display text-sm font-extrabold text-[#111827]">{ch.title}</span>
+                        <span className="text-xs font-mono font-extrabold text-[#1D4ED8]">
+                          +{ch.rewardCoins} Coins · +{ch.rewardGems} Gems
+                        </span>
                       </div>
-                      <span className="text-xs font-mono font-bold tabular-nums text-[#334155]">
-                        {clamped}/{ch.target}
-                      </span>
+                      <p className="text-xs text-[#64748B] mt-0.5">{ch.description}</p>
+                      <div className="mt-2 flex items-center gap-2.5">
+                        <div className="flex-1 h-2.5 rounded-full bg-[#E2E8F0] overflow-hidden max-w-xs">
+                          <div className="h-full bg-[#10B981]" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="text-xs font-mono font-bold tabular-nums text-[#334155]">
+                          {clamped}/{ch.target}
+                        </span>
+                      </div>
                     </div>
-                  </div>
 
-                  <button
-                    type="button"
-                    disabled={!canClaim}
-                    onClick={() => claimDailyChallenge(ch.id)}
-                    className={`px-4 py-2 rounded-xl font-display font-extrabold text-xs whitespace-nowrap ${
-                      isClaimed
-                        ? 'bg-[#DCFCE7] text-[#047857] border-2 border-[#10B981] cursor-default'
-                        : canClaim
-                          ? 'game-btn-gold cursor-pointer'
-                          : 'bg-[#F1F5F9] text-[#94A3B8] border border-[#CBD5E1] cursor-not-allowed'
-                    }`}
-                  >
-                    {isClaimed ? 'Done' : canClaim ? 'Claim' : 'Active'}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={!canClaim}
+                      onClick={() => claimDailyChallenge(ch.id)}
+                      className={`min-h-[40px] px-4 py-2 rounded-xl font-display font-extrabold text-xs whitespace-nowrap touch-manipulation ${
+                        isClaimed
+                          ? 'bg-[#DCFCE7] text-[#047857] border-2 border-[#10B981] cursor-default'
+                          : canClaim
+                            ? 'game-btn-gold cursor-pointer'
+                            : 'bg-[#F1F5F9] text-[#94A3B8] border border-[#CBD5E1] cursor-not-allowed'
+                      }`}
+                    >
+                      {isClaimed ? 'Done' : canClaim ? 'Claim' : 'Active'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="studio-card rounded-3xl p-5 space-y-3 border-[#FDA4AF]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Flame className="w-5 h-5 text-[#E11D48] fill-current shrink-0" />
+                <div className="font-display text-lg font-extrabold text-[#111827]">
+                  No Mercy Arena Missions
                 </div>
-              );
-            })}
-          </div>
-        </section>
+              </div>
+              <span className="text-[11px] font-mono font-extrabold uppercase tracking-wide text-[#BE123C]">
+                Resets Daily
+              </span>
+            </div>
+            <div className="divide-y divide-[#FFE4E6]">
+              {NO_MERCY_DAILY_MISSIONS.map((mission) => {
+                const progress = noMercyMissions.progress[mission.metric] || 0;
+                const clamped = Math.min(mission.target, progress);
+                const pct = Math.round((clamped / mission.target) * 100);
+                const isClaimed = noMercyMissions.claimedIds.includes(mission.id);
+                const canClaim = !isClaimed && progress >= mission.target;
+
+                return (
+                  <div
+                    key={mission.id}
+                    className="py-3.5 first:pt-1 last:pb-0 flex items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-display text-sm font-extrabold text-[#111827]">
+                          {mission.title}
+                        </span>
+                        <span className="text-xs font-mono font-extrabold text-[#BE123C]">
+                          +{mission.rewardCoins} Coins · +{mission.rewardGems} Gems
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#64748B] mt-0.5">{mission.description}</p>
+                      <div className="mt-2 flex items-center gap-2.5">
+                        <div className="flex-1 h-2.5 rounded-full bg-[#FFE4E6] overflow-hidden max-w-xs">
+                          <div className="h-full bg-[#E11D48]" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="text-xs font-mono font-bold tabular-nums text-[#334155]">
+                          {clamped}/{mission.target}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!canClaim}
+                      onClick={() => claimNoMercyMission(mission.id)}
+                      className={`min-h-[40px] px-4 py-2 rounded-xl font-display font-extrabold text-xs whitespace-nowrap touch-manipulation ${
+                        isClaimed
+                          ? 'bg-[#DCFCE7] text-[#047857] border-2 border-[#10B981] cursor-default'
+                          : canClaim
+                            ? 'game-btn-gold cursor-pointer'
+                            : 'bg-[#F1F5F9] text-[#94A3B8] border border-[#CBD5E1] cursor-not-allowed'
+                      }`}
+                    >
+                      {isClaimed ? 'Done' : canClaim ? 'Claim' : 'Active'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
 
         {/* Opt-In Rewarded Ad Vault */}
         <section className="lg:col-span-5 studio-card rounded-3xl p-5 space-y-4">

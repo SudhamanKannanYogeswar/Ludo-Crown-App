@@ -1653,7 +1653,7 @@ export const LudoBoard = React.memo(function LudoBoard({
             {/* No Mercy Mystery Boxes (? Crates), Barricade Walls & Track Targeting Layer */}
             {noMercyState && (
               <g>
-                {noMercyState.mysteryTiles.map((tIdx) => {
+                {(Array.isArray(noMercyState.mysteryTiles) ? noMercyState.mysteryTiles : []).map((tIdx) => {
                   const coord = MAIN_TRACK[tIdx];
                   if (!coord) return null;
                   const cx = (coord[1] + 0.5) * CELL;
@@ -1699,12 +1699,13 @@ export const LudoBoard = React.memo(function LudoBoard({
                   );
                 })}
 
-                {noMercyState.walls.map((wall) => {
+                {(Array.isArray(noMercyState.walls) ? noMercyState.walls : []).map((wall) => {
+                  if (!wall) return null;
                   const coord = MAIN_TRACK[wall.trackIdx];
                   if (!coord) return null;
                   const cx = (coord[1] + 0.5) * CELL;
                   const cy = (coord[0] + 0.5) * CELL;
-                  const wallMeta = PLAYER_COLOR_META[wall.ownerColor];
+                  const wallMeta = PLAYER_COLOR_META[wall.ownerColor] || PLAYER_COLOR_META.red;
                   return (
                     <g
                       key={wall.id}
@@ -1817,13 +1818,13 @@ export const LudoBoard = React.memo(function LudoBoard({
               const isPinClickable = token.isMovable || isPowerTargetable;
 
               const tokenFrozen = Boolean(
-                noMercyState && (noMercyState.frozenTurns[token.color] || 0) > 0 && isOuterTrackPin
+                noMercyState && (noMercyState.frozenTurns?.[token.color] || 0) > 0 && isOuterTrackPin
               );
               const hasShieldBuff = Boolean(
-                noMercyState && (noMercyState.shields[token.color] || 0) > 0 && isOuterTrackPin
+                noMercyState && (noMercyState.shields?.[token.color] || 0) > 0 && isOuterTrackPin
               );
               const hasDodgeBuff = Boolean(
-                noMercyState && (noMercyState.dodges[token.color] || 0) > 0 && isOuterTrackPin
+                noMercyState && (noMercyState.dodges?.[token.color] || 0) > 0 && isOuterTrackPin
               );
 
               const ensureHandle = (): TokenDomHandle => {

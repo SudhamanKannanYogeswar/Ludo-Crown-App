@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BarChart3,
   Coins,
+  Flame,
   Gem,
   Gift,
   Home,
@@ -20,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdaptiveBannerAd, AdMobModalHost, AdPolicyModal } from './components/AdMobOverlays';
+import { FallingDiceBackdrop } from './components/AmbientPlayfulLayer';
 import { AnimatedGameBackdrop } from './components/AnimatedGameBackdrop';
 import { AtelierView } from './components/AtelierView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -31,10 +33,13 @@ import { MatchArena } from './components/MatchArena';
 import { PlayerAvatar } from './components/PlayerAvatar';
 import { OfflineIndicator } from './components/PWAControls';
 import { RewardsView } from './components/RewardsView';
+import { StoreRatingPrompt } from './components/StoreRatingPrompt';
 import { SuperUserPanel } from './components/SuperUserPanel';
 import { TournamentsView } from './components/TournamentsView';
+import { FEATURE_FLAGS } from './config/featureFlags';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { isCapacitorNativeApp } from './firebase';
+import { setGameplayScreenWakeLock } from './services/wakeLockService';
 import { ActiveTab } from './types';
 
 const MENU_TABS: { id: ActiveTab; label: string; icon: typeof Home }[] = [
@@ -54,6 +59,7 @@ function LudoCrownShell() {
     wallet,
     activeTab,
     setActiveTab,
+    arenaMode,
     soundMuted,
     toggleSoundMuted,
     backdropThemeId,
@@ -75,6 +81,8 @@ function LudoCrownShell() {
     toast,
     friendships,
     incomingInvites,
+    pendingStoreRatingPrompt,
+    dismissStoreRatingPrompt,
   } = useApp();
 
   const [wheelOpen, setWheelOpen] = useState(false);
@@ -86,6 +94,14 @@ function LudoCrownShell() {
   const promptedResumeRoomIdsRef = useRef<Set<string>>(new Set());
 
   const isPlaying = activeTab === 'play';
+
+  // Keep phone screen awake while playing or waiting inside a table so the device never auto-locks mid-match
+  useEffect(() => {
+    setGameplayScreenWakeLock(isPlaying);
+    return () => {
+      setGameplayScreenWakeLock(false);
+    };
+  }, [isPlaying]);
 
   useEffect(() => {
     if (!activeMatchConflict) return;
@@ -216,9 +232,22 @@ function LudoCrownShell() {
   ).length;
   const friendsBadgeCount = incomingInvites.length + pendingFriendRequests;
 
+  const isWaitingRoom = isPlaying && activeRoom?.status === 'waiting';
+  const isLiveMatchPlaying = isPlaying && !isWaitingRoom;
+
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-[#111827] transition-colors duration-300">
-      <AnimatedGameBackdrop backdropThemeId={backdropThemeId} paused={isPlaying} />
+      <AnimatedGameBackdrop
+        backdropThemeId={backdropThemeId}
+        noMercyMode={
+          FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL &&
+          !isPlaying &&
+          activeTab === 'lobby' &&
+          arenaMode === 'no_mercy'
+        }
+        paused={isLiveMatchPlaying}
+      />
+      <FallingDiceBackdrop paused={isLiveMatchPlaying} />
 
       {!isPlaying && (
         <div className="shrink-0 z-30">
@@ -232,11 +261,11 @@ function LudoCrownShell() {
 
       {!isPlaying && (
         <header className="shrink-0 z-30 bg-white/98 border-b-2 border-[#BAE6FD] shadow-[0_2px_10px_rgba(37,99,235,0.08)] text-[#111827]">
-          <div className="max-w-[1160px] mx-auto px-3 sm:px-6 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="max-w-[1160px] mx-auto px-2.5 sm:px-6 h-13 sm:h-14 flex items-center justify-between gap-1.5 sm:gap-4">
             <button
               type="button"
               onClick={() => setActiveTab('atelier')}
-              className="flex items-center gap-2 min-w-0 cursor-pointer group min-h-[42px]"
+              className="flex items-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer group min-h-[42px]"
               title="Customize Profile, Board & Account"
             >
               <PlayerAvatar
@@ -246,11 +275,26 @@ function LudoCrownShell() {
                 alt={profile.displayName}
               />
               <div className="text-left min-w-0">
-                <div className="font-display text-xs sm:text-sm font-extrabold truncate max-w-[96px] sm:max-w-[140px] text-[#111827] group-hover:text-[#2563EB] transition-colors leading-tight">
+                <div
+                  className={`font-display text-xs sm:text-sm font-extrabold truncate text-[#111827] group-hover:text-[#2563EB] transition-colors leading-tight ${
+                    FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL
+                      ? 'max-w-[78px] sm:max-w-[140px]'
+                      : 'max-w-[96px] sm:max-w-[140px]'
+                  }`}
+                >
                   {profile.displayName}
                 </div>
-                <div className="text-[10px] font-mono font-bold tabular-nums leading-none mt-0.5 text-[#2563EB]">
-                  LV.{profile.level} · {profile.elo} pts
+                <div className="text-[10px] font-mono font-bold tabular-nums leading-none mt-0.5 text-[#2563EB] flex items-center gap-1 whitespace-nowrap">
+                  <span>LV.{profile.level} · {profile.elo} pts</span>
+                  {profile.winStreak >= 2 && (
+                    <span
+                      className="inline-flex items-center gap-0.5 text-[#EA580C] font-black"
+                      title={`${profile.winStreak}-win streak`}
+                    >
+                      · <Flame className="w-2.5 h-2.5 fill-current" />
+                      {profile.winStreak}
+                    </span>
+                  )}
                 </div>
               </div>
             </button>
@@ -286,11 +330,13 @@ function LudoCrownShell() {
               })}
             </nav>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('rewards')}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#FFF066] to-[#FACC15] border-2 border-[#111827] shadow-[0_2px_0_#111827] text-[11px] sm:text-xs font-mono font-extrabold tabular-nums text-[#111827] cursor-pointer hover:brightness-105 transition-all"
+                className={`flex items-center gap-1 rounded-xl bg-gradient-to-b from-[#FFF066] to-[#FACC15] border-2 border-[#111827] shadow-[0_2px_0_#111827] text-[11px] sm:text-xs font-mono font-extrabold tabular-nums text-[#111827] cursor-pointer hover:brightness-105 transition-all ${
+                  FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL ? 'px-2 sm:px-2.5 py-1 sm:py-1.5' : 'px-2.5 py-1.5'
+                }`}
                 title="Open Rewards & Coin Refill"
               >
                 <Coins className="w-3.5 h-3.5 shrink-0 text-[#B45309]" />
@@ -300,7 +346,11 @@ function LudoCrownShell() {
               <button
                 type="button"
                 onClick={() => setActiveTab('atelier')}
-                className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#FFE4EC] to-[#FDA4AF] border-2 border-[#111827] shadow-[0_2px_0_#111827] text-xs font-mono font-extrabold tabular-nums text-[#111827] cursor-pointer hover:brightness-105 transition-all"
+                className={`${
+                  FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL
+                    ? 'flex px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs'
+                    : 'hidden sm:flex px-2.5 py-1.5 text-xs'
+                } items-center gap-1 rounded-xl bg-gradient-to-b from-[#FFE4EC] to-[#FDA4AF] border-2 border-[#111827] shadow-[0_2px_0_#111827] font-mono font-extrabold tabular-nums text-[#111827] cursor-pointer hover:brightness-105 transition-all`}
                 title="Open Atelier & Cosmetic Shop"
               >
                 <Gem className="w-3.5 h-3.5 text-[#E11D48] shrink-0" />
@@ -411,6 +461,7 @@ function LudoCrownShell() {
 
       <main className="relative flex-1 min-h-0 w-full overflow-y-auto no-scrollbar">
         <ErrorBoundary
+          autoRecover
           resetKey={activeTab}
           onReset={() => {
             cancelRoomConnection();
@@ -701,6 +752,18 @@ function LudoCrownShell() {
           </div>,
           document.body
         )}
+
+      <StoreRatingPrompt
+        open={
+          pendingStoreRatingPrompt &&
+          activeTab === 'lobby' &&
+          !isPlaying &&
+          !activeMatchConflict &&
+          !resumePromptRoom
+        }
+        totalWins={profile.wins}
+        onClose={dismissStoreRatingPrompt}
+      />
     </div>
   );
 }

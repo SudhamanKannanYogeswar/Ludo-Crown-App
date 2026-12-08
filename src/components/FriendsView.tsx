@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -21,17 +21,19 @@ import {
 } from '../services/firestoreService';
 import { PlayerAvatar } from './PlayerAvatar';
 
+type FriendsSubTab = 'friends' | 'requests' | 'find';
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
   return name.slice(0, 2).toUpperCase() || 'PL';
 }
 
-const BADGE_COLORS = [
-  { bg: 'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48]', text: 'text-white' },
-  { bg: 'bg-gradient-to-b from-[#34F59F] to-[#059669]', text: 'text-white' },
-  { bg: 'bg-gradient-to-b from-[#FFF066] to-[#F59E0B]', text: 'text-[#111827]' },
-  { bg: 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8]', text: 'text-white' },
+const AVATAR_TONES = [
+  'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] text-white',
+  'bg-gradient-to-b from-[#34F59F] to-[#059669] text-white',
+  'bg-gradient-to-b from-[#FFF066] to-[#F59E0B] text-[#111827]',
+  'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] text-white',
 ];
 
 export function FriendsView() {
@@ -54,11 +56,15 @@ export function FriendsView() {
     showToast,
   } = useApp();
 
+  const [activeTab, setActiveTab] = useState<FriendsSubTab>('friends');
+  const [friendFilter, setFriendFilter] = useState('');
   const [query, setQuery] = useState('');
-  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [showAllDirectory, setShowAllDirectory] = useState(false);
   const [shuffleSeed, setShuffleSeed] = useState(() => Math.floor(Math.random() * 10_000));
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [copiedTag, setCopiedTag] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const myTag = formatPlayerTag(profile.uid, profile.displayName);
 
@@ -82,6 +88,8 @@ export function FriendsView() {
     () => friendships.filter((f) => f.status === 'pending' && f.requesterUid === profile.uid),
     [friendships, profile.uid]
   );
+
+  const totalRequestsCount = incomingFriendRequests.length + outgoingFriendRequests.length;
 
   const connectedUids = useMemo(() => {
     const set = new Set<string>([profile.uid]);
@@ -122,6 +130,14 @@ export function FriendsView() {
       });
   }, [acceptedFriends, profile.uid, profileLookup, presenceNowMs]);
 
+  const filteredFriends = useMemo(() => {
+    const q = friendFilter.trim().toLowerCase();
+    if (!q) return acceptedFriendsWithPresence;
+    return acceptedFriendsWithPresence.filter((entry) =>
+      entry.friendName.toLowerCase().includes(q)
+    );
+  }, [acceptedFriendsWithPresence, friendFilter]);
+
   const onlineFriendsCount = useMemo(
     () => acceptedFriendsWithPresence.filter((e) => e.presence.isOnline).length,
     [acceptedFriendsWithPresence]
@@ -141,7 +157,7 @@ export function FriendsView() {
     });
   }, [unconnectedPlayers, query]);
 
-  const randomSuggestions = useMemo(() => {
+  const suggestedPlayers = useMemo(() => {
     if (unconnectedPlayers.length === 0) return [];
     const copy = [...unconnectedPlayers];
     let s = shuffleSeed || 1;
@@ -150,13 +166,21 @@ export function FriendsView() {
       const j = s % (i + 1);
       [copy[i], copy[j]] = [copy[j], copy[i]];
     }
-    return copy.slice(0, 4);
+    return copy.slice(0, 6);
   }, [unconnectedPlayers, shuffleSeed]);
+
+  const visibleDiscoverList = query.trim()
+    ? discoverResults
+    : showAllDirectory
+      ? unconnectedPlayers
+      : suggestedPlayers;
 
   const handleCopyTag = async () => {
     try {
       await navigator.clipboard.writeText(myTag);
+      setCopiedTag(true);
       showToast(`Player tag ${myTag} copied!`, 'success');
+      window.setTimeout(() => setCopiedTag(false), 1800);
     } catch {
       showToast(`Your player tag is ${myTag}`, 'info');
     }
@@ -173,6 +197,7 @@ export function FriendsView() {
   };
 
   const handleShuffleRandom = () => {
+    setShowAllDirectory(false);
     setShuffleSeed((prev) => prev + 1 + Math.floor(Math.random() * 997));
   };
 
@@ -194,596 +219,648 @@ export function FriendsView() {
     }
   };
 
-  return (
-    <div className="max-w-[780px] mx-auto px-4 sm:px-6 py-5 pb-8 space-y-5">
-      {/* Header: Friends + Copyable Player Tag */}
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#111827] tracking-tight">
-            Friends
-          </h1>
-          <p className="text-xs text-[#475569] mt-0.5">
-            Add players and send instant table invites to join your room.
+  const handleJumpToFindPlayers = () => {
+    setActiveTab('find');
+    window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 60);
+  };
+
+  const renderFriendsListPanel = () => (
+    <section className="studio-card rounded-3xl overflow-hidden">
+      <div className="px-4 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="font-display text-base font-extrabold text-[#111827]">My Friends</h2>
+          <p className="text-xs text-[#64748B]">
+            {onlineFriendsCount} online · {acceptedFriendsWithPresence.length}{' '}
+            {acceptedFriendsWithPresence.length === 1 ? 'friend' : 'friends'}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleCopyTag}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-[#CBD5E1] hover:border-[#111827] text-xs font-mono font-bold text-[#334155] cursor-pointer transition-colors shadow-xs"
-          title="Copy your Player Tag"
-        >
-          <span>Tag: {myTag}</span>
-          <Copy className="w-3.5 h-3.5 text-[#1D4ED8]" />
-        </button>
-      </div>
-
-      {/* Search Bar + Always-Visible Browse Signed-In Players CTA */}
-      <div className="space-y-2.5">
-        <div className="flex items-center gap-2.5">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        {acceptedFriendsWithPresence.length > 5 && (
+          <div className="relative w-40 sm:w-48">
+            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              value={query}
-              onFocus={() => setDirectoryOpen(true)}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name or #tag"
-              className="w-full pl-10 pr-9 py-2.5 rounded-2xl bg-white border-2 border-[#111827] text-sm font-medium text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25"
+              value={friendFilter}
+              onChange={(e) => setFriendFilter(e.target.value)}
+              placeholder="Filter friends"
+              className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] text-xs font-medium text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8]"
             />
-            {query && (
+            {friendFilter && (
               <button
                 type="button"
-                onClick={() => setQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#111827] cursor-pointer"
-                aria-label="Clear search"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (!isSignedIn) {
-                signInWithGoogle();
-                return;
-              }
-              setDirectoryOpen((v) => !v);
-              handleRefreshDirectory();
-            }}
-            className="h-[46px] px-4 rounded-2xl game-btn-gold inline-flex items-center justify-center gap-1.5 font-display font-extrabold text-xs cursor-pointer shrink-0"
-            aria-label="Browse signed-in players"
-            title="Browse all signed-in players"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>{directoryOpen ? 'Hide Players' : 'Browse Signed-In Players'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Sign-in Prompt if Guest */}
-      {!isSignedIn && (
-        <div className="studio-card rounded-3xl p-5 bg-[#EFF6FF] flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-center sm:text-left">
-            <h2 className="font-display text-base font-extrabold text-[#111827]">
-              Sign in to build your Ludo squad
-            </h2>
-            <p className="text-xs text-[#475569] mt-1">
-              Add friends by name or #tag, discover random players, and receive live table invites.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={signInWithGoogle}
-            className="px-5 py-2.5 rounded-2xl font-display font-extrabold text-xs game-btn-blue cursor-pointer shrink-0 disabled:opacity-60"
-          >
-            {signingIn ? 'Signing in...' : 'Sign In with Google'}
-          </button>
-        </div>
-      )}
-
-      {/* Search / Full Signed-In Player Directory Panel */}
-      {isSignedIn && (query.trim().length > 0 || directoryOpen) && (
-        <section className="studio-card-sm rounded-3xl p-4 space-y-2.5 animate-pop-in">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-display text-xs font-extrabold uppercase tracking-wide text-[#475569]">
-              {query.trim()
-                ? `Matching Players (${discoverResults.length})`
-                : `Signed-In Players (${discoverResults.length})`}
-            </span>
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleRefreshDirectory}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8] hover:underline cursor-pointer"
-              >
-                <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
-                Refresh
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDirectoryOpen(false);
-                  setQuery('');
-                }}
-                className="p-1 text-[#64748B] hover:text-[#111827] cursor-pointer"
-                aria-label="Hide player directory"
+                onClick={() => setFriendFilter('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#111827] cursor-pointer"
+                aria-label="Clear friend filter"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
-            </div>
-          </div>
-
-          {discoverResults.length === 0 ? (
-            <p className="text-xs text-[#64748B] py-2 text-center">
-              No matching signed-in players found. Share your tag <strong>{myTag}</strong> so friends can add you!
-            </p>
-          ) : (
-            <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
-              {discoverResults.map((p) => {
-                const pTag = formatPlayerTag(p.uid, p.displayName);
-                const pRate = p.gamesPlayed > 0 ? Math.round((p.wins / p.gamesPlayed) * 100) : 0;
-                return (
-                  <div
-                    key={p.uid}
-                    className="flex items-center justify-between gap-3 p-2.5 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1]"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <PlayerAvatar
-                        avatarId={p.avatarId}
-                        frameId={p.avatarFrame}
-                        size="xs"
-                        alt={p.displayName}
-                      />
-                      <div className="min-w-0">
-                        <div className="font-display text-sm font-extrabold text-[#111827] truncate">
-                          {p.displayName}
-                        </div>
-                        <div className="text-[11px] font-mono text-[#64748B] truncate">
-                          {pTag} · {p.elo} pts · {pRate}% win
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busyUid === p.uid}
-                      onClick={() => handleAddPlayer(p)}
-                      className="px-3.5 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-blue cursor-pointer disabled:opacity-60 shrink-0"
-                    >
-                      {busyUid === p.uid ? 'Adding...' : '+ Add'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Discover Random Players Card — Always Available (Even After Adding Friends!) */}
-      {isSignedIn && randomSuggestions.length > 0 && !directoryOpen && !query.trim() && (
-        <section className="studio-card-sm rounded-3xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#111827]">
-                Discover Random Players
-              </h2>
-              <p className="text-[11px] text-[#64748B]">
-                Add active signed-in players or shuffle for fresh picks.
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleShuffleRandom}
-                className="px-3 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-white inline-flex items-center gap-1 cursor-pointer"
-                title="Shuffle random players"
-              >
-                <Shuffle className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                <span>Shuffle</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDirectoryOpen(true);
-                  handleRefreshDirectory();
-                }}
-                className="px-3 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-gold cursor-pointer"
-              >
-                All ({unconnectedPlayers.length})
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {randomSuggestions.map((p) => {
-              const pRate = p.gamesPlayed > 0 ? Math.round((p.wins / p.gamesPlayed) * 100) : 0;
-              return (
-                <div
-                  key={p.uid}
-                  className="flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1]"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <PlayerAvatar
-                      avatarId={p.avatarId}
-                      frameId={p.avatarFrame}
-                      size="xs"
-                      alt={p.displayName}
-                    />
-                    <div className="min-w-0">
-                      <div className="font-display text-xs sm:text-sm font-extrabold text-[#111827] truncate">
-                        {p.displayName}
-                      </div>
-                      <div className="text-[10px] font-mono text-[#64748B] truncate">
-                        {p.elo} pts · {pRate}% win
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busyUid === p.uid}
-                    onClick={() => handleAddPlayer(p)}
-                    className="px-3 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-blue cursor-pointer disabled:opacity-60 shrink-0"
-                  >
-                    {busyUid === p.uid ? '...' : '+ Add'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Vivid Animated Illustrated Party Dice Tray Banner */}
-      <div className="studio-card rounded-3xl overflow-hidden bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15]">
-        <div className="relative h-36 sm:h-44 w-full overflow-hidden">
-          <img
-            src={FRIENDS_TABLE_STUDIO_IMAGE}
-            alt="Four cheering Ludo pawns celebrating around a glowing golden die"
-            draggable={false}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover object-center select-none animate-art-breathe"
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-[45%] opacity-30 mix-blend-soft-light animate-sun-spin"
-            style={{
-              background:
-                'repeating-conic-gradient(from 0deg, rgba(255,255,255,0.9) 0deg 14deg, transparent 14deg 28deg)',
-            }}
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 bg-gradient-to-r from-transparent via-white/50 to-transparent animate-shine-sweep"
-          />
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 36 36"
-            className="pointer-events-none absolute top-3 right-5 w-6 h-6 animate-sparkle"
-          >
-            <path
-              d="M18 2 L22 14 L34 18 L22 22 L18 34 L14 22 L2 18 L14 14 Z"
-              fill="#FFF066"
-              stroke="#111827"
-              strokeWidth="2"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <div className="absolute bottom-2.5 left-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-b from-[#FFF066] to-[#FACC15] border-2 border-[#111827] text-[11px] font-display font-extrabold text-[#111827] shadow-[0_3px_0_#111827]">
-            <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-            Real-Time Table Invites
-          </div>
-        </div>
-      </div>
-
-      {/* Live Table Invites Section */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <h2 className="font-display text-lg font-extrabold text-[#111827]">Table invites</h2>
-            {incomingInvites.length > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] text-white text-xs font-mono font-extrabold border border-[#111827]">
-                {incomingInvites.length}
-              </span>
             )}
           </div>
-          {incomingInvites.length > 0 && (
-            <span className="text-xs font-extrabold text-[#059669]">Live now</span>
-          )}
-        </div>
-
-        {incomingInvites.length === 0 ? (
-          <div className="studio-card-soft rounded-2xl px-4 py-3.5 text-xs text-[#475569] flex items-center justify-between gap-2">
-            <span>No incoming table invites right now.</span>
-            <span className="font-mono text-[11px] text-[#2563EB] font-extrabold">Instant push ready</span>
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            {incomingInvites.map((invite, idx) => {
-              const badgeStyle = BADGE_COLORS[idx % BADGE_COLORS.length];
-              const remainingMs = getInviteRemainingMs(invite, presenceNowMs);
-              return (
-                <div
-                  key={invite.id}
-                  className="rounded-3xl bg-gradient-to-r from-[#FFF066] via-[#FDE047] to-[#FEF08A] border-2 border-[#111827] shadow-[0_5px_0_#111827] px-4 py-3.5 flex items-center justify-between gap-3 animate-pop-in animate-pulse-glow-gold"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className={`w-11 h-11 rounded-full border-2 border-[#111827] ${badgeStyle.bg} ${badgeStyle.text} font-display font-black text-sm flex items-center justify-center shrink-0 shadow-xs`}
-                    >
-                      {getInitials(invite.fromName)}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-display text-sm sm:text-base font-extrabold text-[#111827] truncate">
-                          {invite.fromName} invited you
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-white/90 border border-[#111827] font-mono text-[10px] font-extrabold text-[#B45309] leading-none">
-                          Expires in {formatInviteCountdown(remainingMs)}
-                        </span>
-                      </div>
-                      <div className="font-mono text-xs text-[#334155] font-bold truncate">
-                        {invite.roomCode} · {invite.seatsCount}/{invite.maxPlayers} seats · {invite.mode}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => acceptRoomInvite(invite)}
-                      className="px-4 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-blue btn-gloss-sheen cursor-pointer"
-                    >
-                      Join
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => declineRoomInvite(invite.id)}
-                      className="p-2 rounded-xl bg-white border-2 border-[#111827] text-[#475569] hover:text-[#E11D48] cursor-pointer"
-                      aria-label="Decline table invite"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         )}
-      </section>
+      </div>
 
-      {/* Incoming Friend Requests */}
-      {incomingFriendRequests.length > 0 && (
-        <section className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <h2 className="font-display text-lg font-extrabold text-[#111827]">Friend requests</h2>
-            <span className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-[#1D4ED8] text-white text-xs font-mono font-extrabold border border-[#111827]">
-              {incomingFriendRequests.length}
-            </span>
+      {acceptedFriendsWithPresence.length === 0 ? (
+        <div className="p-7 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] border-2 border-[#111827] mx-auto flex items-center justify-center">
+            <Users className="w-5 h-5 text-[#1D4ED8]" />
           </div>
+          <div className="space-y-1">
+            <div className="font-display text-base font-extrabold text-[#111827]">
+              No friends added yet
+            </div>
+            <p className="text-xs text-[#64748B] max-w-xs mx-auto leading-relaxed">
+              Add players by name or #tag to see when they are online and invite them in one tap.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={handleJumpToFindPlayers}
+              className="min-h-[42px] px-4 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-blue inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Find Players</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyTag}
+              className="min-h-[42px] px-4 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-white inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedTag ? (
+                <Check className="w-3.5 h-3.5 text-[#059669]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-[#1D4ED8]" />
+              )}
+              <span>Copy Tag</span>
+            </button>
+          </div>
+        </div>
+      ) : filteredFriends.length === 0 ? (
+        <div className="p-6 text-center text-xs text-[#64748B]">
+          No friends matching &ldquo;{friendFilter}&rdquo;.
+        </div>
+      ) : (
+        <div className="divide-y divide-[#E2E8F0]">
+          {filteredFriends.map((entry, idx) => {
+            const { friendship, friendUid, friendName, friendProfile, presence } = entry;
+            const winRate =
+              friendProfile && friendProfile.gamesPlayed > 0
+                ? Math.round((friendProfile.wins / friendProfile.gamesPlayed) * 100)
+                : null;
+            const tone = AVATAR_TONES[idx % AVATAR_TONES.length];
+            const dotClass =
+              presence.status === 'online'
+                ? 'bg-[#10B981]'
+                : presence.status === 'in_match'
+                  ? 'bg-[#F59E0B]'
+                  : 'bg-[#94A3B8]';
 
-          <div className="space-y-2">
-            {incomingFriendRequests.map((req) => (
+            return (
               <div
-                key={req.id}
-                className="studio-card-sm rounded-2xl px-4 py-3 flex items-center justify-between gap-3"
+                key={friendship.id}
+                className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F8FAFC]/80 transition-colors"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <PlayerAvatar
-                    avatarId={req.requesterAvatarId}
-                    frameId="frame_brass"
-                    size="xs"
-                    alt={req.requesterName}
-                  />
+                  <div className="relative shrink-0">
+                    {friendProfile?.avatarId ? (
+                      <div className={presence.isOnline ? '' : 'opacity-70 grayscale-[25%]'}>
+                        <PlayerAvatar
+                          avatarId={friendProfile.avatarId}
+                          frameId={friendProfile.avatarFrame}
+                          size="xs"
+                          alt={friendName}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className={`w-10 h-10 rounded-full border-2 border-[#111827] ${tone} font-display font-black text-xs flex items-center justify-center ${
+                          presence.isOnline ? '' : 'opacity-65 grayscale-[30%]'
+                        }`}
+                      >
+                        {getInitials(friendName)}
+                      </div>
+                    )}
+                    <span
+                      className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ${dotClass} border-2 border-white`}
+                      title={presence.label}
+                    />
+                  </div>
+
                   <div className="min-w-0">
                     <div className="font-display text-sm font-extrabold text-[#111827] truncate">
-                      {req.requesterName}
+                      {friendName}
                     </div>
-                    <div className="text-xs text-[#64748B]">Wants to join your Ludo squad</div>
+                    <div className="text-xs text-[#64748B] truncate tabular-nums">
+                      <span
+                        className={
+                          presence.status === 'online'
+                            ? 'font-bold text-[#059669]'
+                            : presence.status === 'in_match'
+                              ? 'font-bold text-[#D97706]'
+                              : 'text-[#94A3B8]'
+                        }
+                      >
+                        {presence.label}
+                      </span>
+                      {winRate !== null ? ` · ${winRate}% win` : ''}
+                      {friendProfile ? ` · ${friendProfile.elo.toLocaleString()} pts` : ''}
+                    </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => acceptFriend(req.id, req.requesterName)}
-                    className="px-3.5 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-green inline-flex items-center gap-1 cursor-pointer"
+                    disabled={busyUid === friendUid}
+                    onClick={() => handleInviteFriend(friendUid, friendName)}
+                    title={
+                      presence.isOnline
+                        ? `Invite ${friendName} to play`
+                        : `${friendName} is offline — invite expires in 2 min`
+                    }
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-display font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap touch-manipulation ${
+                      presence.isOnline
+                        ? 'game-btn-blue'
+                        : 'bg-[#F8FAFC] hover:bg-white text-[#475569] border-2 border-[#CBD5E1]'
+                    }`}
                   >
-                    <Check className="w-3.5 h-3.5" />
-                    Accept
+                    <Send className="w-3.5 h-3.5 shrink-0" />
+                    <span>{busyUid === friendUid ? 'Sending...' : 'Invite'}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => removeFriend(req.id)}
-                    className="p-1.5 rounded-xl bg-white border-2 border-[#CBD5E1] text-[#64748B] hover:border-[#111827] hover:text-[#E11D48] cursor-pointer"
-                    aria-label="Decline request"
+                    onClick={() => removeFriend(friendship.id)}
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-[#94A3B8] hover:text-[#E11D48] hover:bg-[#FEE2E2] transition-colors inline-flex items-center justify-center cursor-pointer touch-manipulation"
+                    aria-label={`Remove ${friendName}`}
+                    title="Remove friend"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
+            );
+          })}
+        </div>
       )}
+    </section>
+  );
 
-      {/* Your Squad (Accepted Friends) */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="font-display text-lg font-extrabold text-[#111827]">Your squad</h2>
-            <span className="text-xs font-semibold text-[#64748B]">
-              {onlineFriendsCount} online · {acceptedFriendsWithPresence.length}{' '}
-              {acceptedFriendsWithPresence.length === 1 ? 'friend' : 'friends'}
-            </span>
+  const renderRequestsPanel = () => (
+    <section className="studio-card rounded-3xl overflow-hidden">
+      <div className="px-4 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+        <div>
+          <h2 className="font-display text-base font-extrabold text-[#111827]">Friend Requests</h2>
+          <p className="text-xs text-[#64748B]">
+            {incomingFriendRequests.length} incoming · {outgoingFriendRequests.length} sent
+          </p>
+        </div>
+      </div>
+
+      {totalRequestsCount === 0 ? (
+        <div className="p-7 text-center space-y-2">
+          <div className="w-11 h-11 rounded-2xl bg-[#F1F5F9] border-2 border-[#CBD5E1] mx-auto flex items-center justify-center">
+            <UserCheck className="w-5 h-5 text-[#64748B]" />
           </div>
-          {isSignedIn && (
+          <div className="font-display text-sm font-extrabold text-[#111827]">
+            No pending requests
+          </div>
+          <p className="text-xs text-[#64748B] max-w-xs mx-auto">
+            When someone sends you a friend request, it will appear right here.
+          </p>
+        </div>
+      ) : (
+        <div className="divide-y divide-[#E2E8F0]">
+          {incomingFriendRequests.map((req) => (
+            <div
+              key={req.id}
+              className="px-4 py-3 flex items-center justify-between gap-3 bg-[#EFF6FF]/40"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <PlayerAvatar
+                  avatarId={req.requesterAvatarId}
+                  frameId="frame_brass"
+                  size="xs"
+                  alt={req.requesterName}
+                />
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-extrabold text-[#111827] truncate">
+                    {req.requesterName}
+                  </div>
+                  <div className="text-xs text-[#1D4ED8] font-semibold">Incoming request</div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => acceptFriend(req.id, req.requesterName)}
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-green inline-flex items-center gap-1 cursor-pointer whitespace-nowrap touch-manipulation"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Accept</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeFriend(req.id)}
+                  className="min-h-[40px] min-w-[40px] rounded-xl bg-white border-2 border-[#CBD5E1] text-[#64748B] hover:border-[#111827] hover:text-[#E11D48] inline-flex items-center justify-center cursor-pointer touch-manipulation"
+                  aria-label={`Decline ${req.requesterName}`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {outgoingFriendRequests.map((req) => (
+            <div
+              key={req.id}
+              className="px-4 py-3 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-[#F1F5F9] border border-[#CBD5E1] text-[#475569] font-display font-extrabold text-xs flex items-center justify-center shrink-0">
+                  {getInitials(req.recipientName)}
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-bold text-[#111827] truncate">
+                    {req.recipientName}
+                  </div>
+                  <div className="text-xs text-[#64748B]">Sent · Waiting for reply</div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => removeFriend(req.id)}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#CBD5E1] hover:border-[#E11D48] text-xs font-bold text-[#64748B] hover:text-[#E11D48] cursor-pointer transition-colors shrink-0 touch-manipulation"
+              >
+                Cancel
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+
+  const renderFindPlayersPanel = () => (
+    <section className="studio-card rounded-3xl overflow-hidden">
+      <div className="p-4 border-b border-[#E2E8F0] space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-base font-extrabold text-[#111827]">Find Players</h2>
+          <button
+            type="button"
+            onClick={handleRefreshDirectory}
+            className="min-h-[36px] min-w-[36px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#334155] inline-flex items-center justify-center cursor-pointer transition-colors"
+            aria-label="Refresh player list"
+            title="Refresh players"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+
+        {/* Clean Single Search Field */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search by name or #tag"
+            className="w-full min-h-[44px] pl-10 pr-10 py-2.5 rounded-2xl bg-[#F8FAFC] border-2 border-[#CBD5E1] focus:border-[#111827] focus:bg-white text-sm font-medium text-[#111827] placeholder:text-[#94A3B8] focus:outline-none transition-colors"
+          />
+          {query && (
             <button
               type="button"
-              onClick={() => {
-                setDirectoryOpen(true);
-                handleRefreshDirectory();
-              }}
-              className="px-3 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-gold inline-flex items-center gap-1 cursor-pointer"
+              onClick={() => setQuery('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 min-h-[32px] min-w-[32px] inline-flex items-center justify-center text-[#64748B] hover:text-[#111827] cursor-pointer"
+              aria-label="Clear search"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Browse Signed-In Players</span>
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        {acceptedFriendsWithPresence.length === 0 ? (
-          <div className="studio-card-soft rounded-3xl p-6 text-center space-y-2">
-            <div className="w-11 h-11 rounded-2xl bg-[#EFF6FF] border-2 border-[#111827] mx-auto flex items-center justify-center">
-              <Users className="w-5 h-5 text-[#1D4ED8]" />
-            </div>
-            <div className="font-display text-sm font-extrabold text-[#111827]">
-              No friends in your squad yet
-            </div>
-            <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              Tap the search bar or pick random signed-in players above, or share your tag{' '}
-              <strong className="text-[#111827] font-mono">{myTag}</strong>.
-            </p>
-            {isSignedIn && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDirectoryOpen(true);
-                  handleRefreshDirectory();
-                }}
-                className="mt-1 px-4 py-2 rounded-xl font-display font-extrabold text-xs game-btn-gold cursor-pointer"
-              >
-                Browse Signed-In Players
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            {acceptedFriendsWithPresence.map((entry, idx) => {
-              const { friendship, friendUid, friendName, friendProfile, presence } = entry;
-              const winRate =
-                friendProfile && friendProfile.gamesPlayed > 0
-                  ? Math.round((friendProfile.wins / friendProfile.gamesPlayed) * 100)
-                  : null;
-              const badgeStyle = BADGE_COLORS[(idx + 1) % BADGE_COLORS.length];
-              const dotClass =
-                presence.status === 'online'
-                  ? 'bg-[#10E587] animate-pulse'
-                  : presence.status === 'in_match'
-                    ? 'bg-[#F59E0B]'
-                    : 'bg-[#94A3B8]';
-
-              return (
-                <div
-                  key={friendship.id}
-                  className="studio-card-soft hover:border-[#111827] transition-colors rounded-2xl px-4 py-3 flex items-center justify-between gap-3"
+        {/* Quiet Sub-Controls: Suggested vs All + Shuffle */}
+        {!query.trim() && unconnectedPlayers.length > 0 && (
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-[#64748B]">
+              {showAllDirectory
+                ? `All players (${unconnectedPlayers.length})`
+                : 'Suggested players'}
+            </span>
+            <div className="flex items-center gap-3">
+              {!showAllDirectory && unconnectedPlayers.length > 6 && (
+                <button
+                  type="button"
+                  onClick={handleShuffleRandom}
+                  className="inline-flex items-center gap-1 font-bold text-[#1D4ED8] hover:underline cursor-pointer"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="relative shrink-0">
-                      <div
-                        className={`w-11 h-11 rounded-full border-2 border-[#111827] ${badgeStyle.bg} ${badgeStyle.text} font-display font-black text-sm flex items-center justify-center ${
-                          presence.isOnline ? '' : 'opacity-65 grayscale-[35%]'
-                        }`}
-                      >
-                        {getInitials(friendName)}
-                      </div>
-                      <span
-                        className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full ${dotClass} border-2 border-white`}
-                        title={presence.label}
-                      />
-                    </div>
-
-                    <div className="min-w-0">
-                      <div className="font-display text-sm sm:text-base font-extrabold text-[#111827] truncate">
-                        {friendName}
-                      </div>
-                      <div className="text-xs text-[#64748B] truncate">
-                        <span
-                          className={
-                            presence.status === 'online'
-                              ? 'font-bold text-[#059669]'
-                              : presence.status === 'in_match'
-                                ? 'font-bold text-[#D97706]'
-                                : 'font-semibold text-[#94A3B8]'
-                          }
-                        >
-                          {presence.label}
-                        </span>
-                        {winRate !== null ? ` · ${winRate}% win` : ''}
-                        {friendProfile ? ` · ${friendProfile.elo} pts` : ''}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={busyUid === friendUid}
-                      onClick={() => handleInviteFriend(friendUid, friendName)}
-                      title={
-                        presence.isOnline
-                          ? `Invite ${friendName} to play`
-                          : `${friendName} is offline — invite auto-expires in 2 min`
-                      }
-                      className={`px-4 py-1.5 rounded-xl font-display font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                        presence.isOnline
-                          ? 'game-btn-white'
-                          : 'bg-[#F8FAFC] hover:bg-white text-[#64748B] border-2 border-[#CBD5E1]'
-                      }`}
-                    >
-                      <Send
-                        className={`w-3 h-3 ${presence.isOnline ? 'text-[#1D4ED8]' : 'text-[#94A3B8]'}`}
-                      />
-                      {busyUid === friendUid ? 'Sending...' : 'Invite'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeFriend(friendship.id)}
-                      className="p-2 rounded-xl text-[#94A3B8] hover:text-[#E11D48] hover:bg-[#FEE2E2] transition-colors cursor-pointer"
-                      aria-label={`Remove ${friendName}`}
-                      title="Remove friend"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span>Shuffle</span>
+                </button>
+              )}
+              {unconnectedPlayers.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllDirectory((prev) => !prev)}
+                  className="font-bold text-[#334155] hover:text-[#111827] hover:underline cursor-pointer"
+                >
+                  {showAllDirectory ? 'Show fewer' : `View all (${unconnectedPlayers.length})`}
+                </button>
+              )}
+            </div>
           </div>
         )}
-      </section>
+      </div>
 
-      {/* Outgoing Pending Requests */}
-      {outgoingFriendRequests.length > 0 && (
-        <section className="space-y-2">
-          <h3 className="font-display text-xs font-extrabold uppercase tracking-wide text-[#64748B]">
-            Pending Sent Requests
-          </h3>
-          <div className="space-y-2">
-            {outgoingFriendRequests.map((req) => (
+      {visibleDiscoverList.length === 0 ? (
+        <div className="p-6 text-center space-y-1.5">
+          <div className="font-display text-sm font-extrabold text-[#111827]">
+            {query.trim() ? 'No matching players' : 'Everyone is already in your squad'}
+          </div>
+          <p className="text-xs text-[#64748B]">
+            Share your tag <span className="font-mono font-bold text-[#111827]">{myTag}</span> so
+            friends can find you directly.
+          </p>
+        </div>
+      ) : (
+        <div className="divide-y divide-[#F1F5F9] max-h-[420px] overflow-y-auto">
+          {visibleDiscoverList.map((p) => {
+            const pTag = formatPlayerTag(p.uid, p.displayName);
+            const pRate = p.gamesPlayed > 0 ? Math.round((p.wins / p.gamesPlayed) * 100) : 0;
+            return (
               <div
-                key={req.id}
-                className="rounded-2xl bg-white/80 border border-[#CBD5E1] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                key={p.uid}
+                className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F8FAFC]/80 transition-colors"
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <UserCheck className="w-4 h-4 text-[#64748B] shrink-0" />
-                  <span className="font-bold text-[#334155] truncate">{req.recipientName}</span>
-                  <span className="text-[#94A3B8]">· Awaiting accept</span>
+                <div className="flex items-center gap-3 min-w-0">
+                  <PlayerAvatar
+                    avatarId={p.avatarId}
+                    frameId={p.avatarFrame}
+                    size="xs"
+                    alt={p.displayName}
+                  />
+                  <div className="min-w-0">
+                    <div className="font-display text-sm font-extrabold text-[#111827] truncate">
+                      {p.displayName}
+                    </div>
+                    <div className="text-[11px] font-mono text-[#64748B] truncate tabular-nums">
+                      {pTag} · {p.elo.toLocaleString()} pts · {pRate}% win
+                    </div>
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => removeFriend(req.id)}
-                  className="text-[#64748B] hover:text-[#E11D48] font-bold cursor-pointer"
+                  disabled={busyUid === p.uid}
+                  onClick={() => handleAddPlayer(p)}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-blue cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap touch-manipulation"
                 >
-                  Cancel
+                  {busyUid === p.uid ? 'Adding...' : '+ Add'}
                 </button>
               </div>
-            ))}
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+
+  return (
+    <div className="max-w-[1040px] mx-auto px-4 sm:px-6 py-4 sm:py-5 pb-8 space-y-4">
+      {/* Compact Header + One-Tap Player Tag Copy */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#111827] tracking-tight leading-tight">
+            Friends
+          </h1>
+          <p className="text-xs text-[#475569] mt-0.5 truncate">
+            {isSignedIn
+              ? `${onlineFriendsCount} online · ${acceptedFriendsWithPresence.length} ${
+                  acceptedFriendsWithPresence.length === 1 ? 'friend' : 'friends'
+                }`
+              : 'Add friends and send instant table invites'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleCopyTag}
+          className="min-h-[40px] px-3.5 py-1.5 rounded-2xl bg-white border-2 border-[#111827] shadow-[0_2px_0_#111827] hover:bg-[#F8FAFC] active:translate-y-0.5 transition-transform inline-flex items-center gap-1.5 text-xs font-mono font-extrabold text-[#111827] cursor-pointer shrink-0 whitespace-nowrap touch-manipulation"
+          title="Copy your Player Tag"
+        >
+          <span>{myTag}</span>
+          {copiedTag ? (
+            <Check className="w-3.5 h-3.5 text-[#059669]" />
+          ) : (
+            <Copy className="w-3.5 h-3.5 text-[#1D4ED8]" />
+          )}
+        </button>
+      </div>
+
+      {/* Guest Sign-In Gate — Illustrated Banner + Clean CTA */}
+      {!isSignedIn ? (
+        <section className="studio-card rounded-3xl overflow-hidden max-w-xl mx-auto">
+          <div className="relative h-36 sm:h-44 w-full overflow-hidden bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15] border-b-2 border-[#111827]">
+            <img
+              src={FRIENDS_TABLE_STUDIO_IMAGE}
+              alt="Four cheering Ludo pawns celebrating around a glowing golden die"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center select-none animate-art-breathe"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-[45%] opacity-25 mix-blend-soft-light animate-sun-spin"
+              style={{
+                background:
+                  'repeating-conic-gradient(from 0deg, rgba(255,255,255,0.9) 0deg 14deg, transparent 14deg 28deg)',
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-shine-sweep"
+            />
+          </div>
+          <div className="p-6 text-center space-y-4">
+            <div className="space-y-1.5">
+              <h2 className="font-display text-xl font-extrabold text-[#111827]">
+                Sign in to build your squad
+              </h2>
+              <p className="text-sm text-[#475569] max-w-md mx-auto leading-relaxed">
+                Add friends by name or #tag, see who is online in real time, and invite them
+                straight to your private table.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={signInWithGoogle}
+              className="min-h-[46px] px-6 py-2.5 rounded-2xl font-display font-extrabold text-sm game-btn-blue cursor-pointer disabled:opacity-60 touch-manipulation"
+            >
+              {signingIn ? 'Signing in...' : 'Sign In with Google'}
+            </button>
           </div>
         </section>
+      ) : (
+        <>
+          {/* Live Table Invites — Only Shown When Active (Zero Idle Clutter) */}
+          {incomingInvites.length > 0 && (
+            <section className="space-y-2">
+              {incomingInvites.map((invite, idx) => {
+                const tone = AVATAR_TONES[idx % AVATAR_TONES.length];
+                const remainingMs = getInviteRemainingMs(invite, presenceNowMs);
+                return (
+                  <div
+                    key={invite.id}
+                    className="rounded-3xl bg-gradient-to-r from-[#FFF599] via-[#FDE047] to-[#FEF08A] border-2 border-[#111827] shadow-[0_4px_0_#111827] px-4 py-3 flex items-center justify-between gap-3 animate-pop-in"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-full border-2 border-[#111827] ${tone} font-display font-black text-xs flex items-center justify-center shrink-0`}
+                      >
+                        {getInitials(invite.fromName)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display text-sm sm:text-base font-extrabold text-[#111827] truncate">
+                          {invite.fromName} invited you to play
+                        </div>
+                        <div className="font-mono text-xs text-[#334155] font-bold truncate tabular-nums">
+                          {invite.roomCode} · {invite.seatsCount}/{invite.maxPlayers} seats ·{' '}
+                          {formatInviteCountdown(remainingMs)} left
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => acceptRoomInvite(invite)}
+                        className="min-h-[42px] px-4 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-blue cursor-pointer whitespace-nowrap touch-manipulation"
+                      >
+                        Join
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => declineRoomInvite(invite.id)}
+                        className="min-h-[42px] min-w-[42px] rounded-2xl bg-white border-2 border-[#111827] text-[#475569] hover:text-[#E11D48] inline-flex items-center justify-center cursor-pointer touch-manipulation"
+                        aria-label="Decline table invite"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+
+          {/* Clean Illustrated Friends Banner */}
+          <div className="studio-card rounded-3xl overflow-hidden bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15]">
+            <div className="relative h-28 sm:h-36 w-full overflow-hidden">
+              <img
+                src={FRIENDS_TABLE_STUDIO_IMAGE}
+                alt="Four cheering Ludo pawns celebrating around a glowing golden die"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-center select-none animate-art-breathe"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-[45%] opacity-25 mix-blend-soft-light animate-sun-spin"
+                style={{
+                  background:
+                    'repeating-conic-gradient(from 0deg, rgba(255,255,255,0.9) 0deg 14deg, transparent 14deg 28deg)',
+                }}
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-shine-sweep"
+              />
+            </div>
+          </div>
+
+          {/* Mobile 3-Tab Switcher (One Clean Focused Screen at a Time) */}
+          <div
+            role="tablist"
+            aria-label="Friends sections"
+            className="lg:hidden grid grid-cols-3 gap-1 p-1 rounded-2xl bg-white border-2 border-[#111827] shadow-[0_3px_0_#111827]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'friends'}
+              onClick={() => setActiveTab('friends')}
+              className={`min-h-[40px] px-2 py-2 rounded-xl font-display text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer touch-manipulation ${
+                activeTab === 'friends'
+                  ? 'bg-[#1D4ED8] text-white shadow-xs'
+                  : 'text-[#475569] hover:text-[#111827]'
+              }`}
+            >
+              Friends ({acceptedFriendsWithPresence.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'requests'}
+              onClick={() => setActiveTab('requests')}
+              className={`min-h-[40px] px-2 py-2 rounded-xl font-display text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1 touch-manipulation ${
+                activeTab === 'requests'
+                  ? 'bg-[#1D4ED8] text-white shadow-xs'
+                  : 'text-[#475569] hover:text-[#111827]'
+              }`}
+            >
+              <span>Requests</span>
+              {totalRequestsCount > 0 && (
+                <span
+                  className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-mono font-black ${
+                    incomingFriendRequests.length > 0
+                      ? 'bg-[#E11D48] text-white'
+                      : activeTab === 'requests'
+                        ? 'bg-white/25 text-white'
+                        : 'bg-[#E2E8F0] text-[#334155]'
+                  }`}
+                >
+                  {totalRequestsCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'find'}
+              onClick={() => setActiveTab('find')}
+              className={`min-h-[40px] px-2 py-2 rounded-xl font-display text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer touch-manipulation ${
+                activeTab === 'find'
+                  ? 'bg-[#1D4ED8] text-white shadow-xs'
+                  : 'text-[#475569] hover:text-[#111827]'
+              }`}
+            >
+              Find Players
+            </button>
+          </div>
+
+          {/* Mobile Single-Panel View */}
+          <div className="lg:hidden">
+            {activeTab === 'friends' && renderFriendsListPanel()}
+            {activeTab === 'requests' && renderRequestsPanel()}
+            {activeTab === 'find' && renderFindPlayersPanel()}
+          </div>
+
+          {/* Desktop 2-Column Balanced Layout */}
+          <div className="hidden lg:grid lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 space-y-5">
+              {incomingFriendRequests.length > 0 && renderRequestsPanel()}
+              {renderFriendsListPanel()}
+              {incomingFriendRequests.length === 0 &&
+                outgoingFriendRequests.length > 0 &&
+                renderRequestsPanel()}
+            </div>
+            <div className="lg:col-span-5">{renderFindPlayersPanel()}</div>
+          </div>
+        </>
       )}
     </div>
   );

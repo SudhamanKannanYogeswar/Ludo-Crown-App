@@ -510,6 +510,8 @@ export interface MatchSummary {
   standings?: FinalStandingEntry[];
   autoPlayForfeitedRewards?: boolean;
   noMercy?: NoMercyConfig;
+  streakBonusCoins?: number;
+  winStreakAfter?: number;
 }
 
 export interface FriendshipDoc {

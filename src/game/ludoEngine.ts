@@ -96,12 +96,19 @@ export const HOME_FINISH_POS: Record<PlayerColor, [number, number]> = {
   blue: [7.75, 7],
 };
 
-export function createInitialTokens(_mode: GameMode, _activeColors: PlayerColor[]): TokenPositions {
+/**
+ * Initial token positions for a match:
+ * - Classic: all 4 tokens start in the yard (`-1`) and must complete the full 56-step race.
+ * - Quick: fast 2-pawn sprint (~6-9 min for 4P) — 1 token starts deployed on Start (`0`),
+ *   1 token waits in the yard (`-1`), and 2 tokens are already Home (`56`).
+ */
+export function createInitialTokens(mode: GameMode, _activeColors: PlayerColor[]): TokenPositions {
+  const startSet = mode === 'quick' ? [0, -1, 56, 56] : [-1, -1, -1, -1];
   return {
-    red: [-1, -1, -1, -1],
-    green: [-1, -1, -1, -1],
-    yellow: [-1, -1, -1, -1],
-    blue: [-1, -1, -1, -1],
+    red: [...startSet],
+    green: [...startSet],
+    yellow: [...startSet],
+    blue: [...startSet],
   };
 }
 
