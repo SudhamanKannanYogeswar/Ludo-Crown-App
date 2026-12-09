@@ -4,7 +4,6 @@ import { getBackdropThemeById } from '../data/catalog';
 
 interface AnimatedGameBackdropProps {
   backdropThemeId?: string;
-  noMercyMode?: boolean;
   /** Freeze heavy ambient animations during active board gameplay so 100% of GPU budget goes to 60fps pawn & dice FX */
   paused?: boolean;
 }
@@ -16,26 +15,12 @@ interface AnimatedGameBackdropProps {
  */
 export const AnimatedGameBackdrop = React.memo(function AnimatedGameBackdrop({
   backdropThemeId = 'backdrop_sky',
-  noMercyMode = false,
   paused = false,
 }: AnimatedGameBackdropProps) {
   const theme = getBackdropThemeById(backdropThemeId);
-  const useV2LobbyAtmosphere = FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL && !paused;
-  const isV2NoMercy = useV2LobbyAtmosphere && noMercyMode;
-  const isV2ClassicDefault =
-    useV2LobbyAtmosphere && !noMercyMode && backdropThemeId === 'backdrop_sky';
-
-  const isDark = isV2NoMercy ? true : Boolean(theme.isDark);
-  const canvasBg = isV2NoMercy
-    ? 'linear-gradient(165deg, #0F172A 0%, #3B0764 42%, #881337 100%)'
-    : isV2ClassicDefault
-      ? 'linear-gradient(165deg, #0284C7 0%, #0EA5E9 36%, #38BDF8 74%, #BAE6FD 100%)'
-      : theme.canvasGradient;
-  const bloomColors = isV2NoMercy
-    ? ['rgba(244, 63, 94, 0.55)', 'rgba(251, 191, 36, 0.4)', 'rgba(139, 92, 246, 0.45)', 'rgba(225, 29, 72, 0.5)']
-    : isV2ClassicDefault
-      ? ['rgba(254, 240, 138, 0.52)', 'rgba(56, 189, 248, 0.45)', 'rgba(16, 185, 129, 0.35)', 'rgba(250, 204, 21, 0.35)']
-      : theme.bloomColors;
+  const isDark = Boolean(theme.isDark);
+  const canvasBg = theme.canvasGradient;
+  const bloomColors = theme.bloomColors;
 
   return (
     <div

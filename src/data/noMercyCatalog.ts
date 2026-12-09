@@ -5,12 +5,7 @@ import {
   NoMercyTargetType,
   NoMercyVariant,
 } from '../types';
-import nmHeroArenaImg from '../assets/images/nm_hero_arena_board_1796462221406.jpg';
 import nmMysteryCrateImg from '../assets/images/nm_mystery_crate_burst_1796462219832.jpg';
-import nmModeClassicImg from '../assets/images/nm_mode_classic_chaos_1796462219308.jpg';
-import nmModeDraftImg from '../assets/images/nm_mode_custom_draft_1796462220264.jpg';
-import nmModeRoyaleImg from '../assets/images/nm_mode_battle_royale_1796462221277.jpg';
-import nmModeChaseImg from '../assets/images/nm_mode_chase_leader_1796462221635.jpg';
 
 export interface NoMercyPowerDef {
   id: NoMercyPowerId;
@@ -34,7 +29,6 @@ export interface NoMercyCategoryMeta {
   borderHex: string;
 }
 
-export const NM_HERO_ARENA_IMAGE = nmHeroArenaImg;
 export const NM_MYSTERY_CRATE_IMAGE = nmMysteryCrateImg;
 
 export interface NoMercyVariantMeta {
@@ -44,7 +38,6 @@ export interface NoMercyVariantMeta {
   badge: string;
   accentHex: string;
   gradient: string;
-  imageUrl: string;
 }
 
 export const NO_MERCY_CATEGORY_META: Record<NoMercyPowerCategory, NoMercyCategoryMeta> = {
@@ -94,7 +87,6 @@ export const NO_MERCY_VARIANT_LIST: NoMercyVariantMeta[] = [
     badge: 'ALL POWERS',
     accentHex: '#f59e0b',
     gradient: 'from-amber-400 via-yellow-400 to-orange-500',
-    imageUrl: nmModeClassicImg,
   },
   {
     id: 'custom_draft',
@@ -103,7 +95,6 @@ export const NO_MERCY_VARIANT_LIST: NoMercyVariantMeta[] = [
     badge: 'CUSTOM DECK',
     accentHex: '#2563eb',
     gradient: 'from-sky-500 via-blue-600 to-indigo-600',
-    imageUrl: nmModeDraftImg,
   },
   {
     id: 'battle_royale',
@@ -112,7 +103,6 @@ export const NO_MERCY_VARIANT_LIST: NoMercyVariantMeta[] = [
     badge: 'LAST STANDING',
     accentHex: '#e11d48',
     gradient: 'from-rose-500 via-red-600 to-rose-700',
-    imageUrl: nmModeRoyaleImg,
   },
   {
     id: 'chase_leader',
@@ -121,7 +111,6 @@ export const NO_MERCY_VARIANT_LIST: NoMercyVariantMeta[] = [
     badge: 'HUNT MODE',
     accentHex: '#059669',
     gradient: 'from-emerald-500 via-teal-600 to-emerald-700',
-    imageUrl: nmModeChaseImg,
   },
 ];
 

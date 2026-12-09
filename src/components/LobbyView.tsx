@@ -18,7 +18,6 @@ import {
   Send,
   Shield,
   ShieldCheck,
-  Skull,
   SlidersHorizontal,
   Sparkles,
   Swords,
@@ -48,7 +47,6 @@ import {
   getNoMercyPowerDef,
   getNoMercyVariantMeta,
   getPowersByCategory,
-  NM_HERO_ARENA_IMAGE,
   NO_MERCY_CATEGORY_META,
   NO_MERCY_VARIANT_LIST,
 } from '../data/noMercyCatalog';
@@ -68,7 +66,7 @@ import {
   RoomDoc,
 } from '../types';
 import { NO_MERCY_DAILY_MISSIONS } from '../services/noMercyMissionsService';
-import { LobbyVisualV2 } from './LobbyVisualV2';
+import { NoMercyHeroMiniAnimation, NoMercyModeLogo } from './NoMercyFunVisuals';
 import { NoMercyPowerIcon } from './NoMercyPowerHud';
 import { PinSkinEmblem } from './PinSkinEmblem';
 
@@ -90,16 +88,12 @@ const FRIEND_BADGE_STYLES = [
 ];
 
 function getVariantBadgeStyle(variant: NoMercyVariant): {
-  icon: React.ReactNode;
-  iconBg: string;
   selectedCard: string;
   idleCard: string;
 } {
   switch (variant) {
     case 'classic_chaos':
       return {
-        icon: <Zap className="h-4 w-4 text-[#111827] fill-[#111827]" />,
-        iconBg: 'bg-gradient-to-b from-[#FFF066] to-[#FACC15]',
         selectedCard:
           'bg-gradient-to-b from-[#FEF08A] to-[#FDE047] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
         idleCard:
@@ -107,8 +101,6 @@ function getVariantBadgeStyle(variant: NoMercyVariant): {
       };
     case 'custom_draft':
       return {
-        icon: <SlidersHorizontal className="h-4 w-4 text-white" />,
-        iconBg: 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8]',
         selectedCard:
           'bg-gradient-to-b from-[#DBEAFE] to-[#93C5FD] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
         idleCard:
@@ -116,8 +108,6 @@ function getVariantBadgeStyle(variant: NoMercyVariant): {
       };
     case 'battle_royale':
       return {
-        icon: <Skull className="h-4 w-4 text-white" />,
-        iconBg: 'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48]',
         selectedCard:
           'bg-gradient-to-b from-[#FFE4E6] to-[#FDA4AF] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
         idleCard:
@@ -125,8 +115,6 @@ function getVariantBadgeStyle(variant: NoMercyVariant): {
       };
     case 'chase_leader':
       return {
-        icon: <Crown className="h-4 w-4 text-white" />,
-        iconBg: 'bg-gradient-to-b from-[#34F59F] to-[#059669]',
         selectedCard:
           'bg-gradient-to-b from-[#D1FAE5] to-[#6EE7B7] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
         idleCard:
@@ -826,74 +814,18 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
           {/* LEFT / PRIMARY COLUMN (7 cols on desktop) */}
           <div className="lg:col-span-7 space-y-3.5 sm:space-y-5">
-            {FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL ? (
-              <LobbyVisualV2
-                isNoMercyTab={isNoMercyTab}
-                busyAction={busyAction}
-                mode={mode}
-                playerCount={playerCount}
-                setPlayerCount={setPlayerCount}
-                stake={stake}
-                aiDifficulty={aiDifficulty}
-                noMercyConfig={noMercyConfig}
-                setNoMercyConfig={setNoMercyConfig}
-                onSelectVariant={handleSelectVariant}
-                onQuickOnlineMode={handleQuickOnlineMode}
-                onCreatePrivate={handleCreatePrivate}
-                onOpenJoinModal={() => setJoinModalOpen(true)}
-                onOpenOptionsModal={() => setOptionsModalOpen(true)}
-                onOpenRandomMatchModal={() => setRandomMatchModalOpen(true)}
-                onOpenPassPlay={handleOpenPassPlay}
-                onOpenNoMercyDeckModal={() => setNoMercyDeckModalOpen(true)}
-                onOpenSocialTablesModal={() => setSocialTablesModalOpen(true)}
-                onLaunchOfflineBots={(withNoMercy) =>
-                  launchOfflinePractice({
-                    mode,
-                    playerCount,
-                    difficulty: aiDifficulty,
-                    ...(withNoMercy ? { noMercy: noMercyConfig } : {}),
-                  })
-                }
-                onOpenWheel={onOpenWheel}
-                onClaimOrOpenRewards={() =>
-                  dailyChestReady ? claimDailyStreak() : setActiveTab('rewards')
-                }
-                onOpenCups={() => setActiveTab('tournaments')}
-                onOpenAtelier={() => {
-                  setAtelierSection('pins_fx');
-                  setActiveTab('atelier');
-                }}
-                onClaimFreeCoinsAd={() =>
-                  triggerRewardedAd('daily_bonus_coins', () => {
-                    showToast('+250 Coins credited!', 'success');
-                  })
-                }
-                dailyChestReady={dailyChestReady}
-                freeTournamentTickets={wallet.freeTournamentTickets}
-                onlineFriendsCount={onlineFriendsCount}
-                openRoomsCount={openRooms.length}
-                equippedBoardThemeId={profile.boardTheme}
-                hasClaimableNoMercyMission={hasClaimableNoMercyMission}
-              />
-            ) : (
-              <>
             {isNoMercyTab ? (
               /* ==============================================================
                  NO MERCY ARENA HUB — BRIGHT CLASSIC LUDO LIGHT THEME
-                 Clean, simplified single-screen layout with zero clutter
+                 Clean, simplified single-screen layout with animated power showcase
                  ============================================================== */
               <section className="relative studio-card rounded-3xl p-3 sm:p-4 space-y-2.5 sm:space-y-3 text-[#111827] animate-pop-in">
-                {/* Clean Illustrated Hero Banner */}
-                <div className="relative rounded-2xl overflow-hidden border-2 border-[#111827] bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15] h-[84px] sm:h-[124px] shadow-[inset_0_2px_0_rgba(255,255,255,0.5)]">
-                  <img
-                    src={NM_HERO_ARENA_IMAGE}
-                    alt="Ludo No Mercy Arena"
-                    draggable={false}
-                    className="w-full h-full object-cover object-center select-none animate-art-breathe"
-                  />
+                {/* Animated Power-Action Hero Showcase */}
+                <div className="relative rounded-2xl overflow-hidden border-2 border-[#111827] bg-gradient-to-br from-[#38BDF8] via-[#60A5FA] to-[#FACC15] h-[112px] sm:h-[148px] shadow-[inset_0_2px_0_rgba(255,255,255,0.5)]">
+                  <NoMercyHeroMiniAnimation />
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0F172A]/75 via-[#0F172A]/20 to-transparent"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#0F172A]/72 via-[#0F172A]/24 to-transparent"
                   />
 
                   <div className="absolute top-2 inset-x-2.5 z-10 flex items-center justify-between gap-2">
@@ -915,13 +847,10 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     </button>
                   </div>
 
-                  <div className="absolute bottom-2 inset-x-2.5 z-10 flex items-end justify-between gap-2">
-                    <h1 className="font-display text-lg sm:text-2xl font-black tracking-tight text-white leading-none drop-shadow">
+                  <div className="absolute bottom-2 left-2.5 z-10">
+                    <h1 className="font-display text-lg sm:text-2xl font-black tracking-tight text-white leading-none drop-shadow-[0_2px_2px_rgba(15,23,42,0.75)]">
                       Ludo No Mercy
                     </h1>
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-white/95 border-2 border-[#111827] px-2 py-0.5 font-mono text-[10px] font-black text-[#111827] whitespace-nowrap shadow-xs">
-                      ? Crates
-                    </span>
                   </div>
                 </div>
 
@@ -1001,19 +930,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                             selected ? badgeStyle.selectedCard : badgeStyle.idleCard
                           }`}
                         >
-                          <div className="relative w-10 h-10 rounded-xl border-2 border-[#111827] overflow-hidden shrink-0 shadow-xs bg-[#0f172a]">
-                            <img
-                              src={meta.imageUrl}
-                              alt={`${shortTitle} mode artwork`}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                            <span
-                              className={`absolute bottom-0.5 right-0.5 w-4 h-4 rounded-md border border-[#111827] flex items-center justify-center shadow-xs ${badgeStyle.iconBg}`}
-                            >
-                              <span className="scale-75 flex items-center justify-center">
-                                {badgeStyle.icon}
-                              </span>
-                            </span>
+                          <div className="relative w-11 h-11 rounded-xl border-2 border-[#111827] overflow-hidden shrink-0 shadow-[0_2px_0_#111827] bg-white group-hover:scale-105 transition-transform duration-200">
+                            <NoMercyModeLogo variant={meta.id} className="w-full h-full block" />
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-1">
@@ -1550,8 +1468,6 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 </span>
               </button>
             </section>
-              </>
-            )}
 
             {/* Phase 2: Seasonal Event Banner & Chibi Pin Showcase (Classic on all sizes, Desktop on No Mercy) */}
             {FEATURE_FLAGS.HERO_FX_PHASE_1 && FEATURE_FLAGS.SEASONAL_SHOWCASE_PHASE_2 && (
@@ -1648,13 +1564,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <h2
-                    className={`font-display text-lg font-extrabold ${
-                      FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL
-                        ? 'text-white drop-shadow-[0_1.5px_1px_rgba(15,23,42,0.55)]'
-                        : 'text-[#111827]'
-                    }`}
-                  >
+                  <h2 className="font-display text-lg font-extrabold text-[#111827]">
                     Friends
                   </h2>
                   <span
@@ -1671,11 +1581,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 <button
                   type="button"
                   onClick={() => setActiveTab('friends')}
-                  className={`min-h-[36px] px-2 text-xs font-display font-extrabold hover:underline cursor-pointer ${
-                    FEATURE_FLAGS.LOBBY_V2_VISUAL_OVERHAUL
-                      ? 'text-[#FEF08A] drop-shadow-[0_1px_1px_rgba(15,23,42,0.55)]'
-                      : 'text-[#1D4ED8]'
-                  }`}
+                  className="min-h-[36px] px-2 text-xs font-display font-extrabold hover:underline cursor-pointer text-[#1D4ED8]"
                 >
                   See all
                 </button>

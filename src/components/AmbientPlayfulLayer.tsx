@@ -1,43 +1,6 @@
 import React from 'react';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 
-export type StickerId =
-  | 'bunny'
-  | 'crown'
-  | 'flame'
-  | 'ninja'
-  | 'robot'
-  | 'shark'
-  | 'viking'
-  | 'ice'
-  | 'rocket'
-  | 'oneUp'
-  | 'bolt'
-  | 'bomb'
-  | 'coin'
-  | 'star'
-  | 'astro'
-  | 'ufo';
-
-const STICKER_SRC: Record<StickerId, string> = {
-  bunny: '/assets/stickers/chibi_bunny.png',
-  crown: '/assets/stickers/chibi_crown.png',
-  flame: '/assets/stickers/chibi_flame.png',
-  ninja: '/assets/stickers/chibi_ninja.png',
-  robot: '/assets/stickers/chibi_robot.png',
-  shark: '/assets/stickers/chibi_shark.png',
-  viking: '/assets/stickers/chibi_viking.png',
-  ice: '/assets/stickers/cute_ice.png',
-  rocket: '/assets/stickers/cute_rocket.png',
-  oneUp: '/assets/stickers/retro_1up.png',
-  bolt: '/assets/stickers/retro_bolt.png',
-  bomb: '/assets/stickers/retro_bomb.png',
-  coin: '/assets/stickers/retro_coin.png',
-  star: '/assets/stickers/retro_star.png',
-  astro: '/assets/stickers/space_astro.png',
-  ufo: '/assets/stickers/space_ufo.png',
-};
-
 function FallingVectorDie({
   face,
   fill,
@@ -250,47 +213,6 @@ export const FallingDiceBackdrop = React.memo(function FallingDiceBackdrop({
           />
         </div>
       ))}
-    </div>
-  );
-});
-
-interface PerchedStickerProps {
-  sticker: StickerId;
-  /** Tailwind positioning classes relative to the host card (e.g. "-top-5 right-3") */
-  className?: string;
-  /** Resting tilt angle in degrees (e.g. -8, 10) so it looks playfully tucked on the edge */
-  rotateDeg?: number;
-  /** Gentle resting bob animation */
-  bob?: boolean;
-}
-
-/**
- * Grounded cartoon sticker resting/peeking playfully on top of a card, table, or tile edge.
- * Strictly pointer-events-none so it never blocks taps or scrolls.
- */
-export const PerchedSticker = React.memo(function PerchedSticker({
-  sticker,
-  className = '-top-5 right-3 w-10 h-10 sm:w-11 sm:h-11',
-  rotateDeg = 0,
-  bob = false,
-}: PerchedStickerProps) {
-  if (!FEATURE_FLAGS.AMBIENT_STICKERS_AND_DICE) return null;
-
-  return (
-    <div
-      aria-hidden="true"
-      className={`pointer-events-none select-none absolute z-20 ${className}`}
-    >
-      <img
-        src={STICKER_SRC[sticker]}
-        alt=""
-        draggable={false}
-        decoding="async"
-        style={rotateDeg ? { transform: `rotate(${rotateDeg}deg)` } : undefined}
-        className={`w-full h-full object-contain drop-shadow-[0_3px_4px_rgba(15,23,42,0.24)] ${
-          bob ? 'animate-badge-bob' : ''
-        }`}
-      />
     </div>
   );
 });
