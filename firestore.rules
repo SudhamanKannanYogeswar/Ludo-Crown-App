@@ -608,6 +608,17 @@ service cloud.firestore {
               'seats', 'noMercy', 'lastActionText', 'updatedAt'
             ])
           ) ||
+          // Action 3c: Seated waiting-room member equips an ad-earned starter power-up on their seat
+          (
+            existing().status == 'waiting' &&
+            incoming().status == 'waiting' &&
+            request.auth.uid in existing().playerUids &&
+            incoming().playerUids == existing().playerUids &&
+            incoming().seats.size() == existing().seats.size() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'seats', 'updatedAt'
+            ])
+          ) ||
           // Action 6: Active room member updates seat presence, away/rejoin, or auto-play status during match
           (
             existing().status == 'playing' &&

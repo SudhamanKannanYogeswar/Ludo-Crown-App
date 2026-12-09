@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
@@ -13,6 +13,7 @@ import {
   LogOut,
   Pause,
   Play,
+  PlaySquare,
   PlusSquare,
   RefreshCw,
   Send,
@@ -150,6 +151,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     claimDailyStreak,
     noMercyMissions,
     triggerRewardedAd,
+    pendingNoMercyBonusPower,
+    claimNoMercyStarterPowerAd,
     signingIn,
     signInWithGoogle,
     setActiveTab,
@@ -173,6 +176,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   const [noMercyConfig, setNoMercyConfig] = useState<NoMercyConfig>(() =>
     createDefaultNoMercyConfig('classic_chaos')
   );
+  const noMercyRulesetSectionRef = useRef<HTMLDivElement | null>(null);
+  const noMercyPlayActionsRef = useRef<HTMLDivElement | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmExitRoomId, setConfirmExitRoomId] = useState<string | null>(null);
 
@@ -337,6 +342,37 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     return ids.map((id) => getNoMercyPowerDef(id));
   }, [noMercyConfig.variant, noMercyConfig.enabledPowers]);
 
+  const scrollToNoMercyModePlayArea = () => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+
+    requestAnimationFrame(() => {
+      const rulesetEl = noMercyRulesetSectionRef.current;
+      if (!rulesetEl) return;
+      const scrollContainer = rulesetEl.closest('main');
+      if (scrollContainer) {
+        const containerRect = scrollContainer.getBoundingClientRect();
+        const rulesetRect = rulesetEl.getBoundingClientRect();
+        const playActionsRect = noMercyPlayActionsRef.current?.getBoundingClientRect();
+        const actionsClippedBelow = Boolean(
+          playActionsRect && playActionsRect.bottom > containerRect.bottom - 8
+        );
+        const rulesetOffsetFromTop = rulesetRect.top - containerRect.top;
+
+        // Scroll smoothly so "Pick Arena Ruleset" sits neatly near the top and all Play options
+        // (Find Random Match, Create Room, Join Code, vs Bot, Pass & Play) sit comfortably in view.
+        if (actionsClippedBelow || rulesetOffsetFromTop > 36 || rulesetOffsetFromTop < 0) {
+          const desiredTop = Math.max(0, scrollContainer.scrollTop + rulesetOffsetFromTop - 10);
+          scrollContainer.scrollTo({ top: desiredTop, behavior });
+        }
+      } else {
+        rulesetEl.scrollIntoView({ behavior, block: 'start' });
+      }
+    });
+  };
+
   const handleSelectVariant = (variant: NoMercyVariant) => {
     setNoMercyConfig((prev) => ({
       ...prev,
@@ -349,6 +385,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
             : [...DEFAULT_CUSTOM_DRAFT_POWERS]
           : [...ALL_NO_MERCY_POWER_IDS],
     }));
+    scrollToNoMercyModePlayArea();
   };
 
   const handleTogglePower = (powerId: NoMercyPowerId) => {
@@ -855,7 +892,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 </div>
 
                 {/* Pick Arena Ruleset (Clean Light-Tinted 2x2 Grid) */}
-                <div className="space-y-1.5">
+                <div ref={noMercyRulesetSectionRef} className="space-y-1.5 scroll-mt-2">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="font-display text-xs sm:text-sm font-extrabold text-[#111827]">
                       Pick Arena Ruleset
@@ -950,57 +987,122 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       );
                     })}
                   </div>
-                </div>
 
-                {/* Play Live Card (Light Rose Tint + 2P/4P Toggle + Bold Red CTA) */}
-                <div className="rounded-2xl border-2 border-[#111827] bg-[#FFF1F2] p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-display text-xs sm:text-sm font-black text-[#111827] leading-tight">
-                        Play Live
-                      </div>
-                      <div className="text-[11px] font-semibold text-[#475569] truncate">
-                        Match with random online players
-                      </div>
-                    </div>
-                    <div
-                      className="flex items-center p-0.5 rounded-xl bg-white border-2 border-[#111827] shrink-0"
-                      aria-label="Player count"
-                    >
-                      {([2, 3, 4] as const).map((cnt) => (
-                        <button
-                          key={cnt}
-                          type="button"
-                          onClick={() => setPlayerCount(cnt)}
-                          className={`min-h-[30px] px-2 rounded-lg font-mono text-[11px] font-black cursor-pointer transition ${
-                            playerCount === cnt
-                              ? 'bg-[#FACC15] text-[#111827]'
-                              : 'text-[#475569] hover:text-[#111827]'
-                          }`}
+                  {/* Live Ruleset Spotlight — Adapts cleanly to Classic / Draft / Royale / Chase */}
+                  {(() => {
+                    const spotlightMap = {
+                      classic_chaos: {
+                        bg: 'bg-[#FFFBEB] border-[#FCD34D]',
+                        title: 'All 12 Powers · Mystery Crates',
+                        detail:
+                          'Start Turn 1 with 1 Attack + 1 Defense. Smash glowing ? crates on the track to reload.',
+                        ctaClass: 'game-btn-crimson',
+                        playCardBg: 'bg-[#FFFBEB]',
+                      },
+                      custom_draft: {
+                        bg: 'bg-[#EFF6FF] border-[#93C5FD]',
+                        title: `Custom Deck (${noMercyConfig.enabledPowers.length}/12 Active)`,
+                        detail:
+                          'Only your chosen powers drop in this match. Edit your deck now or fine-tune in the waiting room.',
+                        ctaClass: 'game-btn-blue',
+                        playCardBg: 'bg-[#EFF6FF]',
+                      },
+                      battle_royale: {
+                        bg: 'bg-[#FFF1F2] border-[#FDA4AF]',
+                        title: '4 Lives · Last Survivor Standing',
+                        detail:
+                          'Start with 1 Shield, Shadow Dodge & a Strike power. Survive knockouts and sudden-death Sky Storms.',
+                        ctaClass: 'game-btn-red',
+                        playCardBg: 'bg-[#FFF1F2]',
+                      },
+                      chase_leader: {
+                        bg: 'bg-[#ECFDF5] border-[#6EE7B7]',
+                        title: `${Math.round(noMercyConfig.chaseDurationMs / 60_000)}m Score Sprint → Crown Hunt`,
+                        detail:
+                          'Rack up points early, then #1 gets crowned with Defense drops while Hunters get Attack drops.',
+                        ctaClass: 'game-btn-green',
+                        playCardBg: 'bg-[#ECFDF5]',
+                      },
+                    } as const;
+                    const spot = spotlightMap[noMercyConfig.variant];
+                    return (
+                      <>
+                        <div
+                          key={`spot-${noMercyConfig.variant}`}
+                          className={`rounded-xl border px-2.5 py-2 flex items-start justify-between gap-2 animate-pop-in ${spot.bg}`}
                         >
-                          {cnt}P
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                          <div className="min-w-0">
+                            <div className="font-display text-[11px] font-black text-[#111827] leading-tight">
+                              {spot.title}
+                            </div>
+                            <p className="text-[10px] font-semibold text-[#475569] leading-snug mt-0.5">
+                              {spot.detail}
+                            </p>
+                          </div>
+                          {noMercyConfig.variant === 'custom_draft' && (
+                            <button
+                              type="button"
+                              onClick={() => setNoMercyDeckModalOpen(true)}
+                              className="shrink-0 min-h-[28px] px-2.5 py-1 rounded-lg bg-white border border-[#111827] font-display text-[10px] font-black text-[#1D4ED8] hover:bg-[#DBEAFE] cursor-pointer whitespace-nowrap"
+                            >
+                              Edit Deck
+                            </button>
+                          )}
+                        </div>
 
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => handleQuickOnlineMode(playerCount, 'nm_live')}
-                    className="min-h-[44px] w-full py-2 px-4 rounded-xl game-btn-crimson btn-gloss-sheen font-display font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                  >
-                    <Zap className="w-4 h-4 text-[#FEF08A] fill-[#FEF08A] shrink-0" />
-                    <span>
-                      {busyAction === 'nm_live'
-                        ? 'Matching Arena...'
-                        : `Find Random Match (${playerCount}P)`}
-                    </span>
-                  </button>
+                        {/* Play Live Card (Adapts tint & CTA to the chosen No Mercy ruleset) */}
+                        <div className={`rounded-2xl border-2 border-[#111827] p-2.5 space-y-2 transition-colors duration-200 ${spot.playCardBg}`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-display text-xs sm:text-sm font-black text-[#111827] leading-tight">
+                                Play {getNoMercyVariantMeta(noMercyConfig.variant).name}
+                              </div>
+                              <div className="text-[11px] font-semibold text-[#475569] truncate">
+                                Match with live online players
+                              </div>
+                            </div>
+                            <div
+                              className="flex items-center p-0.5 rounded-xl bg-white border-2 border-[#111827] shrink-0"
+                              aria-label="Player count"
+                            >
+                              {([2, 3, 4] as const).map((cnt) => (
+                                <button
+                                  key={cnt}
+                                  type="button"
+                                  onClick={() => setPlayerCount(cnt)}
+                                  className={`min-h-[30px] px-2 rounded-lg font-mono text-[11px] font-black cursor-pointer transition ${
+                                    playerCount === cnt
+                                      ? 'bg-[#FACC15] text-[#111827]'
+                                      : 'text-[#475569] hover:text-[#111827]'
+                                  }`}
+                                >
+                                  {cnt}P
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => handleQuickOnlineMode(playerCount, 'nm_live')}
+                            className={`min-h-[44px] w-full py-2 px-4 rounded-xl ${spot.ctaClass} btn-gloss-sheen font-display font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap`}
+                          >
+                            <Zap className="w-4 h-4 text-[#FEF08A] fill-[#FEF08A] shrink-0" />
+                            <span>
+                              {busyAction === 'nm_live'
+                                ? 'Matching Arena...'
+                                : `Find Random Match (${playerCount}P)`}
+                            </span>
+                          </button>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* Play with Friends + Offline Actions */}
-                <div className="space-y-2">
+                <div ref={noMercyPlayActionsRef} className="space-y-2">
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -1556,6 +1658,68 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 </button>
               </section>
             )}
+
+            {/* Optional No Mercy Pre-Match Ad Boost (Placed cleanly at the bottom of the page) */}
+            {isNoMercyTab && (() => {
+              const armedDef = pendingNoMercyBonusPower
+                ? getNoMercyPowerDef(pendingNoMercyBonusPower)
+                : null;
+              return (
+                <section
+                  className={`rounded-2xl border-2 px-3 py-2.5 flex items-center justify-between gap-2.5 ${
+                    armedDef
+                      ? 'bg-gradient-to-r from-[#ECFDF5] to-[#D1FAE5] border-[#059669]'
+                      : 'bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] border-[#111827] shadow-[0_3px_0_#111827]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {armedDef ? (
+                      <span
+                        className={`w-9 h-9 rounded-xl border-2 border-[#111827] bg-gradient-to-br ${armedDef.bgGradient} text-white flex items-center justify-center shrink-0 shadow-[0_2px_0_#111827]`}
+                      >
+                        <NoMercyPowerIcon powerId={armedDef.id} className="w-4 h-4" />
+                      </span>
+                    ) : (
+                      <span className="w-9 h-9 rounded-xl border-2 border-[#111827] bg-gradient-to-br from-[#FACC15] to-[#F97316] text-[#111827] flex items-center justify-center shrink-0 shadow-[0_2px_0_#111827]">
+                        <Zap className="w-4 h-4 fill-current" />
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
+                        {armedDef
+                          ? `Starter Boost Ready: ${armedDef.name}`
+                          : 'Start with +1 Bonus Power-Up'}
+                      </div>
+                      <div className="text-[10px] font-semibold text-[#475569] truncate">
+                        {armedDef
+                          ? 'Armed in Slot 3 for your next No Mercy match'
+                          : 'Watch a short ad to load an extra power on Turn 1'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {armedDef ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-display font-black text-[#047857] shrink-0 whitespace-nowrap">
+                      <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      <span>Armed</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        claimNoMercyStarterPowerAd({
+                          enabledPowers: noMercyConfig.enabledPowers,
+                        })
+                      }
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl game-btn-gold font-display font-black text-[11px] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <PlaySquare className="w-3.5 h-3.5 shrink-0" />
+                      <span>Watch Ad</span>
+                    </button>
+                  )}
+                </section>
+              );
+            })()}
           </div>
 
           {/* RIGHT / SECONDARY COLUMN (5 cols on desktop, always shown on Classic and Desktop No Mercy) */}

@@ -5,7 +5,6 @@ import {
   NoMercyTargetType,
   NoMercyVariant,
 } from '../types';
-import nmMysteryCrateImg from '../assets/images/nm_mystery_crate_burst_1796462219832.jpg';
 
 export interface NoMercyPowerDef {
   id: NoMercyPowerId;
@@ -28,8 +27,6 @@ export interface NoMercyCategoryMeta {
   pillText: string;
   borderHex: string;
 }
-
-export const NM_MYSTERY_CRATE_IMAGE = nmMysteryCrateImg;
 
 export interface NoMercyVariantMeta {
   id: NoMercyVariant;

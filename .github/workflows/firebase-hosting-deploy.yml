@@ -1,0 +1,80 @@
+name: Deploy Web App to Firebase Hosting
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: firebase-hosting-live
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-hosting:
+    name: Build & Deploy to Firebase Hosting
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Firebase deploy secret is configured
+        id: check_secret
+        env:
+          HAS_PRIMARY_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+          HAS_CLI_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0829075952 != '' }}
+        run: |
+          if [ "$HAS_PRIMARY_SA" != "true" ] && [ "$HAS_CLI_SA" != "true" ]; then
+            {
+              echo "## Firebase Hosting Auto-Deploy — One-Time Secret Required"
+              echo ""
+              echo "To enable automatic deploys to \`https://gen-lang-client-0829075952.web.app\` and \`https://gen-lang-client-0829075952.firebaseapp.com\`:"
+              echo ""
+              echo "1. Open **Firebase Console -> Project Settings -> Service accounts** for \`gen-lang-client-0829075952\` (or Google Cloud IAM) and generate a Service Account JSON key with the **Firebase Hosting Admin** role."
+              echo "2. In your GitHub repository, go to **Settings -> Secrets and variables -> Actions -> New repository secret**."
+              echo "3. Name it \`FIREBASE_SERVICE_ACCOUNT\` and paste the full JSON key contents."
+              echo "4. Re-run this workflow (or push a new commit to \`main\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Missing GitHub secret FIREBASE_SERVICE_ACCOUNT. See the workflow summary for the 1-minute setup steps."
+            exit 1
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Type-check & build production web bundle
+        env:
+          VITE_GA_MEASUREMENT_ID: ${{ secrets.VITE_GA_MEASUREMENT_ID }}
+          VITE_CDN_ASSETS_BASE_URL: ${{ vars.VITE_CDN_ASSETS_BASE_URL }}
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Deploy to Firebase Hosting (Live)
+        id: firebase_deploy
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT || secrets.FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0829075952 }}
+          channelId: live
+          projectId: gen-lang-client-0829075952
+
+      - name: Publish Hosting Deploy Summary
+        run: |
+          {
+            echo "## Ludo Crown — Firebase Hosting Deployed"
+            echo ""
+            echo "- **Primary Web Domain:** https://gen-lang-client-0829075952.web.app"
+            echo "- **Alternate Domain:** https://gen-lang-client-0829075952.firebaseapp.com"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

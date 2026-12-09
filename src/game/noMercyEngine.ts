@@ -214,6 +214,22 @@ export function createInitialNoMercyState(
           : allowedPool[(idx + 1) % allowedPool.length];
       base.heldPowers[c] = p1 === p2 ? [p1] : [p1, p2];
     }
+
+    // Optional pre-match rewarded ad bonus power-up (fills Slot 3/3 cleanly)
+    if (
+      seat.bonusPowerId &&
+      ALL_NO_MERCY_POWER_IDS.includes(seat.bonusPowerId) &&
+      base.heldPowers[c].length < MAX_HELD_POWERS
+    ) {
+      let granted: NoMercyPowerId = seat.bonusPowerId;
+      if (base.heldPowers[c].includes(granted)) {
+        const distinctPool = allowedPool.filter((id) => !base.heldPowers[c].includes(id));
+        if (distinctPool.length > 0) {
+          granted = distinctPool[Math.floor(Math.random() * distinctPool.length)];
+        }
+      }
+      base.heldPowers[c] = [...base.heldPowers[c], granted].slice(0, MAX_HELD_POWERS);
+    }
   });
 
   return base;

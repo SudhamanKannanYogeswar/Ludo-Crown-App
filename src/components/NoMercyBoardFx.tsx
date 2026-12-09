@@ -1,15 +1,80 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+import { NO_MERCY_POWER_CATALOG } from '../data/noMercyCatalog';
 import { MAIN_TRACK } from '../game/ludoEngine';
-import { NoMercyFxEvent, PlayerColor } from '../types';
+import { NoMercyFxEvent, NoMercyPowerId, PlayerColor } from '../types';
 
-const CELL = 40;
-
-const YARD_CENTERS: Record<PlayerColor, [number, number]> = {
-  red: [120, 120],
-  green: [480, 120],
-  yellow: [480, 480],
-  blue: [120, 480],
+const POWER_CATEGORY_COLORS: Record<string, { bg: string; glow: string }> = {
+  attack: { bg: '#EF4444', glow: '#FCA5A5' },
+  defense: { bg: '#0284C7', glow: '#7DD3FC' },
+  control: { bg: '#7C3AED', glow: '#D8B4FE' },
+  utility: { bg: '#F59E0B', glow: '#FEF08A' },
 };
+
+const REEL_CYCLE_IDS: NoMercyPowerId[] = [
+  'instant_kill',
+  'iron_shield',
+  'freeze_all',
+  'nitro_boost',
+  'cluster_grenade',
+  'pin_swap',
+];
+
+function resolveAcquiredPowerId(outcomeTag?: string): NoMercyPowerId | null {
+  if (!outcomeTag) return null;
+  const normalized = outcomeTag.replace(/^\+/, '').trim().toUpperCase();
+  if (!normalized) return null;
+  const match = NO_MERCY_POWER_CATALOG.find(
+    (p) =>
+      p.shortName.toUpperCase() === normalized ||
+      p.name.toUpperCase() === normalized ||
+      p.id.toUpperCase() === normalized
+  );
+  return match ? match.id : null;
+}
+
+const LOGICAL_SIZE = 600;
+const CELL = 40;
+const YARD_SIZE = 6 * CELL; // 240
+
+const YARD_RECTS: Record<PlayerColor, { x: number; y: number; cx: number; cy: number }> = {
+  red: { x: 0, y: 0, cx: 120, cy: 120 },
+  green: { x: 360, y: 0, cx: 480, cy: 120 },
+  yellow: { x: 360, y: 360, cx: 480, cy: 480 },
+  blue: { x: 0, y: 360, cx: 120, cy: 480 },
+};
+
+const ALL_PLAYER_COLORS: PlayerColor[] = ['red', 'green', 'yellow', 'blue'];
+
+interface HousePalette {
+  primary: string;
+  bright: string;
+  deep: string;
+  rgb: string;
+}
+
+const HOUSE_PALETTES: Record<PlayerColor, HousePalette> = {
+  red: { primary: '#F43F5E', bright: '#FDA4AF', deep: '#9F1239', rgb: '244, 63, 94' },
+  green: { primary: '#10B981', bright: '#6EE7B7', deep: '#065F46', rgb: '16, 185, 129' },
+  yellow: { primary: '#F59E0B', bright: '#FEF08A', deep: '#92400E', rgb: '245, 158, 11' },
+  blue: { primary: '#2563EB', bright: '#7DD3FC', deep: '#1E3A8A', rgb: '37, 99, 235' },
+};
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  stroke?: string;
+  life: number;
+  maxLife: number;
+  drag: number;
+  gravity: number;
+  rot: number;
+  vrot: number;
+  kind: 'spark' | 'smoke' | 'star' | 'ice' | 'shard' | 'ring';
+}
 
 function getTrackCenter(gIdx: number): [number, number] | null {
   const coord = MAIN_TRACK[gIdx];
@@ -17,20 +82,1008 @@ function getTrackCenter(gIdx: number): [number, number] | null {
   return [(coord[1] + 0.5) * CELL, (coord[0] + 0.5) * CELL];
 }
 
-function buildStarburstPoints(
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function easeOutCubic(t: number): number {
+  const u = 1 - clamp01(t);
+  return 1 - u * u * u;
+}
+
+function easeInOutCubic(t: number): number {
+  const x = clamp01(t);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+function easeOutBack(t: number): number {
+  const x = clamp01(t);
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
+/**
+ * Computes a control point for a graceful quadratic Bezier arc curving toward board interior
+ */
+function getArcControl(
+  from: [number, number],
+  to: [number, number],
+  arcLift = 72
+): [number, number] {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const dist = Math.hypot(dx, dy) || 1;
+  const midX = (from[0] + to[0]) / 2;
+  const midY = (from[1] + to[1]) / 2;
+  const nx = -dy / dist;
+  const ny = dx / dist;
+  const lift = Math.min(arcLift, dist * 0.34);
+
+  const ax = midX + nx * lift;
+  const ay = midY + ny * lift;
+  const bx = midX - nx * lift;
+  const by = midY - ny * lift;
+  const da = Math.hypot(ax - 300, ay - 300);
+  const db = Math.hypot(bx - 300, by - 300);
+  return da <= db ? [ax, ay] : [bx, by];
+}
+
+function evalQuad(
+  p0: [number, number],
+  p1: [number, number],
+  p2: [number, number],
+  t: number
+): [number, number] {
+  const u = 1 - t;
+  return [
+    u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+    u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+  ];
+}
+
+function evalQuadTangent(
+  p0: [number, number],
+  p1: [number, number],
+  p2: [number, number],
+  t: number
+): number {
+  const dx = 2 * (1 - t) * (p1[0] - p0[0]) + 2 * t * (p2[0] - p1[0]);
+  const dy = 2 * (1 - t) * (p1[1] - p0[1]) + 2 * t * (p2[1] - p1[1]);
+  return Math.atan2(dy, dx);
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawStarPolygon(
+  ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   outerR: number,
   innerR: number,
-  spikes = 10
-): string {
-  const pts: string[] = [];
+  spikes: number,
+  rot = 0
+) {
+  ctx.beginPath();
   for (let i = 0; i < spikes * 2; i++) {
     const r = i % 2 === 0 ? outerR : innerR;
-    const angle = (Math.PI * i) / spikes - Math.PI / 2;
-    pts.push(`${(cx + Math.cos(angle) * r).toFixed(1)},${(cy + Math.sin(angle) * r).toFixed(1)}`);
+    const a = rot + (Math.PI * i) / spikes - Math.PI / 2;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
   }
-  return pts.join(' ');
+  ctx.closePath();
+}
+
+function drawHexagon(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, rot = 0) {
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = rot + (Math.PI / 3) * i - Math.PI / 2;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+/**
+ * Draws a tapered, glowing colored energy ribbon along a sub-segment [tStart, tEnd]
+ * of a quadratic Bezier curve so beams genuinely streak from the player's house to the target.
+ */
+function drawEnergyRibbon(
+  ctx: CanvasRenderingContext2D,
+  p0: [number, number],
+  ctrl: [number, number],
+  p2: [number, number],
+  tStart: number,
+  tEnd: number,
+  palette: HousePalette,
+  alpha: number,
+  coreColor = '#FFFFFF',
+  widthScale = 1
+) {
+  const a0 = clamp01(tStart);
+  const a1 = clamp01(tEnd);
+  if (a1 - a0 <= 0.005 || alpha <= 0.01) return;
+
+  const steps = 24;
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = a0 + ((a1 - a0) * i) / steps;
+    pts.push(evalQuad(p0, ctrl, p2, u));
+  }
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Outer radiant bloom
+  ctx.globalAlpha = alpha * 0.45;
+  ctx.strokeStyle = palette.bright;
+  ctx.lineWidth = 20 * widthScale;
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.stroke();
+
+  // Mid vivid player color beam
+  ctx.globalAlpha = alpha * 0.92;
+  ctx.strokeStyle = palette.primary;
+  ctx.lineWidth = 10 * widthScale;
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.stroke();
+
+  // Hot white/accent core
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = coreColor;
+  ctx.lineWidth = 3.6 * widthScale;
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Draws a procedural jagged lightning bolt between two points (re-seeds every ~50ms for crisp electric crackle).
+ */
+function drawJaggedLightning(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  seed: number,
+  outerColor: string,
+  coreColor: string,
+  width: number,
+  alpha: number,
+  jitter = 16
+) {
+  if (alpha <= 0.01) return;
+  const segments = 7;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  const pts: Array<[number, number]> = [[x1, y1]];
+  let s = seed * 16807 + 12345;
+  for (let i = 1; i < segments; i++) {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    const rand = ((s % 1000) / 1000 - 0.5) * 2;
+    const frac = i / segments;
+    const taper = Math.sin(frac * Math.PI);
+    pts.push([
+      x1 + dx * frac + nx * rand * jitter * taper,
+      y1 + dy * frac + ny * rand * jitter * taper,
+    ]);
+  }
+  pts.push([x2, y2]);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Electric outer halo
+  ctx.globalAlpha = alpha * 0.45;
+  ctx.strokeStyle = outerColor;
+  ctx.lineWidth = width * 2.7;
+  ctx.beginPath();
+  pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  ctx.stroke();
+
+  // Dark cel outline
+  ctx.globalAlpha = alpha * 0.9;
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = width * 1.45;
+  ctx.beginPath();
+  pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  ctx.stroke();
+
+  // Main bolt body
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = outerColor;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  ctx.stroke();
+
+  // White-hot center filament
+  ctx.strokeStyle = coreColor;
+  ctx.lineWidth = Math.max(2, width * 0.42);
+  ctx.beginPath();
+  pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Draws the dramatic glowing Player House initiation aura (illuminates the 6x6 corner yard
+ * with radial bloom, double pulsing border, scanning corner brackets, and radiating waves).
+ */
+function drawPlayerHouseInitiation(
+  ctx: CanvasRenderingContext2D,
+  color: PlayerColor,
+  t: number,
+  mode: 'launch' | 'buff' | 'pickup'
+) {
+  const rect = YARD_RECTS[color];
+  const palette = HOUSE_PALETTES[color];
+  if (!rect || !palette) return;
+
+  const { x, y, cx, cy } = rect;
+  const fadeIn = clamp01(t / 0.12);
+  const fadeOut = mode === 'buff' ? clamp01((1 - t) / 0.25) : clamp01((0.78 - t) / 0.28);
+  const intensity = fadeIn * fadeOut;
+  if (intensity <= 0.01) return;
+
+  const pulse = 0.85 + 0.15 * Math.sin(t * Math.PI * 10);
+
+  ctx.save();
+
+  // 1. Radiant color bloom filling the player's 6x6 house
+  const grad = ctx.createRadialGradient(cx, cy, 12, cx, cy, 170);
+  grad.addColorStop(0, `rgba(${palette.rgb}, ${(0.62 * intensity).toFixed(3)})`);
+  grad.addColorStop(0.55, `rgba(${palette.rgb}, ${(0.34 * intensity).toFixed(3)})`);
+  grad.addColorStop(1, `rgba(${palette.rgb}, ${(0.14 * intensity).toFixed(3)})`);
+  drawRoundedRectPath(ctx, x + 2, y + 2, YARD_SIZE - 4, YARD_SIZE - 4, 14);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // 2. Bold glowing double border framing the active house
+  ctx.globalAlpha = intensity * pulse;
+  ctx.strokeStyle = palette.bright;
+  ctx.lineWidth = 10;
+  ctx.stroke();
+
+  drawRoundedRectPath(ctx, x + 5, y + 5, YARD_SIZE - 10, YARD_SIZE - 10, 11);
+  ctx.strokeStyle = palette.primary;
+  ctx.lineWidth = 4.5;
+  ctx.stroke();
+
+  // 3. Crisp animated corner launch brackets
+  const inset = 9 + (1 - easeOutCubic(clamp01(t / 0.22))) * 14;
+  const clen = 34;
+  ctx.globalAlpha = intensity;
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  // TL
+  ctx.moveTo(x + inset, y + inset + clen);
+  ctx.lineTo(x + inset, y + inset);
+  ctx.lineTo(x + inset + clen, y + inset);
+  // TR
+  ctx.moveTo(x + YARD_SIZE - inset - clen, y + inset);
+  ctx.lineTo(x + YARD_SIZE - inset, y + inset);
+  ctx.lineTo(x + YARD_SIZE - inset, y + inset + clen);
+  // BL
+  ctx.moveTo(x + inset, y + YARD_SIZE - inset - clen);
+  ctx.lineTo(x + inset, y + YARD_SIZE - inset);
+  ctx.lineTo(x + inset + clen, y + YARD_SIZE - inset);
+  // BR
+  ctx.moveTo(x + YARD_SIZE - inset - clen, y + YARD_SIZE - inset);
+  ctx.lineTo(x + YARD_SIZE - inset, y + YARD_SIZE - inset);
+  ctx.lineTo(x + YARD_SIZE - inset, y + YARD_SIZE - inset - clen);
+  ctx.stroke();
+
+  // 4. Two expanding shockwave rings bursting out of the house center
+  for (let i = 0; i < 2; i++) {
+    const rt = clamp01((t - i * 0.08) / 0.42);
+    if (rt > 0 && rt < 1) {
+      const r = 22 + easeOutCubic(rt) * 112;
+      ctx.globalAlpha = (1 - rt) * 0.85;
+      ctx.strokeStyle = i === 0 ? '#FFFFFF' : palette.bright;
+      ctx.lineWidth = (1 - rt) * 7 + 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  // 5. Rotating energy sunburst inside the house during charge-up
+  if (mode !== 'pickup') {
+    const burstScale = easeOutBack(clamp01(t / 0.22));
+    const burstFade = mode === 'buff' ? fadeOut : clamp01((0.46 - t) / 0.18);
+    if (burstFade > 0.01) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(burstScale, burstScale);
+      ctx.globalAlpha = burstFade * 0.9;
+      drawStarPolygon(ctx, 0, 0, 56, 28, 10, t * 2.4);
+      ctx.fillStyle = palette.primary;
+      ctx.fill();
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      drawStarPolygon(ctx, 0, 0, 38, 18, 10, -t * 1.8);
+      ctx.fillStyle = palette.bright;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.strokeStyle = palette.deep;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws crisp cel-shaded cartoon objects (used both in house launch medallion & flying projectile)
+ */
+function drawRocket(ctx: CanvasRenderingContext2D, palette: HousePalette, flameScale = 1) {
+  // Animated roaring flame jet at tail (pointing left along -X since nose points +X)
+  if (flameScale > 0) {
+    ctx.beginPath();
+    ctx.moveTo(-14, -7);
+    ctx.quadraticCurveTo(-26 - flameScale * 14, 0, -14, 7);
+    ctx.closePath();
+    ctx.fillStyle = '#F97316';
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-14, -4);
+    ctx.quadraticCurveTo(-21 - flameScale * 8, 0, -14, 4);
+    ctx.closePath();
+    ctx.fillStyle = '#FEF08A';
+    ctx.fill();
+  }
+
+  // Side fins in caster's house color
+  ctx.fillStyle = palette.primary;
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.6;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-6, -8);
+  ctx.lineTo(-17, -17);
+  ctx.lineTo(-14, -5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-6, 8);
+  ctx.lineTo(-17, 17);
+  ctx.lineTo(-14, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // White fuselage pointing +X
+  ctx.beginPath();
+  ctx.moveTo(22, 0);
+  ctx.quadraticCurveTo(12, -11, -13, -9);
+  ctx.lineTo(-13, 9);
+  ctx.quadraticCurveTo(12, 11, 22, 0);
+  ctx.closePath();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.stroke();
+
+  // Colored nose cone
+  ctx.beginPath();
+  ctx.moveTo(22, 0);
+  ctx.quadraticCurveTo(15, -7, 8, -8);
+  ctx.lineTo(8, 8);
+  ctx.quadraticCurveTo(15, 7, 22, 0);
+  ctx.closePath();
+  ctx.fillStyle = palette.primary;
+  ctx.fill();
+  ctx.stroke();
+
+  // Cockpit porthole
+  ctx.beginPath();
+  ctx.arc(-1, 0, 5, 0, Math.PI * 2);
+  ctx.fillStyle = '#38BDF8';
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+}
+
+function drawLitBomb(ctx: CanvasRenderingContext2D, palette: HousePalette, sparkPhase: number) {
+  // Fuse stem
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(2, -13);
+  ctx.quadraticCurveTo(10, -24, 18, -19);
+  ctx.stroke();
+
+  // Fizzing fuse spark
+  drawStarPolygon(ctx, 19, -19, 8 + Math.sin(sparkPhase * 28) * 2.5, 3.5, 6, sparkPhase * 12);
+  ctx.fillStyle = '#FEF08A';
+  ctx.fill();
+  ctx.strokeStyle = '#F43F5E';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Fuse cap
+  ctx.fillStyle = '#64748B';
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.4;
+  drawRoundedRectPath(ctx, -5, -16, 10, 6, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Glossy bomb sphere rimmed with caster's color
+  ctx.beginPath();
+  ctx.arc(0, 2, 15, 0, Math.PI * 2);
+  ctx.fillStyle = '#1E293B';
+  ctx.fill();
+  ctx.strokeStyle = palette.primary;
+  ctx.lineWidth = 3.6;
+  ctx.stroke();
+
+  // Inner ink outline
+  ctx.beginPath();
+  ctx.arc(0, 2, 12.5, 0, Math.PI * 2);
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Gloss highlight
+  ctx.save();
+  ctx.translate(-5, -3);
+  ctx.rotate(-0.45);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 3.5, 5.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.82)';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBoomerang(ctx: CanvasRenderingContext2D, palette: HousePalette) {
+  ctx.beginPath();
+  ctx.moveTo(-18, -12);
+  ctx.quadraticCurveTo(6, -20, 18, 13);
+  ctx.quadraticCurveTo(10, 16, 5, 8);
+  ctx.quadraticCurveTo(1, -4, -14, -2);
+  ctx.quadraticCurveTo(-20, -4, -18, -12);
+  ctx.closePath();
+  ctx.fillStyle = palette.primary;
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Bright racing stripes
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(6, -2);
+  ctx.lineTo(13, 3);
+  ctx.moveTo(-12, -8);
+  ctx.lineTo(-6, -9);
+  ctx.stroke();
+}
+
+function drawThunderCloud(ctx: CanvasRenderingContext2D, x: number, y: number, palette: HousePalette | null, scale = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  ctx.beginPath();
+  ctx.moveTo(-26, 9);
+  ctx.bezierCurveTo(-33, 9, -37, 2, -33, -5);
+  ctx.bezierCurveTo(-30, -11, -23, -13, -18, -10);
+  ctx.bezierCurveTo(-14, -20, -2, -23, 6, -18);
+  ctx.bezierCurveTo(14, -22, 25, -17, 27, -8);
+  ctx.bezierCurveTo(34, -7, 37, 1, 33, 7);
+  ctx.bezierCurveTo(30, 10, 26, 11, 20, 11);
+  ctx.lineTo(-22, 11);
+  ctx.closePath();
+
+  ctx.fillStyle = '#334155';
+  ctx.fill();
+  ctx.strokeStyle = palette ? palette.primary : '#111827';
+  ctx.lineWidth = 3.8;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Bright cloud rim highlight
+  ctx.beginPath();
+  ctx.moveTo(-17, -2);
+  ctx.quadraticCurveTo(-6, -13, 7, -10);
+  ctx.quadraticCurveTo(14, -12, 19, -4);
+  ctx.strokeStyle = palette ? palette.bright : '#94A3B8';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawShieldCrest(ctx: CanvasRenderingContext2D, scale: number, innerColor: string) {
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.beginPath();
+  ctx.moveTo(0, -28);
+  ctx.lineTo(24, -18);
+  ctx.lineTo(21, 5);
+  ctx.quadraticCurveTo(18, 20, 0, 30);
+  ctx.quadraticCurveTo(-18, 20, -21, 5);
+  ctx.lineTo(-24, -18);
+  ctx.closePath();
+  ctx.fillStyle = '#38BDF8';
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3.4;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Right facet shading
+  ctx.beginPath();
+  ctx.moveTo(0, -22);
+  ctx.lineTo(17, -14);
+  ctx.lineTo(15, 4);
+  ctx.quadraticCurveTo(12, 14, 0, 22);
+  ctx.closePath();
+  ctx.fillStyle = '#0284C7';
+  ctx.fill();
+
+  // Center jewel
+  ctx.beginPath();
+  ctx.moveTo(0, -11);
+  ctx.lineTo(8, -2);
+  ctx.lineTo(0, 10);
+  ctx.lineTo(-8, -2);
+  ctx.closePath();
+  ctx.fillStyle = innerColor;
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawGhostCrest(ctx: CanvasRenderingContext2D, scale: number, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.scale(scale, scale);
+  ctx.beginPath();
+  ctx.moveTo(-20, 20);
+  ctx.lineTo(-20, -4);
+  ctx.bezierCurveTo(-20, -18, -11, -26, 0, -26);
+  ctx.bezierCurveTo(11, -26, 20, -18, 20, -4);
+  ctx.lineTo(20, 20);
+  ctx.lineTo(13, 13);
+  ctx.lineTo(6, 20);
+  ctx.lineTo(0, 13);
+  ctx.lineTo(-6, 20);
+  ctx.lineTo(-13, 13);
+  ctx.closePath();
+  ctx.fillStyle = '#2DD4BF';
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3.2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Eyes
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(-7, -6, 4.5, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(7, -6, 4.5, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#111827';
+  ctx.beginPath();
+  ctx.arc(-5.5, -5.5, 2.3, 0, Math.PI * 2);
+  ctx.arc(8.5, -5.5, 2.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSnowflakeCrystal(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, rot: number, alpha: number) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.globalAlpha = alpha;
+
+  drawHexagon(ctx, 0, 0, r, 0);
+  ctx.fillStyle = '#BAE6FD';
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  drawHexagon(ctx, 0, 0, r * 0.7, 0);
+  ctx.fillStyle = '#E0F2FE';
+  ctx.fill();
+
+  ctx.strokeStyle = '#0284C7';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const a = (Math.PI / 3) * i;
+    const dx = Math.cos(a) * r * 0.62;
+    const dy = Math.sin(a) * r * 0.62;
+    ctx.beginPath();
+    ctx.moveTo(-dx, -dy);
+    ctx.lineTo(dx, dy);
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = '#0284C7';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBrickWall(ctx: CanvasRenderingContext2D, palette: HousePalette, scale = 1) {
+  ctx.save();
+  ctx.scale(scale, scale);
+  drawRoundedRectPath(ctx, -19, -15, 38, 30, 6);
+  ctx.fillStyle = palette.primary;
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(-19, 0);
+  ctx.lineTo(19, 0);
+  ctx.moveTo(0, -15);
+  ctx.lineTo(0, 0);
+  ctx.moveTo(-9.5, 0);
+  ctx.lineTo(-9.5, 15);
+  ctx.moveTo(9.5, 0);
+  ctx.lineTo(9.5, 15);
+  ctx.stroke();
+
+  drawRoundedRectPath(ctx, -14, -11, 11, 4.5, 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.82)';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawTargetReticle(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, rot: number, color: string, alpha: number) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.globalAlpha = alpha;
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 6]);
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.65, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 4 crosshair ticks
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 4; i++) {
+    const a = (Math.PI / 2) * i;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * (r * 0.52), Math.sin(a) * (r * 0.52));
+    ctx.lineTo(Math.cos(a) * (r * 1.22), Math.sin(a) * (r * 1.22));
+    ctx.stroke();
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.8;
+  for (let i = 0; i < 4; i++) {
+    const a = (Math.PI / 2) * i;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * (r * 0.52), Math.sin(a) * (r * 0.52));
+    ctx.lineTo(Math.cos(a) * (r * 1.22), Math.sin(a) * (r * 1.22));
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawHousePowerEmblem(
+  ctx: CanvasRenderingContext2D,
+  fx: NoMercyFxEvent,
+  x: number,
+  y: number,
+  palette: HousePalette,
+  t: number
+) {
+  const pop = easeOutBack(clamp01(t / 0.22));
+  const fade = clamp01((0.46 - t) / 0.14);
+  if (fade <= 0.01) return;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(pop * 0.92, pop * 0.92);
+  ctx.globalAlpha = fade;
+
+  switch (fx.powerId) {
+    case 'instant_kill':
+      ctx.rotate(-0.6);
+      drawRocket(ctx, palette, 0.8);
+      break;
+    case 'cluster_grenade':
+      drawLitBomb(ctx, palette, t);
+      break;
+    case 'lightning_strike':
+      // Chunky yellow lightning icon
+      ctx.beginPath();
+      ctx.moveTo(4, -20);
+      ctx.lineTo(-10, 2);
+      ctx.lineTo(-1, 2);
+      ctx.lineTo(-6, 20);
+      ctx.lineTo(12, -3);
+      ctx.lineTo(3, -3);
+      ctx.closePath();
+      ctx.fillStyle = '#FACC15';
+      ctx.fill();
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      break;
+    case 'knockback_5':
+      ctx.rotate(t * 6);
+      drawBoomerang(ctx, palette);
+      break;
+    case 'blocker_wall':
+      drawBrickWall(ctx, palette, 0.85);
+      break;
+    case 'freeze_all':
+      drawSnowflakeCrystal(ctx, 0, 0, 20, t * 2, 1);
+      break;
+    case 'reverse_turn':
+      ctx.strokeStyle = palette.deep;
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, -Math.PI * 0.75, Math.PI * 0.15);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, Math.PI * 0.25, Math.PI * 1.15);
+      ctx.stroke();
+      break;
+    case 'pin_swap':
+      ctx.strokeStyle = palette.primary;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(-8, 0, 9, 0, Math.PI * 2);
+      ctx.arc(8, 0, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    case 'iron_shield':
+      drawShieldCrest(ctx, 0.72, '#38BDF8');
+      break;
+    case 'dodge_evade':
+      drawGhostCrest(ctx, 0.72, 1);
+      break;
+    case 'cleanse_purge':
+      drawStarPolygon(ctx, 0, 0, 17, 7, 4, t * 2.5);
+      ctx.fillStyle = '#67E8F9';
+      ctx.fill();
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      drawStarPolygon(ctx, 11, -10, 6, 2.5, 4, -t * 3);
+      ctx.fillStyle = '#FEF08A';
+      ctx.fill();
+      break;
+    case 'nitro_boost':
+      // Chunky nitro rocket flame badge
+      ctx.beginPath();
+      ctx.moveTo(0, -19);
+      ctx.bezierCurveTo(13, -7, 15, 8, 0, 19);
+      ctx.bezierCurveTo(-15, 8, -13, -7, 0, -19);
+      ctx.closePath();
+      ctx.fillStyle = '#F97316';
+      ctx.fill();
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.bezierCurveTo(6, -1, 7, 7, 0, 13);
+      ctx.bezierCurveTo(-7, 7, -6, -1, 0, -8);
+      ctx.closePath();
+      ctx.fillStyle = '#FEF08A';
+      ctx.fill();
+      break;
+    default:
+      drawStarPolygon(ctx, 0, 0, 16, 7, 5, t * 3);
+      ctx.fillStyle = '#FEF08A';
+      ctx.fill();
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      break;
+  }
+
+  ctx.restore();
+}
+
+function drawAcquiredPowerMedallion(
+  ctx: CanvasRenderingContext2D,
+  powerId: NoMercyPowerId,
+  x: number,
+  y: number,
+  scale: number,
+  alpha: number,
+  palette: HousePalette,
+  t: number,
+  holographic = false
+) {
+  if (alpha <= 0.01 || scale <= 0.02) return;
+  const def = NO_MERCY_POWER_CATALOG.find((p) => p.id === powerId);
+  const catStyle = POWER_CATEGORY_COLORS[def?.category || 'utility'] || POWER_CATEGORY_COLORS.utility;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.globalAlpha = alpha;
+
+  // Radiant golden outer glow halo
+  const halo = ctx.createRadialGradient(0, 0, 10, 0, 0, 44);
+  halo.addColorStop(0, holographic ? 'rgba(254, 240, 138, 0.85)' : 'rgba(250, 204, 21, 0.72)');
+  halo.addColorStop(0.55, `rgba(${palette.rgb}, 0.32)`);
+  halo.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, 44, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Spinning golden sunburst rays behind coin
+  if (!holographic) {
+    ctx.save();
+    ctx.rotate(t * 2.8);
+    ctx.fillStyle = 'rgba(254, 240, 138, 0.78)';
+    for (let i = 0; i < 8; i++) {
+      ctx.rotate(Math.PI / 4);
+      ctx.beginPath();
+      ctx.moveTo(0, -18);
+      ctx.lineTo(4.5, -34);
+      ctx.lineTo(-4.5, -34);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Outer golden coin rim
+  ctx.beginPath();
+  ctx.arc(0, 0, 26, 0, Math.PI * 2);
+  const rimGrad = ctx.createLinearGradient(-22, -22, 22, 22);
+  rimGrad.addColorStop(0, '#FFF7B2');
+  rimGrad.addColorStop(0.5, '#FACC15');
+  rimGrad.addColorStop(1, '#D97706');
+  ctx.fillStyle = rimGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  // Inner category-colored core
+  ctx.beginPath();
+  ctx.arc(0, 0, 20.5, 0, Math.PI * 2);
+  const coreGrad = ctx.createRadialGradient(-6, -7, 2, 0, 0, 22);
+  coreGrad.addColorStop(0, '#FFFFFF');
+  coreGrad.addColorStop(0.35, catStyle.glow);
+  coreGrad.addColorStop(1, catStyle.bg);
+  ctx.fillStyle = coreGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Power emblem centered cleanly inside coin
+  drawHousePowerEmblem(
+    ctx,
+    { id: 0, powerId, actorColor: 'yellow', trackIndices: [] },
+    0,
+    0,
+    palette,
+    0.2
+  );
+
+  // Diagonal glossy specular highlight
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, 20, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255,255,255,0.28)';
+  ctx.beginPath();
+  ctx.ellipse(-6, -12, 16, 7, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+export function getNoMercyFxDurationMs(fx: NoMercyFxEvent): number {
+  if (fx.powerId === 'mystery_pickup') return 1750;
+  if (
+    fx.powerId === 'iron_shield' ||
+    fx.powerId === 'dodge_evade' ||
+    fx.powerId === 'cleanse_purge' ||
+    fx.powerId === 'nitro_boost'
+  ) {
+    return 1450;
+  }
+  return 1750;
 }
 
 interface NoMercyBoardFxProps {
@@ -38,739 +1091,1395 @@ interface NoMercyBoardFxProps {
 }
 
 /**
- * Creative Cel-Shaded Cartoon / Retro Arcade Power VFX Layer
- * Thick ink outlines (#111827), crisp comic starbursts, space/retro motifs, and snappy auto-fade.
+ * High-DPI 60fps Canvas 2D Cinematic Power VFX Engine (Zero Dialog Boxes!)
+ *
+ * Drives real requestAnimationFrame projectile physics, player-house initiation glows,
+ * animated colored energy ribbons, live spark/ember/ice particle systems, and crisp
+ * cel-shaded impacts directly over the 600x600 board so every player immediately understands:
+ *   1. WHO cast the power (illuminated corner house + colored launch crest)
+ *   2. WHAT power was used (the actual themed rocket/bomb/lightning/frost/boomerang/shield/UFO)
+ *   3. WHERE it landed (curved energy beam + synchronized particle explosion on the exact tiles)
  */
-export function NoMercyBoardFx({ fx }: NoMercyBoardFxProps) {
-  if (!fx) return null;
-  const trackIndices = Array.isArray(fx.trackIndices) ? fx.trackIndices : [];
-  const anchorTrack = trackIndices[0] !== undefined ? getTrackCenter(trackIndices[0]) : null;
-  const actorYard = YARD_CENTERS[fx.actorColor] || [300, 300];
-  const targetYard = fx.targetColor ? YARD_CENTERS[fx.targetColor] || actorYard : actorYard;
+export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercyBoardFxProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const calloutX = anchorTrack
-    ? Math.max(76, Math.min(524, anchorTrack[0]))
-    : fx.powerId === 'iron_shield' ||
-        fx.powerId === 'dodge_evade' ||
-        fx.powerId === 'cleanse_purge' ||
-        fx.powerId === 'nitro_boost'
-      ? Math.max(82, Math.min(518, actorYard[0]))
-      : 300;
-  const calloutY = anchorTrack
-    ? Math.max(48, anchorTrack[1] - 32)
-    : fx.powerId === 'iron_shield' ||
-        fx.powerId === 'dodge_evade' ||
-        fx.powerId === 'cleanse_purge' ||
-        fx.powerId === 'nitro_boost'
-      ? Math.max(54, actorYard[1] - 28)
-      : 292;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !fx) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = LOGICAL_SIZE * dpr;
+    canvas.height = LOGICAL_SIZE * dpr;
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const durationMs = getNoMercyFxDurationMs(fx);
+    const trackIndices = Array.isArray(fx.trackIndices) ? fx.trackIndices : [];
+    const targetPts = trackIndices
+      .map((idx) => getTrackCenter(idx))
+      .filter((pt): pt is [number, number] => Boolean(pt));
+    const anchorTrack = targetPts[0] || null;
+
+    const actorRect = YARD_RECTS[fx.actorColor] || { x: 0, y: 0, cx: 300, cy: 300 };
+    const actorYard: [number, number] = [actorRect.cx, actorRect.cy];
+    const actorPalette = HOUSE_PALETTES[fx.actorColor] || HOUSE_PALETTES.red;
+
+    const targetColor = fx.targetColor;
+    const targetRect = targetColor ? YARD_RECTS[targetColor] : undefined;
+    const targetYard: [number, number] = targetRect ? [targetRect.cx, targetRect.cy] : actorYard;
+    const targetPalette = targetColor ? HOUSE_PALETTES[targetColor] : actorPalette;
+
+    const isSelfBuff =
+      fx.powerId === 'iron_shield' ||
+      fx.powerId === 'dodge_evade' ||
+      fx.powerId === 'cleanse_purge' ||
+      fx.powerId === 'nitro_boost';
+
+    const isRangedCast =
+      fx.powerId === 'instant_kill' ||
+      fx.powerId === 'cluster_grenade' ||
+      fx.powerId === 'lightning_strike' ||
+      fx.powerId === 'knockback_5' ||
+      fx.powerId === 'blocker_wall' ||
+      fx.powerId === 'freeze_all' ||
+      fx.powerId === 'reverse_turn' ||
+      fx.powerId === 'pin_swap' ||
+      fx.powerId === 'defense_block';
+
+    const particles: Particle[] = [];
+    let impacted = false;
+    let secondaryBurst = false;
+    let lastTrailEmit = 0;
+
+    const spawnBurst = (
+      x: number,
+      y: number,
+      count: number,
+      colors: string[],
+      kind: Particle['kind'],
+      speedMin: number,
+      speedMax: number,
+      sizeMin: number,
+      sizeMax: number,
+      lifeMs = 560,
+      gravity = 0
+    ) => {
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+        const speed = speedMin + Math.random() * (speedMax - speedMin);
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: sizeMin + Math.random() * (sizeMax - sizeMin),
+          color: colors[i % colors.length],
+          life: 0,
+          maxLife: lifeMs * (0.72 + Math.random() * 0.5),
+          drag: kind === 'smoke' ? 0.93 : 0.94,
+          gravity,
+          rot: Math.random() * Math.PI * 2,
+          vrot: (Math.random() - 0.5) * 10,
+          kind,
+        });
+      }
+    };
+
+    const spawnTrail = (
+      x: number,
+      y: number,
+      color: string,
+      kind: Particle['kind'] = 'spark',
+      size = 5
+    ) => {
+      particles.push({
+        x: x + (Math.random() - 0.5) * 8,
+        y: y + (Math.random() - 0.5) * 8,
+        vx: (Math.random() - 0.5) * 45,
+        vy: (Math.random() - 0.5) * 45,
+        size,
+        color,
+        life: 0,
+        maxLife: 320 + Math.random() * 180,
+        drag: 0.92,
+        gravity: 0,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 8,
+        kind,
+      });
+    };
+
+    // Initial house launch burst for player-cast powers
+    if (isRangedCast || isSelfBuff) {
+      spawnBurst(
+        actorYard[0],
+        actorYard[1],
+        18,
+        [actorPalette.primary, actorPalette.bright, '#FFFFFF'],
+        fx.powerId === 'freeze_all' ? 'ice' : 'star',
+        55,
+        165,
+        4,
+        8,
+        520
+      );
+      if (fx.powerId === 'cleanse_purge') {
+        // Shattering ice shards flying off caster's house!
+        spawnBurst(
+          actorYard[0],
+          actorYard[1],
+          16,
+          ['#BAE6FD', '#38BDF8', '#FFFFFF'],
+          'shard',
+          95,
+          230,
+          6,
+          12,
+          760,
+          160
+        );
+      }
+    }
+
+    const startMs = performance.now();
+    let prevMs = startMs;
+    let rafId = 0;
+
+    const renderFrame = (nowMs: number) => {
+      const elapsed = reducedMotion ? durationMs * 0.55 : nowMs - startMs;
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - prevMs) / 1000));
+      prevMs = nowMs;
+      const t = clamp01(elapsed / durationMs);
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+
+      // ---------------------------------------------------------------
+      // 1. PLAYER HOUSE ORIGIN ILLUMINATION
+      // ---------------------------------------------------------------
+      if (isRangedCast) {
+        drawPlayerHouseInitiation(ctx, fx.actorColor, t, 'launch');
+        drawHousePowerEmblem(ctx, fx, actorYard[0], actorYard[1], actorPalette, t);
+      } else if (isSelfBuff) {
+        drawPlayerHouseInitiation(ctx, fx.actorColor, t, 'buff');
+      } else if (fx.powerId === 'mystery_pickup') {
+        const houseArriveT = clamp01((t - 0.62) / 0.38);
+        if (houseArriveT > 0) {
+          drawPlayerHouseInitiation(ctx, fx.actorColor, houseArriveT, 'pickup');
+        }
+      }
+
+      // ---------------------------------------------------------------
+      // 2. POWER-SPECIFIC 60FPS CHOREOGRAPHY
+      // ---------------------------------------------------------------
+      const flightT = clamp01((t - 0.16) / 0.36); // 0.16 -> 0.52 (smooth flight)
+      const easedFlight = easeInOutCubic(flightT);
+      const impactT = clamp01((t - 0.5) / 0.5); // 0.50 -> 1.00 (explosive impact & fade)
+
+      // 2A. ORBITAL STRIKE — Rocket launches from Player House -> Target Reticle -> Explosion
+      if (fx.powerId === 'instant_kill' && anchorTrack) {
+        const ctrl = getArcControl(actorYard, anchorTrack, 95);
+
+        // Locking targeting crosshair on victim tile BEFORE rocket arrives
+        if (t < 0.6) {
+          const lockAlpha = clamp01(t / 0.15) * clamp01((0.6 - t) / 0.12);
+          const lockR = 32 - easeOutCubic(clamp01(t / 0.45)) * 10;
+          drawTargetReticle(ctx, anchorTrack[0], anchorTrack[1], lockR, t * 5.2, actorPalette.primary, lockAlpha);
+        }
+
+        // Rocket in flight
+        if (flightT > 0 && t < 0.56) {
+          const head = evalQuad(actorYard, ctrl, anchorTrack, easedFlight);
+          const angle = evalQuadTangent(actorYard, ctrl, anchorTrack, easedFlight);
+          drawEnergyRibbon(ctx, actorYard, ctrl, anchorTrack, Math.max(0, easedFlight - 0.42), easedFlight, actorPalette, 0.95, '#FEF08A');
+
+          if (nowMs - lastTrailEmit > 22 && flightT < 0.96) {
+            lastTrailEmit = nowMs;
+            spawnTrail(head[0], head[1], '#FEF08A', 'spark', 4.5);
+            spawnTrail(head[0], head[1], actorPalette.bright, 'smoke', 7);
+          }
+
+          ctx.save();
+          ctx.translate(head[0], head[1]);
+          ctx.rotate(angle);
+          const sc = 1 + Math.sin(flightT * Math.PI) * 0.25;
+          ctx.scale(sc, sc);
+          drawRocket(ctx, actorPalette, 0.7 + Math.sin(nowMs * 0.04) * 0.35);
+          ctx.restore();
+        }
+
+        // Impact Explosion
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(anchorTrack[0], anchorTrack[1], 28, [actorPalette.primary, '#FACC15', '#FFFFFF', '#F97316'], 'spark', 80, 260, 4, 9, 680);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 10, [actorPalette.bright, '#FEF08A'], 'smoke', 35, 110, 10, 18, 620);
+          }
+          const boomFade = clamp01((1 - impactT) / 0.42);
+          const ringR = 14 + easeOutCubic(impactT) * 64;
+          ctx.save();
+          ctx.globalAlpha = (1 - impactT) * 0.9;
+          ctx.strokeStyle = actorPalette.primary;
+          ctx.lineWidth = (1 - impactT) * 9 + 2;
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], ringR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.translate(anchorTrack[0], anchorTrack[1]);
+          const starScale = easeOutBack(clamp01(impactT / 0.28)) * (1 - impactT * 0.22);
+          ctx.scale(starScale, starScale);
+          ctx.globalAlpha = boomFade;
+          drawStarPolygon(ctx, 0, 0, 40, 18, 10, impactT * 1.4);
+          ctx.fillStyle = actorPalette.primary;
+          ctx.fill();
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 3.4;
+          ctx.stroke();
+
+          drawStarPolygon(ctx, 0, 0, 24, 11, 10, -impactT * 1.1);
+          ctx.fillStyle = '#FEF08A';
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // 2B. CLUSTER GRENADE — 3D Lobbed Lit Bomb -> Multi-Tile Explosion
+      if (fx.powerId === 'cluster_grenade' && anchorTrack) {
+        const ctrl = getArcControl(actorYard, anchorTrack, 120);
+
+        // Pulsing danger blast zone ring on landing tiles during flight
+        if (t < 0.56) {
+          const warnAlpha = clamp01(t / 0.14) * clamp01((0.56 - t) / 0.1) * (0.65 + 0.35 * Math.sin(t * 28));
+          ctx.save();
+          ctx.globalAlpha = warnAlpha;
+          ctx.fillStyle = `rgba(${actorPalette.rgb}, 0.18)`;
+          ctx.strokeStyle = actorPalette.primary;
+          ctx.lineWidth = 3;
+          ctx.setLineDash([8, 6]);
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], 56, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Tumbling Bomb in parabolic flight + ground shadow
+        if (flightT > 0 && t < 0.54) {
+          const head = evalQuad(actorYard, ctrl, anchorTrack, easedFlight);
+          const groundX = actorYard[0] + (anchorTrack[0] - actorYard[0]) * easedFlight;
+          const groundY = actorYard[1] + (anchorTrack[1] - actorYard[1]) * easedFlight;
+          const heightFactor = Math.sin(flightT * Math.PI);
+
+          drawEnergyRibbon(ctx, actorYard, ctrl, anchorTrack, Math.max(0, easedFlight - 0.36), easedFlight, actorPalette, 0.72, '#FEF08A', 0.72);
+
+          // Ground shadow tracking below lobbed bomb
+          ctx.save();
+          ctx.fillStyle = `rgba(15, 23, 42, ${(0.28 - heightFactor * 0.12).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.ellipse(groundX, groundY + 8, 15 - heightFactor * 5, 6 - heightFactor * 2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          if (nowMs - lastTrailEmit > 24) {
+            lastTrailEmit = nowMs;
+            spawnTrail(head[0], head[1] - 12, '#FEF08A', 'spark', 4);
+          }
+
+          ctx.save();
+          ctx.translate(head[0], head[1]);
+          ctx.rotate(flightT * Math.PI * 3.4);
+          const bombScale = 0.95 + heightFactor * 0.5;
+          ctx.scale(bombScale, bombScale);
+          drawLitBomb(ctx, actorPalette, t);
+          ctx.restore();
+        }
+
+        // Multi-tile Blast Impact
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(anchorTrack[0], anchorTrack[1], 32, ['#F97316', '#FACC15', actorPalette.primary, '#FFFFFF'], 'spark', 90, 280, 4, 10, 700);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 12, ['#FB923C', '#FEF08A'], 'smoke', 40, 140, 12, 22, 650);
+            targetPts.slice(1).forEach(([px, py]) => {
+              spawnBurst(px, py, 10, [actorPalette.primary, '#FACC15', '#FFFFFF'], 'spark', 45, 130, 3.5, 7, 520);
+            });
+          }
+
+          const fade = clamp01((1 - impactT) / 0.42);
+          // Outer blast radius ring
+          ctx.save();
+          ctx.globalAlpha = (1 - impactT) * 0.85;
+          ctx.strokeStyle = actorPalette.primary;
+          ctx.lineWidth = (1 - impactT) * 10 + 2;
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], 18 + easeOutCubic(impactT) * 70, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Secondary tile blasts
+          targetPts.slice(1).forEach(([px, py]) => {
+            ctx.save();
+            ctx.translate(px, py);
+            const sc = easeOutBack(clamp01(impactT / 0.3));
+            ctx.scale(sc, sc);
+            ctx.globalAlpha = fade;
+            drawStarPolygon(ctx, 0, 0, 23, 10, 7, impactT * 1.5);
+            ctx.fillStyle = actorPalette.primary;
+            ctx.fill();
+            ctx.strokeStyle = '#111827';
+            ctx.lineWidth = 2.6;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(0, 0, 7, 0, Math.PI * 2);
+            ctx.fillStyle = '#FEF08A';
+            ctx.fill();
+            ctx.restore();
+          });
+
+          // Main comic explosion starburst
+          ctx.save();
+          ctx.translate(anchorTrack[0], anchorTrack[1]);
+          const sc = easeOutBack(clamp01(impactT / 0.25));
+          ctx.scale(sc, sc);
+          ctx.globalAlpha = fade;
+          drawStarPolygon(ctx, 0, 0, 44, 20, 9, impactT);
+          ctx.fillStyle = '#F97316';
+          ctx.fill();
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 3.5;
+          ctx.stroke();
+
+          drawStarPolygon(ctx, 0, 0, 27, 12, 9, -impactT * 1.4);
+          ctx.fillStyle = '#FACC15';
+          ctx.fill();
+          ctx.restore();
+          ctx.restore();
+        }
+      }
+
+      // 2C. SKY LIGHTNING & SUDDEN DEATH STORM — Electric Arc from House -> Storm Clouds -> Forked Bolts
+      if (fx.powerId === 'lightning_strike' || fx.powerId === 'storm_strike') {
+        const isPlayerCast = fx.powerId === 'lightning_strike';
+        const flickerSeed = Math.floor(nowMs / 48);
+
+        targetPts.forEach(([tx, ty], idx) => {
+          const cloudY = Math.max(34, ty - 92);
+
+          // 1. Crackling actor-colored electric tether from House -> Storm Cloud
+          if (isPlayerCast && t > 0.1 && t < 0.72) {
+            const arcProg = easeOutCubic(clamp01((t - 0.1) / 0.28));
+            const ex = actorYard[0] + (tx - actorYard[0]) * arcProg;
+            const ey = actorYard[1] + (cloudY - actorYard[1]) * arcProg;
+            const arcAlpha = clamp01((0.72 - t) / 0.18);
+            drawJaggedLightning(
+              ctx,
+              actorYard[0],
+              actorYard[1],
+              ex,
+              ey,
+              flickerSeed + idx * 17,
+              actorPalette.primary,
+              '#FEF08A',
+              5.2,
+              arcAlpha,
+              18
+            );
+          }
+
+          // 2. Storm cloud materializing above target tile
+          const cloudT = isPlayerCast ? clamp01((t - 0.24) / 0.2) : clamp01(t / 0.18);
+          const cloudFade = clamp01((1 - t) / 0.22);
+          if (cloudT > 0 && cloudFade > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = cloudFade;
+            drawThunderCloud(ctx, tx, cloudY, isPlayerCast ? actorPalette : null, easeOutBack(cloudT));
+            ctx.restore();
+          }
+
+          // 3. Blazing forked lightning bolt slamming down onto target tile!
+          const strikeStart = isPlayerCast ? 0.42 : 0.22;
+          const strikeT = clamp01((t - strikeStart) / 0.58);
+          if (strikeT > 0) {
+            if (!impacted && idx === 0) {
+              impacted = true;
+              targetPts.forEach(([px, py]) => {
+                spawnBurst(
+                  px,
+                  py,
+                  22,
+                  [isPlayerCast ? actorPalette.primary : '#FACC15', '#FEF08A', '#FFFFFF'],
+                  'spark',
+                  75,
+                  230,
+                  3.5,
+                  8,
+                  620
+                );
+              });
+            }
+
+            const boltFlicker = strikeT < 0.55 ? (Math.floor(nowMs / 55) % 2 === 0 ? 1 : 0.65) : clamp01((1 - strikeT) / 0.45);
+            drawJaggedLightning(
+              ctx,
+              tx,
+              cloudY + 10,
+              tx,
+              ty,
+              flickerSeed + 99 + idx * 31,
+              '#FACC15',
+              '#FFFFFF',
+              8,
+              boltFlicker,
+              16
+            );
+
+            // Expanding impact shockwave in caster's color
+            ctx.save();
+            ctx.globalAlpha = (1 - strikeT) * 0.9;
+            ctx.strokeStyle = isPlayerCast ? actorPalette.primary : '#F59E0B';
+            ctx.lineWidth = (1 - strikeT) * 8 + 2;
+            ctx.beginPath();
+            ctx.arc(tx, ty, 12 + easeOutCubic(strikeT) * 48, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.translate(tx, ty);
+            ctx.scale(easeOutBack(clamp01(strikeT / 0.22)), easeOutBack(clamp01(strikeT / 0.22)));
+            ctx.globalAlpha = clamp01((1 - strikeT) / 0.4);
+            drawStarPolygon(ctx, 0, 0, 28, 12, 8, strikeT * 1.8);
+            ctx.fillStyle = isPlayerCast ? actorPalette.primary : '#FACC15';
+            ctx.fill();
+            ctx.strokeStyle = '#111827';
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
+            ctx.restore();
+          }
+        });
+      }
+
+      // 2D. SHOCKWAVE -5 (KNOCKBACK) — Whirling Boomerang from House -> Victim -> Kinetic Pushback
+      if (fx.powerId === 'knockback_5' && anchorTrack) {
+        const destTrack = targetPts[1] || null;
+        const ctrl = getArcControl(actorYard, anchorTrack, 76);
+
+        if (flightT > 0 && t < 0.54) {
+          const head = evalQuad(actorYard, ctrl, anchorTrack, easedFlight);
+          drawEnergyRibbon(ctx, actorYard, ctrl, anchorTrack, Math.max(0, easedFlight - 0.38), easedFlight, actorPalette, 0.9, '#FEF08A');
+          if (nowMs - lastTrailEmit > 24) {
+            lastTrailEmit = nowMs;
+            spawnTrail(head[0], head[1], actorPalette.bright, 'spark', 4.5);
+          }
+          ctx.save();
+          ctx.translate(head[0], head[1]);
+          ctx.rotate(flightT * Math.PI * 7);
+          drawBoomerang(ctx, actorPalette);
+          ctx.restore();
+        }
+
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(anchorTrack[0], anchorTrack[1], 22, [actorPalette.primary, '#FEF08A', '#FFFFFF'], 'spark', 65, 200, 4, 8, 560);
+            if (destTrack) {
+              spawnBurst(destTrack[0], destTrack[1], 14, [actorPalette.bright, actorPalette.primary, '#FFFFFF'], 'star', 45, 130, 4, 7, 520);
+            }
+          }
+
+          // Visible kinetic shove wave pushing from old tile -> destination tile
+          if (destTrack) {
+            const pushProg = easeOutCubic(clamp01(impactT / 0.5));
+            const pushFade = clamp01((1 - impactT) / 0.42);
+            const pushCtrl = getArcControl(anchorTrack, destTrack, 24);
+            drawEnergyRibbon(ctx, anchorTrack, pushCtrl, destTrack, 0, pushProg, actorPalette, pushFade, '#FEF08A', 1.15);
+
+            // 3 glowing kinetic push chevrons along the knockback path
+            const angle = Math.atan2(destTrack[1] - anchorTrack[1], destTrack[0] - anchorTrack[0]);
+            for (let i = 0; i < 3; i++) {
+              const ct = clamp01(pushProg - i * 0.14);
+              const px = anchorTrack[0] + (destTrack[0] - anchorTrack[0]) * ct;
+              const py = anchorTrack[1] + (destTrack[1] - anchorTrack[1]) * ct;
+              ctx.save();
+              ctx.translate(px, py);
+              ctx.rotate(angle);
+              ctx.globalAlpha = pushFade * (1 - i * 0.22);
+              ctx.strokeStyle = '#FFFFFF';
+              ctx.lineWidth = 4.5;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.beginPath();
+              ctx.moveTo(-8, -12);
+              ctx.lineTo(6, 0);
+              ctx.lineTo(-8, 12);
+              ctx.stroke();
+              ctx.restore();
+            }
+
+            // Destination landing ring
+            ctx.save();
+            ctx.globalAlpha = pushFade;
+            ctx.strokeStyle = actorPalette.primary;
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(destTrack[0], destTrack[1], 14 + pushProg * 16, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Impact boom ring at hit tile
+          ctx.save();
+          ctx.globalAlpha = (1 - impactT) * 0.9;
+          ctx.strokeStyle = actorPalette.primary;
+          ctx.lineWidth = (1 - impactT) * 8 + 2;
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], 14 + easeOutCubic(impactT) * 44, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 2E. BARRICADE WALL — Colored Bricks catapult from House -> Slam onto Tile with Dust
+      if (fx.powerId === 'blocker_wall' && anchorTrack) {
+        const ctrl = getArcControl(actorYard, anchorTrack, 92);
+
+        if (flightT > 0 && t < 0.54) {
+          const head = evalQuad(actorYard, ctrl, anchorTrack, easedFlight);
+          drawEnergyRibbon(ctx, actorYard, ctrl, anchorTrack, Math.max(0, easedFlight - 0.35), easedFlight, actorPalette, 0.85, '#FFFFFF', 0.85);
+          ctx.save();
+          ctx.translate(head[0], head[1]);
+          ctx.rotate(flightT * Math.PI * 2);
+          drawBrickWall(ctx, actorPalette, 0.85 + Math.sin(flightT * Math.PI) * 0.35);
+          ctx.restore();
+        }
+
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(anchorTrack[0], anchorTrack[1], 14, ['#E2E8F0', '#FFFFFF', actorPalette.bright], 'smoke', 40, 130, 8, 16, 620);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 18, [actorPalette.primary, '#FEF08A', '#FFFFFF'], 'spark', 60, 180, 3.5, 7, 560);
+          }
+          const slamY = anchorTrack[1] - (1 - easeOutCubic(clamp01(impactT / 0.22))) * 22;
+          const fade = clamp01((1 - impactT) / 0.38);
+
+          ctx.save();
+          ctx.globalAlpha = (1 - impactT) * 0.85;
+          ctx.strokeStyle = actorPalette.primary;
+          ctx.lineWidth = (1 - impactT) * 8 + 2;
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], 14 + easeOutCubic(impactT) * 44, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.translate(anchorTrack[0], slamY);
+          const squash = impactT < 0.25 ? 1.15 : 1;
+          ctx.scale(squash, 2 - squash);
+          ctx.globalAlpha = fade;
+          drawBrickWall(ctx, actorPalette, 1.08);
+          ctx.restore();
+        }
+      }
+
+      // 2F. CRYO FREEZE — 3 Frost Comets shoot from Caster's House -> ONLY the 3 Opponent Houses Freeze!
+      if (fx.powerId === 'freeze_all') {
+        const rivals = ALL_PLAYER_COLORS.filter((c) => c !== fx.actorColor);
+        rivals.forEach((rivalColor, idx) => {
+          const rRect = YARD_RECTS[rivalColor];
+          const targetPt: [number, number] = [rRect.cx, rRect.cy];
+          const ctrl = getArcControl(actorYard, targetPt, 55);
+          const localFlight = clamp01((t - 0.14 - idx * 0.04) / 0.34);
+          const eased = easeInOutCubic(localFlight);
+          const localImpact = clamp01((t - 0.46 - idx * 0.04) / 0.54);
+
+          if (localFlight > 0 && localImpact < 0.15) {
+            const head = evalQuad(actorYard, ctrl, targetPt, eased);
+            drawEnergyRibbon(ctx, actorYard, ctrl, targetPt, Math.max(0, eased - 0.45), eased, actorPalette, 0.92, '#E0F2FE', 0.95);
+            if (nowMs - lastTrailEmit > 26) {
+              lastTrailEmit = nowMs;
+              spawnTrail(head[0], head[1], '#BAE6FD', 'ice', 5.5);
+            }
+            drawSnowflakeCrystal(ctx, head[0], head[1], 16, localFlight * 6, 1);
+          }
+
+          if (localImpact > 0) {
+            if (!impacted && idx === 0) {
+              impacted = true;
+              rivals.forEach((rc) => {
+                const rr = YARD_RECTS[rc];
+                spawnBurst(rr.cx, rr.cy, 20, ['#E0F2FE', '#38BDF8', '#FFFFFF', '#7DD3FC'], 'ice', 60, 195, 5, 11, 700);
+              });
+            }
+            const iceFade = clamp01((1 - localImpact) / 0.38);
+            const iceAppear = easeOutCubic(clamp01(localImpact / 0.2));
+
+            // Frosted crystalline ice overlay strictly on opponent houses
+            ctx.save();
+            ctx.globalAlpha = iceFade * iceAppear;
+            drawRoundedRectPath(ctx, rRect.x + 4, rRect.y + 4, YARD_SIZE - 8, YARD_SIZE - 8, 12);
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+            ctx.fill();
+            ctx.strokeStyle = '#38BDF8';
+            ctx.lineWidth = 6.5;
+            ctx.stroke();
+
+            // Geometric radiating ice crack lines inside frozen house
+            ctx.strokeStyle = 'rgba(224, 242, 254, 0.85)';
+            ctx.lineWidth = 2.6;
+            for (let k = 0; k < 6; k++) {
+              const a = (Math.PI / 3) * k + 0.3;
+              const reach = 95 * iceAppear;
+              ctx.beginPath();
+              ctx.moveTo(rRect.cx, rRect.cy);
+              ctx.lineTo(rRect.cx + Math.cos(a) * reach, rRect.cy + Math.sin(a) * reach);
+              ctx.stroke();
+            }
+            ctx.restore();
+
+            drawSnowflakeCrystal(
+              ctx,
+              rRect.cx,
+              rRect.cy,
+              32 * easeOutBack(clamp01(localImpact / 0.25)),
+              localImpact * 1.4,
+              iceFade
+            );
+          }
+        });
+      }
+
+      // 2G. UNO REVERSE — Comet from House -> Center -> Giant Board-Wide Spinning Direction Ring
+      if (fx.powerId === 'reverse_turn') {
+        const center: [number, number] = [300, 300];
+        const ctrl = getArcControl(actorYard, center, 44);
+        const isCCW = Boolean(fx.outcomeTag && (fx.outcomeTag.includes('CCW') || fx.outcomeTag.includes('↺')));
+        const dir = isCCW ? -1 : 1;
+
+        if (flightT > 0 && t < 0.54) {
+          const head = evalQuad(actorYard, ctrl, center, easedFlight);
+          drawEnergyRibbon(ctx, actorYard, ctrl, center, Math.max(0, easedFlight - 0.45), easedFlight, actorPalette, 0.95, '#FFFFFF');
+          ctx.save();
+          ctx.translate(head[0], head[1]);
+          ctx.beginPath();
+          ctx.arc(0, 0, 12, 0, Math.PI * 2);
+          ctx.fillStyle = actorPalette.primary;
+          ctx.fill();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(300, 300, 26, [actorPalette.primary, actorPalette.bright, '#A855F7', '#FFFFFF'], 'star', 80, 240, 4.5, 9, 680);
+          }
+          const fade = clamp01((1 - impactT) / 0.38);
+          const spin = dir * easeOutCubic(impactT) * Math.PI * 2.2;
+          const sweepR = 54 + easeOutCubic(clamp01(impactT / 0.45)) * 96;
+
+          ctx.save();
+          ctx.translate(300, 300);
+          ctx.rotate(spin);
+          ctx.globalAlpha = fade;
+
+          // Giant sweeping direction ring with 2 bold curved arrows showing the new turn direction!
+          for (let i = 0; i < 2; i++) {
+            ctx.save();
+            ctx.rotate(i * Math.PI);
+            // Outer glow arc
+            ctx.strokeStyle = actorPalette.bright;
+            ctx.lineWidth = 18;
+            ctx.lineCap = 'round';
+            ctx.globalAlpha = fade * 0.38;
+            ctx.beginPath();
+            ctx.arc(0, 0, sweepR, -0.35, 1.85);
+            ctx.stroke();
+
+            // Crisp player-colored arrow body
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = '#111827';
+            ctx.lineWidth = 13;
+            ctx.beginPath();
+            ctx.arc(0, 0, sweepR, -0.35, 1.85);
+            ctx.stroke();
+
+            ctx.strokeStyle = actorPalette.primary;
+            ctx.lineWidth = 8;
+            ctx.beginPath();
+            ctx.arc(0, 0, sweepR, -0.35, 1.85);
+            ctx.stroke();
+
+            // Arrowhead pointing in exact turn direction
+            const headAngle = dir > 0 ? 1.95 : -0.45;
+            const ax = Math.cos(headAngle) * sweepR;
+            const ay = Math.sin(headAngle) * sweepR;
+            ctx.save();
+            ctx.translate(ax, ay);
+            ctx.rotate(headAngle + (dir > 0 ? Math.PI / 2 : -Math.PI / 2));
+            ctx.beginPath();
+            ctx.moveTo(18, 0);
+            ctx.lineTo(-10, -14);
+            ctx.lineTo(-6, 0);
+            ctx.lineTo(-10, 14);
+            ctx.closePath();
+            ctx.fillStyle = '#FEF08A';
+            ctx.fill();
+            ctx.strokeStyle = '#111827';
+            ctx.lineWidth = 3;
+            ctx.lineJoin = 'round';
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.restore();
+          }
+
+          // Center medallion
+          ctx.beginPath();
+          ctx.arc(0, 0, 28 * easeOutBack(clamp01(impactT / 0.25)), 0, Math.PI * 2);
+          ctx.fillStyle = actorPalette.primary;
+          ctx.fill();
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 3.5;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 2H. QUANTUM SWAP — Twin Beams from House -> Two Spinning Portals -> Visible Cross-Swap Orbs!
+      if (fx.powerId === 'pin_swap' && targetPts.length >= 2) {
+        const p1 = targetPts[0];
+        const p2 = targetPts[1];
+        const c1 = getArcControl(actorYard, p1, 56);
+        const c2 = getArcControl(actorYard, p2, 56);
+
+        // Phase 1: Twin tractor beams lock onto both pins
+        if (flightT > 0 && t < 0.62) {
+          const beamAlpha = clamp01((0.62 - t) / 0.16);
+          drawEnergyRibbon(ctx, actorYard, c1, p1, Math.max(0, easedFlight - 0.55), easedFlight, actorPalette, beamAlpha, '#F5D0FE');
+          drawEnergyRibbon(ctx, actorYard, c2, p2, Math.max(0, easedFlight - 0.55), easedFlight, actorPalette, beamAlpha, '#F5D0FE');
+        }
+
+        // Phase 2: Portals open & two luminous orbs visibly cross-fly between p1 <-> p2!
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(p1[0], p1[1], 18, [actorPalette.primary, '#D946EF', '#FEF08A'], 'star', 55, 160, 4, 8, 620);
+            spawnBurst(p2[0], p2[1], 18, [targetPalette.primary, '#D946EF', '#FEF08A'], 'star', 55, 160, 4, 8, 620);
+          }
+
+          const swapFade = clamp01((1 - impactT) / 0.35);
+          const swapProg = easeInOutCubic(clamp01(impactT / 0.62));
+
+          // Opposing curved swap paths
+          const dx = p2[0] - p1[0];
+          const dy = p2[1] - p1[1];
+          const dist = Math.hypot(dx, dy) || 1;
+          const nx = -dy / dist;
+          const ny = dx / dist;
+          const lift = Math.min(72, dist * 0.36);
+          const midX = (p1[0] + p2[0]) / 2;
+          const midY = (p1[1] + p2[1]) / 2;
+          const arcA: [number, number] = [midX + nx * lift, midY + ny * lift];
+          const arcB: [number, number] = [midX - nx * lift, midY - ny * lift];
+
+          drawEnergyRibbon(ctx, p1, arcA, p2, Math.max(0, swapProg - 0.45), swapProg, actorPalette, swapFade, '#FFFFFF', 0.9);
+          drawEnergyRibbon(ctx, p2, arcB, p1, Math.max(0, swapProg - 0.45), swapProg, targetPalette, swapFade, '#FFFFFF', 0.9);
+
+          // Two glowing cross-flying swap orbs
+          const orbA = evalQuad(p1, arcA, p2, swapProg);
+          const orbB = evalQuad(p2, arcB, p1, swapProg);
+          [
+            { pos: orbA, pal: actorPalette },
+            { pos: orbB, pal: targetPalette },
+          ].forEach(({ pos, pal }) => {
+            ctx.save();
+            ctx.globalAlpha = swapFade;
+            ctx.beginPath();
+            ctx.arc(pos[0], pos[1], 13, 0, Math.PI * 2);
+            ctx.fillStyle = pal.primary;
+            ctx.fill();
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 3.2;
+            ctx.stroke();
+            ctx.restore();
+          });
+
+          // Spinning vortex portals at both swapped tiles
+          [p1, p2].forEach(([px, py]) => {
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(impactT * 6);
+            ctx.globalAlpha = swapFade;
+            ctx.strokeStyle = '#D946EF';
+            ctx.lineWidth = 4.5;
+            ctx.setLineDash([10, 6]);
+            ctx.beginPath();
+            ctx.arc(0, 0, 26, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          });
+        }
+      }
+
+      // 2I. SELF-BUFFS — Full Cinematic Power-Up Showcase Right Inside Caster's House
+      if (fx.powerId === 'iron_shield') {
+        const fade = clamp01((1 - t) / 0.28);
+        const domeR = 44 + easeOutCubic(clamp01(t / 0.45)) * 58;
+        ctx.save();
+        ctx.translate(actorYard[0], actorYard[1]);
+        ctx.globalAlpha = fade;
+
+        // Expanding Hexagonal Shield Dome
+        drawHexagon(ctx, 0, 0, domeR, t * 0.5);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 5;
+        ctx.stroke();
+
+        // 4 Orbiting Cyan Shield Plates locking inward
+        const orbitR = 76 * (1 - easeOutCubic(clamp01(t / 0.55))) + 38;
+        for (let i = 0; i < 4; i++) {
+          const a = t * 4.6 + (Math.PI / 2) * i;
+          ctx.save();
+          ctx.translate(Math.cos(a) * orbitR, Math.sin(a) * orbitR);
+          drawHexagon(ctx, 0, 0, 12, a);
+          ctx.fillStyle = '#BAE6FD';
+          ctx.fill();
+          ctx.strokeStyle = '#0284C7';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Big Center Shield Crest
+        drawShieldCrest(ctx, easeOutBack(clamp01(t / 0.28)) * 1.35, actorPalette.bright);
+        ctx.restore();
+      }
+
+      if (fx.powerId === 'dodge_evade') {
+        const fade = clamp01((1 - t) / 0.28);
+        ctx.save();
+        ctx.translate(actorYard[0], actorYard[1]);
+        ctx.globalAlpha = fade;
+
+        // 3 swirling phantom ghost afterimages orbiting the house
+        for (let i = 0; i < 3; i++) {
+          const a = t * 5.2 + (Math.PI * 2 * i) / 3;
+          const r = 56 * Math.sin(clamp01(t * 1.4) * Math.PI * 0.65);
+          ctx.save();
+          ctx.translate(Math.cos(a) * r, Math.sin(a) * r);
+          drawGhostCrest(ctx, 0.8, 0.52);
+          ctx.restore();
+        }
+
+        drawGhostCrest(ctx, easeOutBack(clamp01(t / 0.26)) * 1.32, 1);
+        ctx.restore();
+      }
+
+      if (fx.powerId === 'cleanse_purge') {
+        const fade = clamp01((1 - t) / 0.28);
+        ctx.save();
+        ctx.translate(actorYard[0], actorYard[1]);
+        ctx.globalAlpha = fade;
+
+        // Golden-emerald healing wave
+        ctx.strokeStyle = '#10B981';
+        ctx.lineWidth = 7 * (1 - t * 0.6);
+        ctx.beginPath();
+        ctx.arc(0, 0, 20 + easeOutCubic(t) * 86, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Spinning radiant healing sunburst
+        const sc = easeOutBack(clamp01(t / 0.28));
+        ctx.scale(sc, sc);
+        drawStarPolygon(ctx, 0, 0, 42, 16, 4, t * 2.2);
+        ctx.fillStyle = '#FEF08A';
+        ctx.fill();
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+
+        drawStarPolygon(ctx, 0, 0, 24, 9, 4, -t * 3 + Math.PI / 4);
+        ctx.fillStyle = '#34D399';
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (fx.powerId === 'nitro_boost') {
+        const fade = clamp01((1 - t) / 0.28);
+        if (nowMs - lastTrailEmit > 28 && t < 0.72) {
+          lastTrailEmit = nowMs;
+          particles.push({
+            x: actorYard[0] + (Math.random() - 0.5) * 90,
+            y: actorYard[1] + 55,
+            vx: (Math.random() - 0.5) * 28,
+            vy: -140 - Math.random() * 140,
+            size: 5 + Math.random() * 5,
+            color: Math.random() > 0.45 ? '#FEF08A' : '#F97316',
+            life: 0,
+            maxLife: 460,
+            drag: 0.96,
+            gravity: -40,
+            rot: 0,
+            vrot: 6,
+            kind: 'spark',
+          });
+        }
+
+        ctx.save();
+        ctx.translate(actorYard[0], actorYard[1]);
+        ctx.globalAlpha = fade;
+
+        // 3 Rising Golden Turbo Chevrons (▲ ▲ ▲) surging up across the house!
+        for (let i = 0; i < 3; i++) {
+          const ct = clamp01((t - i * 0.1) / 0.65);
+          const cy = 54 - easeOutCubic(ct) * 116;
+          ctx.save();
+          ctx.translate(0, cy);
+          ctx.globalAlpha = fade * Math.sin(ct * Math.PI);
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 11;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-36, 12);
+          ctx.lineTo(0, -14);
+          ctx.lineTo(36, 12);
+          ctx.stroke();
+
+          ctx.strokeStyle = i % 2 === 0 ? '#FEF08A' : '#F97316';
+          ctx.lineWidth = 6.5;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Roaring Nitro Fireball Core
+        const fScale = easeOutBack(clamp01(t / 0.24)) * (1 + Math.sin(t * 24) * 0.06);
+        ctx.scale(fScale, fScale);
+        ctx.beginPath();
+        ctx.moveTo(0, -38);
+        ctx.bezierCurveTo(18, -18, 28, -2, 23, 15);
+        ctx.bezierCurveTo(19, 28, 8, 34, 0, 34);
+        ctx.bezierCurveTo(-13, 34, -26, 24, -24, 8);
+        ctx.bezierCurveTo(-22, -5, -14, -15, -7, -20);
+        ctx.bezierCurveTo(-9, -10, -4, -4, -2, -7);
+        ctx.bezierCurveTo(-3, -19, -1, -29, 0, -38);
+        ctx.closePath();
+        ctx.fillStyle = '#F97316';
+        ctx.fill();
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, -14);
+        ctx.bezierCurveTo(10, -3, 13, 8, 11, 18);
+        ctx.bezierCurveTo(8, 25, 3, 27, 0, 27);
+        ctx.bezierCurveTo(-8, 27, -12, 21, -11, 11);
+        ctx.bezierCurveTo(-10, 3, -4, -5, 0, -14);
+        ctx.closePath();
+        ctx.fillStyle = '#FEF08A';
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 2J. DEFENSE BLOCK — Attacker's Orb smashes into Defender's Shield & RICOCHETS away!
+      if (fx.powerId === 'defense_block') {
+        const hitPt = anchorTrack || targetYard;
+        const isDodge = Boolean(fx.outcomeTag?.includes('DODGE'));
+        const ctrl = getArcControl(actorYard, hitPt, 60);
+
+        // Incoming attacker shot
+        if (fx.actorColor !== fx.targetColor && flightT > 0 && t < 0.56) {
+          const head = evalQuad(actorYard, ctrl, hitPt, easedFlight);
+          drawEnergyRibbon(ctx, actorYard, ctrl, hitPt, Math.max(0, easedFlight - 0.4), easedFlight, actorPalette, 0.9, '#FFFFFF');
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(head[0], head[1], 10, 0, Math.PI * 2);
+          ctx.fillStyle = actorPalette.primary;
+          ctx.fill();
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Ricochet bounce + Shield/Ghost deflection burst
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(
+              hitPt[0],
+              hitPt[1],
+              24,
+              isDodge ? ['#2DD4BF', '#99F6E4', '#FFFFFF'] : ['#38BDF8', '#BAE6FD', '#FFFFFF'],
+              'spark',
+              80,
+              220,
+              4,
+              8,
+              600
+            );
+          }
+
+          const fade = clamp01((1 - impactT) / 0.4);
+          // Ricocheting deflected orb bouncing off!
+          const bounceAngle = Math.atan2(actorYard[1] - hitPt[1], actorYard[0] - hitPt[0]) + 0.85;
+          const bounceDist = easeOutCubic(impactT) * 110;
+          const bx = hitPt[0] + Math.cos(bounceAngle) * bounceDist;
+          const by = hitPt[1] + Math.sin(bounceAngle) * bounceDist;
+          ctx.save();
+          ctx.globalAlpha = fade;
+          ctx.strokeStyle = actorPalette.bright;
+          ctx.lineWidth = 4;
+          ctx.setLineDash([6, 5]);
+          ctx.beginPath();
+          ctx.moveTo(hitPt[0], hitPt[1]);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.beginPath();
+          ctx.arc(bx, by, 8, 0, Math.PI * 2);
+          ctx.fillStyle = actorPalette.primary;
+          ctx.fill();
+
+          // Defender house brief protective border flash
+          if (targetColor && targetColor !== fx.actorColor) {
+            const dr = YARD_RECTS[targetColor];
+            drawRoundedRectPath(ctx, dr.x + 5, dr.y + 5, YARD_SIZE - 10, YARD_SIZE - 10, 12);
+            ctx.fillStyle = isDodge ? 'rgba(45, 212, 191, 0.2)' : 'rgba(56, 189, 248, 0.22)';
+            ctx.fill();
+            ctx.strokeStyle = isDodge ? '#0D9488' : '#0284C7';
+            ctx.lineWidth = 6;
+            ctx.stroke();
+          }
+
+          // Shield / Ghost deflection icon right on blocked tile
+          ctx.translate(hitPt[0], hitPt[1]);
+          if (isDodge) {
+            drawGhostCrest(ctx, easeOutBack(clamp01(impactT / 0.25)) * 0.95, 1);
+          } else {
+            drawShieldCrest(ctx, easeOutBack(clamp01(impactT / 0.25)) * 1.05, targetPalette.bright);
+          }
+          ctx.restore();
+        }
+      }
+
+      // 2K. MYSTERY CRATE PICKUP — 3-Beat Treasure Burst -> Power Emblem Reveal -> Curved Delivery into Collector's House!
+      if (fx.powerId === 'mystery_pickup' && anchorTrack) {
+        const acquiredPower = resolveAcquiredPowerId(fx.outcomeTag);
+        const revealAnchor: [number, number] = [anchorTrack[0], Math.max(46, anchorTrack[1] - 32)];
+        const ctrl = getArcControl(revealAnchor, actorYard, 78);
+
+        // Beat 1 spawn: crate shatter + golden star burst + wooden/gold crate shards
+        if (!impacted) {
+          impacted = true;
+          spawnBurst(
+            anchorTrack[0],
+            anchorTrack[1],
+            22,
+            ['#FACC15', '#FEF08A', '#FB923C', actorPalette.primary, '#FFFFFF'],
+            'star',
+            60,
+            195,
+            4.5,
+            9.5,
+            680
+          );
+          spawnBurst(
+            anchorTrack[0],
+            anchorTrack[1] - 4,
+            10,
+            ['#F59E0B', '#B45309', '#FDE047', '#FFFFFF'],
+            'shard',
+            75,
+            180,
+            5,
+            10,
+            640,
+            260
+          );
+        }
+
+        // Beat 1 (0 -> 0.30): Golden vortex + vertical treasure beam + rapid holographic reel flash
+        const crateBurstFade = clamp01((0.36 - t) / 0.16);
+        if (crateBurstFade > 0.01) {
+          const ringR = 14 + easeOutCubic(clamp01(t / 0.32)) * 42;
+          ctx.save();
+          ctx.globalAlpha = crateBurstFade * 0.9;
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = 4.5 * crateBurstFade;
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], ringR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Rising golden light pillar from the opened crate
+          const pillarGrad = ctx.createLinearGradient(
+            anchorTrack[0],
+            anchorTrack[1] + 10,
+            anchorTrack[0],
+            revealAnchor[1] - 34
+          );
+          pillarGrad.addColorStop(0, 'rgba(250, 204, 21, 0.82)');
+          pillarGrad.addColorStop(0.6, 'rgba(254, 240, 138, 0.42)');
+          pillarGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          ctx.fillStyle = pillarGrad;
+          ctx.beginPath();
+          ctx.moveTo(anchorTrack[0] - 16, anchorTrack[1] + 6);
+          ctx.lineTo(anchorTrack[0] + 16, anchorTrack[1] + 6);
+          ctx.lineTo(anchorTrack[0] + 28, revealAnchor[1] - 30);
+          ctx.lineTo(anchorTrack[0] - 28, revealAnchor[1] - 30);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Holographic 3-frame slot spin right above crate (t: 0.03 -> 0.23)
+        if (t >= 0.03 && t < 0.23) {
+          const spinIdx = Math.floor(((t - 0.03) / 0.2) * 5) % REEL_CYCLE_IDS.length;
+          const previewId = REEL_CYCLE_IDS[spinIdx];
+          const pop = easeOutBack(clamp01((t - 0.03) / 0.1));
+          drawAcquiredPowerMedallion(
+            ctx,
+            previewId,
+            revealAnchor[0],
+            revealAnchor[1] - (1 - pop) * 14,
+            0.78 * pop,
+            0.88,
+            actorPalette,
+            t,
+            true
+          );
+        }
+
+        // Beat 2 (0.22 -> 0.66): Real Acquired Power Emblem Pops -> Swoops along Glowing Energy Ribbon to House!
+        if (t >= 0.22 && t < 0.68) {
+          const lockPop = easeOutBack(clamp01((t - 0.22) / 0.12));
+          const zipT = clamp01((t - 0.34) / 0.32);
+          const easedZip = easeInOutCubic(zipT);
+          const pos = zipT > 0 ? evalQuad(revealAnchor, ctrl, actorYard, easedZip) : revealAnchor;
+
+          if (zipT > 0) {
+            drawEnergyRibbon(
+              ctx,
+              revealAnchor,
+              ctrl,
+              actorYard,
+              Math.max(0, easedZip - 0.55),
+              easedZip,
+              actorPalette,
+              0.96,
+              '#FEF08A',
+              1.15
+            );
+            if (nowMs - lastTrailEmit > 22 && zipT < 0.96) {
+              lastTrailEmit = nowMs;
+              spawnTrail(pos[0], pos[1], '#FEF08A', 'star', 6);
+              spawnTrail(pos[0], pos[1], actorPalette.bright, 'spark', 4.5);
+            }
+          }
+
+          const flyScale = zipT > 0 ? 1.08 + Math.sin(zipT * Math.PI) * 0.24 : 1.08 * lockPop;
+          if (acquiredPower) {
+            drawAcquiredPowerMedallion(
+              ctx,
+              acquiredPower,
+              pos[0],
+              pos[1],
+              flyScale,
+              1,
+              actorPalette,
+              t,
+              false
+            );
+          } else {
+            ctx.save();
+            ctx.translate(pos[0], pos[1]);
+            ctx.scale(flyScale, flyScale);
+            drawStarPolygon(ctx, 0, 0, 22, 10, 5, t * 4);
+            ctx.fillStyle = '#FACC15';
+            ctx.fill();
+            ctx.strokeStyle = '#111827';
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // Beat 3 (0.64 -> 1.00): Arrival Burst inside Collector's House + Proud Medallion Flash!
+        if (t >= 0.64) {
+          if (!secondaryBurst) {
+            secondaryBurst = true;
+            spawnBurst(
+              actorYard[0],
+              actorYard[1],
+              26,
+              ['#FACC15', '#FEF08A', actorPalette.primary, actorPalette.bright, '#FFFFFF'],
+              'star',
+              65,
+              215,
+              5,
+              10.5,
+              740
+            );
+          }
+          const arriveT = clamp01((t - 0.64) / 0.36);
+          const settleFade = clamp01((1 - arriveT) / 0.28);
+          const houseBounce = 1.05 + Math.sin(Math.min(1, arriveT * 2.2) * Math.PI) * 0.26;
+
+          // Double celebratory shockwave rings inside the collector's house
+          ctx.save();
+          ctx.globalAlpha = (1 - arriveT) * 0.9;
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = 5 * (1 - arriveT);
+          ctx.beginPath();
+          ctx.arc(actorYard[0], actorYard[1], 24 + easeOutCubic(arriveT) * 86, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 3 * (1 - arriveT);
+          ctx.beginPath();
+          ctx.arc(actorYard[0], actorYard[1], 14 + easeOutCubic(arriveT) * 60, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+
+          if (acquiredPower && settleFade > 0.01) {
+            drawAcquiredPowerMedallion(
+              ctx,
+              acquiredPower,
+              actorYard[0],
+              actorYard[1],
+              houseBounce,
+              settleFade,
+              actorPalette,
+              t,
+              false
+            );
+          }
+        }
+      }
+
+      // 2L. CHASE LEADER CROWNED — Golden Crown Burst + Royal Beam into Leader's House
+      if (fx.powerId === 'leader_crown') {
+        if (!impacted) {
+          impacted = true;
+          spawnBurst(300, 300, 28, ['#FACC15', '#FEF08A', '#F59E0B', '#FFFFFF'], 'star', 70, 220, 5, 10, 750);
+        }
+        const fade = clamp01((1 - t) / 0.3);
+        if (targetColor) {
+          const ctrl = getArcControl([300, 300], targetYard, 42);
+          const beamP = easeOutCubic(clamp01((t - 0.12) / 0.42));
+          drawEnergyRibbon(ctx, [300, 300], ctrl, targetYard, Math.max(0, beamP - 0.55), beamP, HOUSE_PALETTES.yellow, fade, '#FFFFFF', 1.1);
+          drawPlayerHouseInitiation(ctx, targetColor, t, 'buff');
+        }
+        ctx.save();
+        ctx.translate(300, 300);
+        ctx.globalAlpha = fade;
+        const sc = easeOutBack(clamp01(t / 0.24)) * 1.25;
+        ctx.scale(sc, sc);
+        ctx.beginPath();
+        ctx.moveTo(-28, 16);
+        ctx.lineTo(-24, -14);
+        ctx.lineTo(-8, 0);
+        ctx.lineTo(0, -22);
+        ctx.lineTo(8, 0);
+        ctx.lineTo(24, -14);
+        ctx.lineTo(28, 16);
+        ctx.closePath();
+        ctx.fillStyle = '#FACC15';
+        ctx.fill();
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 3.4;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+        drawRoundedRectPath(ctx, -28, 14, 56, 9, 4);
+        ctx.fillStyle = '#F59E0B';
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // ---------------------------------------------------------------
+      // 3. UPDATE & DRAW LIVE 60FPS PHYSICS PARTICLES
+      // ---------------------------------------------------------------
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.life += dt * 1000;
+        if (p.life >= p.maxLife) {
+          particles.splice(i, 1);
+          continue;
+        }
+        p.vx *= Math.pow(p.drag, dt * 60);
+        p.vy = p.vy * Math.pow(p.drag, dt * 60) + p.gravity * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vrot * dt;
+
+        const lifeRatio = 1 - p.life / p.maxLife;
+        ctx.save();
+        ctx.globalAlpha = clamp01(lifeRatio * 1.15);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+
+        if (p.kind === 'smoke') {
+          ctx.beginPath();
+          ctx.arc(0, 0, p.size * (1.5 - lifeRatio * 0.5), 0, Math.PI * 2);
+          ctx.fillStyle = p.color;
+          ctx.fill();
+        } else if (p.kind === 'star') {
+          drawStarPolygon(ctx, 0, 0, p.size * lifeRatio + 2, (p.size * lifeRatio + 2) * 0.45, 4, 0);
+          ctx.fillStyle = p.color;
+          ctx.fill();
+        } else if (p.kind === 'ice') {
+          drawHexagon(ctx, 0, 0, p.size * (0.5 + lifeRatio * 0.5), 0);
+          ctx.fillStyle = p.color;
+          ctx.fill();
+        } else if (p.kind === 'shard') {
+          ctx.beginPath();
+          ctx.moveTo(0, -p.size);
+          ctx.lineTo(p.size * 0.55, 0);
+          ctx.lineTo(0, p.size * 0.8);
+          ctx.lineTo(-p.size * 0.45, 0);
+          ctx.closePath();
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          ctx.strokeStyle = '#0284C7';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        } else {
+          // Crisp glowing spark dot
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(1.5, p.size * lifeRatio), 0, Math.PI * 2);
+          ctx.fillStyle = p.color;
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      ctx.restore();
+
+      if (!reducedMotion && elapsed < durationMs) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    rafId = requestAnimationFrame(renderFrame);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [fx]);
+
+  if (!fx) return null;
 
   return (
-    <g key={`nm-fx-${fx.id}`} className="pointer-events-none">
-      {/* 1. SKY LIGHTNING & SUDDEN DEATH STORM — Cartoon Storm Cloud + Chunky Retro Bolt + Electric Starburst */}
-      {(fx.powerId === 'lightning_strike' || fx.powerId === 'storm_strike') && (
-        <g className="animate-nm-fx-flash">
-          <rect
-            x={4}
-            y={4}
-            width={592}
-            height={592}
-            rx={12}
-            fill="rgba(250, 204, 21, 0.14)"
-          />
-          {trackIndices.map((gIdx, idx) => {
-            const pt = getTrackCenter(gIdx);
-            if (!pt) return null;
-            const [tx, ty] = pt;
-            const cloudY = Math.max(24, ty - 96);
-            const boltTopY = cloudY + 10;
-            const mid1Y = boltTopY + (ty - boltTopY) * 0.42;
-            const mid2Y = boltTopY + (ty - boltTopY) * 0.68;
-            return (
-              <g key={`bolt-${idx}`}>
-                {/* Outer Shockwave Ring */}
-                <circle
-                  cx={tx}
-                  cy={ty}
-                  r={30}
-                  fill="rgba(254, 240, 138, 0.42)"
-                  stroke="#F59E0B"
-                  strokeWidth={3.5}
-                  className="animate-nm-blast"
-                />
-
-                {/* Comic Electric Starburst on Impact Tile */}
-                <g transform={`translate(${tx}, ${ty})`}>
-                  <g className="animate-nm-pop-burst">
-                    <polygon
-                      points={buildStarburstPoints(0, 0, 28, 13, 9)}
-                      fill="#FACC15"
-                      stroke="#111827"
-                      strokeWidth={3}
-                      strokeLinejoin="round"
-                    />
-                    <polygon
-                      points={buildStarburstPoints(0, 0, 16, 7, 8)}
-                      fill="#FFFFFF"
-                    />
-                  </g>
-                </g>
-
-                {/* Chunky Cel-Shaded Retro Lightning Bolt Polygon */}
-                <polygon
-                  points={`${tx - 11},${boltTopY} ${tx + 11},${boltTopY} ${tx + 1},${mid1Y - 4} ${tx + 15},${mid1Y - 4} ${tx - 3},${ty + 2} ${tx + 3},${mid2Y} ${tx - 13},${mid2Y}`}
-                  fill="#FACC15"
-                  stroke="#111827"
-                  strokeWidth={3.2}
-                  strokeLinejoin="round"
-                  className="animate-nm-bolt-drop"
-                />
-                <polygon
-                  points={`${tx - 4},${boltTopY + 5} ${tx + 4},${boltTopY + 5} ${tx - 2},${mid1Y - 2} ${tx + 6},${mid1Y - 2} ${tx - 2},${ty - 8} ${tx},${mid2Y - 2} ${tx - 7},${mid2Y - 2}`}
-                  fill="#FFFBEB"
-                  className="animate-nm-bolt-drop"
-                />
-
-                {/* Cute Puffy Thunder Cloud at Bolt Origin */}
-                <g transform={`translate(${tx}, ${cloudY})`} className="animate-nm-pop-burst">
-                  <path
-                    d="M-24,8 C-30,8 -34,2 -31,-4 C-29,-9 -22,-11 -17,-9 C-14,-17 -3,-20 5,-16 C12,-19 22,-15 24,-7 C30,-6 33,1 30,6 C28,9 24,10 19,10 L-20,10 C-22,10 -23,9 -24,8 Z"
-                    fill="#334155"
-                    stroke="#111827"
-                    strokeWidth={3}
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M-16,-2 C-12,-10 -1,-12 6,-9 C11,-11 17,-8 18,-3"
-                    fill="none"
-                    stroke="#94A3B8"
-                    strokeWidth={2.5}
-                    strokeLinecap="round"
-                  />
-                </g>
-              </g>
-            );
-          })}
-        </g>
-      )}
-
-      {/* 2. ORBITAL STRIKE (SNIPER) — Space Rocket Dive + Crosshair Lock + Comic Starburst */}
-      {fx.powerId === 'instant_kill' && anchorTrack && (() => {
-        const [tx, ty] = anchorTrack;
-        return (
-          <g>
-            {/* Orbital Targeting Laser Column */}
-            <rect
-              x={tx - 10}
-              y={0}
-              width={20}
-              height={ty}
-              fill="rgba(244, 63, 94, 0.28)"
-              className="animate-nm-fx-flash"
-            />
-            <line
-              x1={tx}
-              y1={0}
-              x2={tx}
-              y2={ty}
-              stroke="#FFFFFF"
-              strokeWidth={4}
-              strokeDasharray="10 6"
-              className="animate-nm-fx-flash"
-            />
-            {/* Comic Explosion Starburst */}
-            <g transform={`translate(${tx}, ${ty})`}>
-              <circle
-                cx={0}
-                cy={0}
-                r={36}
-                fill="rgba(244, 63, 94, 0.3)"
-                stroke="#FB7185"
-                strokeWidth={3.5}
-                className="animate-nm-blast"
-              />
-              <g className="animate-nm-pop-burst">
-                <polygon
-                  points={buildStarburstPoints(0, 0, 34, 15, 10)}
-                  fill="#F43F5E"
-                  stroke="#111827"
-                  strokeWidth={3.2}
-                  strokeLinejoin="round"
-                />
-                <polygon
-                  points={buildStarburstPoints(0, 0, 20, 9, 10)}
-                  fill="#FACC15"
-                  stroke="#111827"
-                  strokeWidth={2}
-                />
-              </g>
-              {/* Space Rocket Icon Diving In */}
-              <g transform="translate(0, -34) rotate(180)" className="animate-nm-bolt-drop">
-                <path
-                  d="M0,-20 C9,-11 11,1 9,12 L-9,12 C-11,1 -9,-11 0,-20 Z"
-                  fill="#FFFFFF"
-                  stroke="#111827"
-                  strokeWidth={2.8}
-                  strokeLinejoin="round"
-                />
-                <path d="M-7,-7 L7,-7 C5,-13 2,-17 0,-20 C-2,-17 -5,-13 -7,-7 Z" fill="#E11D48" />
-                <polygon points="-9,5 -17,15 -8,14" fill="#E11D48" stroke="#111827" strokeWidth={2.4} strokeLinejoin="round" />
-                <polygon points="9,5 17,15 8,14" fill="#E11D48" stroke="#111827" strokeWidth={2.4} strokeLinejoin="round" />
-                <circle cx={0} cy={1} r={4.5} fill="#38BDF8" stroke="#111827" strokeWidth={2.2} />
-              </g>
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 3. CLUSTER GRENADE — Cartoon Lit Bomb + Multi-Tile Comic Explosion */}
-      {fx.powerId === 'cluster_grenade' && anchorTrack && (() => {
-        const [tx, ty] = anchorTrack;
-        return (
-          <g>
-            {/* Secondary Mini-Blasts on Adjacent Affected Tiles */}
-            {trackIndices.slice(1).map((gIdx, idx) => {
-              const p = getTrackCenter(gIdx);
-              if (!p) return null;
-              return (
-                <g key={`cblast-${idx}`} transform={`translate(${p[0]}, ${p[1]})`}>
-                  <polygon
-                    points={buildStarburstPoints(0, 0, 19, 9, 7)}
-                    fill="#FB923C"
-                    stroke="#111827"
-                    strokeWidth={2.4}
-                    strokeLinejoin="round"
-                    className="animate-nm-pop-burst"
-                  />
-                  <circle cx={0} cy={0} r={6} fill="#FEF08A" />
-                </g>
-              );
-            })}
-            {/* Center Comic Bomb + Big Blast */}
-            <g transform={`translate(${tx}, ${ty})`}>
-              <circle
-                cx={0}
-                cy={0}
-                r={58}
-                fill="rgba(249, 115, 22, 0.22)"
-                stroke="#F97316"
-                strokeWidth={4}
-                strokeDasharray="8 6"
-                className="animate-nm-blast"
-              />
-              <g className="animate-nm-pop-burst">
-                <polygon
-                  points={buildStarburstPoints(0, 0, 38, 17, 9)}
-                  fill="#F97316"
-                  stroke="#111827"
-                  strokeWidth={3.2}
-                  strokeLinejoin="round"
-                />
-                <polygon
-                  points={buildStarburstPoints(0, 0, 23, 10, 9)}
-                  fill="#FACC15"
-                  stroke="#111827"
-                  strokeWidth={2}
-                />
-                {/* Cute Retro Bomb Core */}
-                <circle cx={0} cy={4} r={12} fill="#1E293B" stroke="#111827" strokeWidth={2.8} />
-                <ellipse cx={-4} cy={0} rx={3} ry={4.5} fill="#FFFFFF" opacity={0.85} transform="rotate(-24 -4 0)" />
-                <rect x={-4} y={-10} width={8} height={5} rx={2} fill="#64748B" stroke="#111827" strokeWidth={2} />
-                <path d="M2,-10 C5,-16 11,-17 14,-14" fill="none" stroke="#F59E0B" strokeWidth={2.8} strokeLinecap="round" />
-                <polygon
-                  points={buildStarburstPoints(15, -14, 7, 3, 6)}
-                  fill="#FEF08A"
-                  stroke="#E11D48"
-                  strokeWidth={1.6}
-                />
-              </g>
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 4. SHOCKWAVE -5 (KNOCKBACK) — Boomerang Arc + Kinetic Push Wave */}
-      {fx.powerId === 'knockback_5' && anchorTrack && (() => {
-        const [x1, y1] = anchorTrack;
-        const p2 = trackIndices[1] !== undefined ? getTrackCenter(trackIndices[1]) : null;
-        return (
-          <g>
-            {p2 && (
-              <line
-                x1={x1}
-                y1={y1}
-                x2={p2[0]}
-                y2={p2[1]}
-                stroke="#F59E0B"
-                strokeWidth={7}
-                strokeLinecap="round"
-                strokeDasharray="10 8"
-                className="animate-nm-fx-flash"
-              />
-            )}
-            <g transform={`translate(${x1}, ${y1})`}>
-              <circle
-                cx={0}
-                cy={0}
-                r={32}
-                fill="rgba(245, 158, 11, 0.25)"
-                stroke="#F59E0B"
-                strokeWidth={3.5}
-                className="animate-nm-blast"
-              />
-              {/* Cel-shaded Boomerang */}
-              <g className="animate-nm-spin-pop">
-                <path
-                  d="M-16,-12 C-2,-18 14,-10 16,12 C8,14 3,8 2,0 C0,-4 -6,-5 -14,-2 C-18,-4 -19,-9 -16,-12 Z"
-                  fill="#F59E0B"
-                  stroke="#111827"
-                  strokeWidth={2.8}
-                  strokeLinejoin="round"
-                />
-                <path d="M5,-3 L13,2" stroke="#E11D48" strokeWidth={3} strokeLinecap="round" />
-              </g>
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 5. IRON SHIELD — Faceted Cartoon Shield Emblem + Halo Ring */}
-      {fx.powerId === 'iron_shield' && (() => {
-        const [tx, ty] = actorYard;
-        return (
-          <g transform={`translate(${tx}, ${ty})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={46}
-              fill="rgba(56, 189, 248, 0.24)"
-              stroke="#0284C7"
-              strokeWidth={4}
-              className="animate-nm-blast"
-            />
-            <g className="animate-nm-pop-burst">
-              <path
-                d="M0,-28 L24,-18 L21,4 C19,17 10,25 0,30 C-10,25 -19,17 -21,4 L-24,-18 Z"
-                fill="#38BDF8"
-                stroke="#111827"
-                strokeWidth={3.4}
-                strokeLinejoin="round"
-              />
-              <path
-                d="M0,-21 L16,-14 L14,3 C12,12 6,18 0,22 L0,-21 Z"
-                fill="#0284C7"
-              />
-              <path
-                d="M0,-12 L8,-4 L0,10 L-8,-4 Z"
-                fill="#FACC15"
-                stroke="#111827"
-                strokeWidth={2.2}
-                strokeLinejoin="round"
-              />
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 6. SHADOW DODGE — Retro Arcade Cute Ghost Phase */}
-      {fx.powerId === 'dodge_evade' && (() => {
-        const [tx, ty] = actorYard;
-        return (
-          <g transform={`translate(${tx}, ${ty})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={44}
-              fill="rgba(45, 212, 191, 0.22)"
-              stroke="#0D9488"
-              strokeWidth={3.5}
-              className="animate-nm-blast"
-            />
-            <g className="animate-nm-pop-burst">
-              <path
-                d="M-20,20 L-20,-4 C-20,-18 -11,-26 0,-26 C11,-26 20,-18 20,-4 L20,20 L13,13 L6,20 L0,13 L-6,20 L-13,13 Z"
-                fill="#2DD4BF"
-                stroke="#111827"
-                strokeWidth={3.2}
-                strokeLinejoin="round"
-              />
-              <ellipse cx={-7} cy={-6} rx={4.5} ry={6} fill="#FFFFFF" stroke="#111827" strokeWidth={2} />
-              <ellipse cx={7} cy={-6} rx={4.5} ry={6} fill="#FFFFFF" stroke="#111827" strokeWidth={2} />
-              <circle cx={-5.5} cy={-5.5} r={2.2} fill="#111827" />
-              <circle cx={8.5} cy={-5.5} r={2.2} fill="#111827" />
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 7. CRYO CLEANSE — Golden Sparkle Stars + Healing Aura */}
-      {fx.powerId === 'cleanse_purge' && (() => {
-        const [tx, ty] = actorYard;
-        return (
-          <g transform={`translate(${tx}, ${ty})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={48}
-              fill="rgba(16, 185, 129, 0.24)"
-              stroke="#10B981"
-              strokeWidth={4}
-              className="animate-nm-blast"
-            />
-            <g className="animate-nm-pop-burst">
-              <polygon
-                points={buildStarburstPoints(0, 0, 28, 11, 4)}
-                fill="#FEF08A"
-                stroke="#111827"
-                strokeWidth={3}
-                strokeLinejoin="round"
-              />
-              <polygon
-                points={buildStarburstPoints(-24, -18, 12, 5, 4)}
-                fill="#34D399"
-                stroke="#111827"
-                strokeWidth={2.2}
-              />
-              <polygon
-                points={buildStarburstPoints(24, 16, 11, 4, 4)}
-                fill="#38BDF8"
-                stroke="#111827"
-                strokeWidth={2.2}
-              />
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 8. BARRICADE WALL — Chunky 3D Retro Arcade Block Slam */}
-      {fx.powerId === 'blocker_wall' && anchorTrack && (() => {
-        const [tx, ty] = anchorTrack;
-        return (
-          <g transform={`translate(${tx}, ${ty})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={30}
-              fill="rgba(148, 163, 184, 0.35)"
-              stroke="#475569"
-              strokeWidth={3}
-              className="animate-nm-blast"
-            />
-            <g className="animate-nm-bolt-drop">
-              <rect
-                x={-17}
-                y={-14}
-                width={34}
-                height={28}
-                rx={6}
-                fill="#14B8A6"
-                stroke="#111827"
-                strokeWidth={3}
-              />
-              <line x1={-17} y1={0} x2={17} y2={0} stroke="#111827" strokeWidth={2.4} />
-              <line x1={0} y1={-14} x2={0} y2={0} stroke="#111827" strokeWidth={2.4} />
-              <line x1={-8} y1={0} x2={-8} y2={14} stroke="#111827" strokeWidth={2.4} />
-              <line x1={8} y1={0} x2={8} y2={14} stroke="#111827" strokeWidth={2.4} />
-              <rect x={-13} y={-11} width={10} height={4} rx={2} fill="#CCFBF1" opacity={0.8} />
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 9. CRYO FREEZE — Frosted Border + Faceted Hex Crystal Snowflakes */}
-      {fx.powerId === 'freeze_all' && (
-        <g className="animate-nm-fx-flash">
-          <rect
-            x={5}
-            y={5}
-            width={590}
-            height={590}
-            rx={14}
-            fill="rgba(56, 189, 248, 0.14)"
-            stroke="#38BDF8"
-            strokeWidth={7}
-          />
-          {([
-            [120, 120],
-            [480, 120],
-            [120, 480],
-            [480, 480],
-          ] as Array<[number, number]>).map(([cx, cy], idx) => (
-            <g key={`ice-${idx}`} transform={`translate(${cx}, ${cy})`}>
-              <g className="animate-nm-spin-pop">
-                {/* Hexagon Crystal Badge */}
-                <polygon
-                  points="0,-24 21,-12 21,12 0,24 -21,12 -21,-12"
-                  fill="#BAE6FD"
-                  stroke="#111827"
-                  strokeWidth={3}
-                  strokeLinejoin="round"
-                />
-                <polygon
-                  points="0,-17 15,-8 15,8 0,17 -15,8 -15,-8"
-                  fill="#E0F2FE"
-                />
-                {/* Crisp Snowflake Arms */}
-                <line x1={0} y1={-13} x2={0} y2={13} stroke="#0284C7" strokeWidth={3} strokeLinecap="round" />
-                <line x1={-11} y1={-6.5} x2={11} y2={6.5} stroke="#0284C7" strokeWidth={3} strokeLinecap="round" />
-                <line x1={-11} y1={6.5} x2={11} y2={-6.5} stroke="#0284C7" strokeWidth={3} strokeLinecap="round" />
-                <circle cx={0} cy={0} r={3.5} fill="#FFFFFF" stroke="#0284C7" strokeWidth={1.8} />
-              </g>
-            </g>
-          ))}
-        </g>
-      )}
-
-      {/* 10. UNO REVERSE — Spinning Center Dual-Arrow Vortex */}
-      {fx.powerId === 'reverse_turn' && (
-        <g transform="translate(300, 300)">
-          <circle
-            cx={0}
-            cy={0}
-            r={58}
-            fill="rgba(168, 85, 247, 0.22)"
-            stroke="#9333EA"
-            strokeWidth={4}
-            className="animate-nm-blast"
-          />
-          <g className="animate-nm-spin-pop">
-            <circle cx={0} cy={0} r={34} fill="#A855F7" stroke="#111827" strokeWidth={3.5} />
-            <circle cx={0} cy={0} r={24} fill="#F3E8FF" stroke="#111827" strokeWidth={2.2} />
-            <path
-              d="M-12,-4 A13,13 0 0,1 11,-8"
-              fill="none"
-              stroke="#7E22CE"
-              strokeWidth={4.5}
-              strokeLinecap="round"
-            />
-            <polygon points="15,-12 13,-1 4,-7" fill="#7E22CE" />
-            <path
-              d="M12,4 A13,13 0 0,1 -11,8"
-              fill="none"
-              stroke="#E11D48"
-              strokeWidth={4.5}
-              strokeLinecap="round"
-            />
-            <polygon points="-15,12 -13,1 -4,7" fill="#E11D48" />
-          </g>
-        </g>
-      )}
-
-      {/* 11. QUANTUM SWAP — Cute Space UFO + Tractor Beams Connecting Swapped Pins */}
-      {fx.powerId === 'pin_swap' &&
-        trackIndices.length >= 2 &&
-        (() => {
-          const p1 = getTrackCenter(trackIndices[0]);
-          const p2 = getTrackCenter(trackIndices[1]);
-          if (!p1 || !p2) return null;
-          const midX = (p1[0] + p2[0]) / 2;
-          const midY = (p1[1] + p2[1]) / 2 - 26;
-          return (
-            <g>
-              <path
-                d={`M ${p1[0]},${p1[1]} Q ${midX},${midY - 30} ${p2[0]},${p2[1]}`}
-                fill="none"
-                stroke="#D946EF"
-                strokeWidth={6}
-                strokeDasharray="10 7"
-                strokeLinecap="round"
-                className="animate-nm-fx-flash"
-              />
-              {[p1, p2].map(([cx, cy], idx) => (
-                <g key={`portal-${idx}`} transform={`translate(${cx}, ${cy})`}>
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={24}
-                    fill="rgba(217, 70, 239, 0.28)"
-                    stroke="#D946EF"
-                    strokeWidth={3.5}
-                    className="animate-nm-blast"
-                  />
-                  <polygon
-                    points={buildStarburstPoints(0, 0, 14, 6, 4)}
-                    fill="#FEF08A"
-                    stroke="#111827"
-                    strokeWidth={2}
-                  />
-                </g>
-              ))}
-              {/* Cute Cartoon UFO at Midpoint */}
-              <g transform={`translate(${midX}, ${Math.max(42, midY)})`} className="animate-nm-pop-burst">
-                <path
-                  d="M-12,-4 C-12,-15 12,-15 12,-4 Z"
-                  fill="#67E8F9"
-                  stroke="#111827"
-                  strokeWidth={2.8}
-                />
-                <ellipse
-                  cx={0}
-                  cy={0}
-                  rx={24}
-                  ry={9}
-                  fill="#94A3B8"
-                  stroke="#111827"
-                  strokeWidth={3}
-                />
-                <circle cx={-12} cy={0} r={2.5} fill="#FACC15" />
-                <circle cx={0} cy={2} r={2.5} fill="#FB7185" />
-                <circle cx={12} cy={0} r={2.5} fill="#FACC15" />
-              </g>
-            </g>
-          );
-        })()}
-
-      {/* 12. NITRO OVERDRIVE (+4) — Blazing Cartoon Fireball + Golden Speed Flame */}
-      {fx.powerId === 'nitro_boost' && (() => {
-        const [tx, ty] = actorYard;
-        return (
-          <g transform={`translate(${tx}, ${ty})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={46}
-              fill="rgba(245, 158, 11, 0.25)"
-              stroke="#F59E0B"
-              strokeWidth={4}
-              className="animate-nm-blast"
-            />
-            <g className="animate-nm-pop-burst">
-              <path
-                d="M0,-30 C14,-16 22,-4 19,12 C16,24 6,28 0,28 C-10,28 -20,20 -19,6 C-18,-4 -12,-12 -6,-16 C-8,-8 -4,-4 -2,-6 C-3,-16 -1,-24 0,-30 Z"
-                fill="#F97316"
-                stroke="#111827"
-                strokeWidth={3.2}
-                strokeLinejoin="round"
-              />
-              <path
-                d="M0,-12 C8,-3 11,6 9,15 C7,21 3,23 0,23 C-6,23 -10,18 -9,10 C-9,3 -4,-4 0,-12 Z"
-                fill="#FACC15"
-              />
-              <circle cx={-4} cy={10} r={2.2} fill="#111827" />
-              <circle cx={4} cy={10} r={2.2} fill="#111827" />
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 13. DEFENSE BLOCK (SHIELDED / DODGED) & MYSTERY CRATE PICKUP */}
-      {fx.powerId === 'defense_block' && (anchorTrack || targetYard) && (() => {
-        const [tx, ty] = anchorTrack || targetYard;
-        const isDodge = fx.outcomeTag?.includes('DODGE');
-        return (
-          <g transform={`translate(${tx}, ${ty})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={32}
-              fill={isDodge ? 'rgba(45,212,191,0.32)' : 'rgba(56,189,248,0.34)'}
-              stroke={isDodge ? '#0D9488' : '#0284C7'}
-              strokeWidth={3.5}
-              className="animate-nm-blast"
-            />
-            <g className="animate-nm-pop-burst">
-              <polygon
-                points={buildStarburstPoints(0, 0, 22, 10, 8)}
-                fill={isDodge ? '#5EEAD4' : '#7DD3FC'}
-                stroke="#111827"
-                strokeWidth={2.6}
-              />
-            </g>
-          </g>
-        );
-      })()}
-
-      {fx.powerId === 'mystery_pickup' && anchorTrack && (() => {
-        const [tx, ty] = anchorTrack;
-        return (
-          <g transform={`translate(${tx}, ${ty})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={28}
-              fill="rgba(250, 204, 21, 0.34)"
-              stroke="#D97706"
-              strokeWidth={3}
-              className="animate-nm-blast"
-            />
-            <g className="animate-nm-pop-burst">
-              <polygon
-                points={buildStarburstPoints(0, 0, 20, 9, 5)}
-                fill="#FACC15"
-                stroke="#111827"
-                strokeWidth={2.6}
-                strokeLinejoin="round"
-              />
-              <circle cx={-3.5} cy={-1} r={1.8} fill="#111827" />
-              <circle cx={3.5} cy={-1} r={1.8} fill="#111827" />
-            </g>
-          </g>
-        );
-      })()}
-
-      {/* 14. CHASE LEADER CROWNED */}
-      {fx.powerId === 'leader_crown' && (
-        <g transform="translate(300, 300)">
-          <circle
-            cx={0}
-            cy={0}
-            r={64}
-            fill="rgba(250, 204, 21, 0.25)"
-            stroke="#EAB308"
-            strokeWidth={4}
-            className="animate-nm-blast"
-          />
-          <g className="animate-nm-pop-burst">
-            <polygon
-              points="-28,16 -24,-14 -8,0 0,-22 8,0 24,-14 28,16"
-              fill="#FACC15"
-              stroke="#111827"
-              strokeWidth={3.4}
-              strokeLinejoin="round"
-            />
-            <rect x={-28} y={14} width={56} height={9} rx={4} fill="#F59E0B" stroke="#111827" strokeWidth={3} />
-          </g>
-        </g>
-      )}
-
-      {/* COMIC-BOOK CALLOUT TAG (Tilted Cel-Shaded Sticker Pill) */}
-      {fx.outcomeTag && (
-        <g transform={`translate(${calloutX}, ${calloutY})`} className="animate-nm-float-tag">
-          <g transform="rotate(-3)">
-            <rect
-              x={-60}
-              y={-14}
-              width={120}
-              height={28}
-              rx={14}
-              fill="#111827"
-              transform="translate(2.5, 3)"
-              opacity={0.85}
-            />
-            <rect
-              x={-60}
-              y={-14}
-              width={120}
-              height={28}
-              rx={14}
-              fill="#FEF08A"
-              stroke="#111827"
-              strokeWidth={2.8}
-            />
-            <text
-              x={0}
-              y={4.5}
-              textAnchor="middle"
-              fill="#111827"
-              fontSize="12"
-              fontWeight="900"
-              fontFamily="Outfit, system-ui, sans-serif"
-            >
-              {fx.outcomeTag}
-            </text>
-          </g>
-        </g>
-      )}
-    </g>
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 w-full h-full z-20"
+    />
   );
-}
+});

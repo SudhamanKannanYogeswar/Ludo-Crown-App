@@ -115,10 +115,17 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, State> {
           ) {
             friendlySummary =
               'Your internet connection dipped while syncing the table. Tap Back to Home once reconnected.';
+          } else if (raw.includes('internal assertion') || raw.includes('unexpected state')) {
+            friendlySummary =
+              'Live cloud sync hit a temporary connection hiccup. Tap Reload App to refresh your session cleanly.';
           }
         }
       } catch {
-        // plain error string
+        const raw = this.state.errorMessage.toLowerCase();
+        if (raw.includes('internal assertion') || raw.includes('unexpected state')) {
+          friendlySummary =
+            'Live cloud sync hit a temporary connection hiccup. Tap Reload App to refresh your session cleanly.';
+        }
       }
 
       return (

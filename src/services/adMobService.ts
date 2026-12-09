@@ -17,7 +17,8 @@ export type RewardedPlacementId =
   | 'free_tournament_ticket'
   | 'low_coin_rescue'
   | 'tactical_reroll'
-  | 'reroll_token';
+  | 'reroll_token'
+  | 'no_mercy_starter_power';
 
 export type MobilePlatform = 'android' | 'ios' | 'web';
 
@@ -220,6 +221,11 @@ export const REWARDED_PLACEMENTS: Record<
   reroll_token: {
     title: 'Online Re-Roll Token',
     rewardLabel: '+1 Online Re-Roll Token',
+    durationSeconds: 5,
+  },
+  no_mercy_starter_power: {
+    title: 'No Mercy Starter Power-Up',
+    rewardLabel: '+1 Bonus Starter Power (Slot 3)',
     durationSeconds: 5,
   },
 };

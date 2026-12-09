@@ -111,6 +111,7 @@ export interface RoomSeat {
   dryRolls?: number;
   missedTurns?: number;
   timedOutCurrentTurn?: boolean;
+  bonusPowerId?: NoMercyPowerId;
 }
 
 export type TokenPositions = Record<PlayerColor, number[]>;

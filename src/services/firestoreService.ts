@@ -37,6 +37,7 @@ import {
   isSeatFinished,
   shouldMatchBeCompleted,
 } from '../game/ludoEngine';
+import { ALL_NO_MERCY_POWER_IDS } from '../data/noMercyCatalog';
 import { createInitialNoMercyState } from '../game/noMercyEngine';
 import {
   AdminPermission,
@@ -47,6 +48,7 @@ import {
   GameMode,
   LeagueTier,
   NoMercyConfig,
+  NoMercyPowerId,
   NoMercyRoomState,
   PlayerColor,
   PlayerProfile,
@@ -524,6 +526,11 @@ function seatColorsForMax(maxPlayers: 2 | 3 | 4): PlayerColor[] {
   return ['red', 'green', 'yellow', 'blue'];
 }
 
+function sanitizeBonusPowerId(powerId?: NoMercyPowerId | null): NoMercyPowerId | undefined {
+  if (!powerId) return undefined;
+  return ALL_NO_MERCY_POWER_IDS.includes(powerId) ? powerId : undefined;
+}
+
 export async function createMultiplayerRoom(
   profile: PlayerProfile,
   options: {
@@ -532,11 +539,15 @@ export async function createMultiplayerRoom(
     maxPlayers: 2 | 3 | 4;
     entryStake: number;
     noMercy?: NoMercyConfig;
+    bonusPowerId?: NoMercyPowerId | null;
   }
 ): Promise<string> {
   const roomCode = generateRoomCode();
   const roomPath = `rooms/${roomCode}`;
   const activeColors = seatColorsForMax(options.maxPlayers);
+  const cleanBonusPower = options.noMercy?.enabled
+    ? sanitizeBonusPowerId(options.bonusPowerId)
+    : undefined;
   const hostSeat: RoomSeat = {
     uid: profile.uid,
     name: clampString(profile.displayName, 32),
@@ -556,6 +567,7 @@ export async function createMultiplayerRoom(
     dryRolls: 0,
     missedTurns: 0,
     timedOutCurrentTurn: false,
+    ...(cleanBonusPower ? { bonusPowerId: cleanBonusPower } : {}),
   };
 
   try {
@@ -703,7 +715,11 @@ export async function fetchFreshRoomDoc(roomId: string): Promise<RoomDoc | null>
   }
 }
 
-export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile): Promise<RoomDoc> {
+export async function joinRoomByCode(
+  roomCodeRaw: string,
+  profile: PlayerProfile,
+  bonusPowerId?: NoMercyPowerId | null
+): Promise<RoomDoc> {
   const roomCode = roomCodeRaw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (roomCode.length !== 6) {
     throw new Error('Enter a valid 6-character table code.');
@@ -778,7 +794,14 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
     const freshPalette = seatColorsForMax(freshRoom.maxPlayers);
     const freshTaken = new Set(freshRoom.seats.map((s) => s.color));
     const freshColor = freshPalette.find((c) => !freshTaken.has(c)) || nextColor;
-    const seatToInsert: RoomSeat = { ...newSeat, color: freshColor };
+    const cleanBonusPower = freshRoom.noMercy?.enabled
+      ? sanitizeBonusPowerId(bonusPowerId)
+      : undefined;
+    const seatToInsert: RoomSeat = {
+      ...newSeat,
+      color: freshColor,
+      ...(cleanBonusPower ? { bonusPowerId: cleanBonusPower } : {}),
+    };
 
     const nextPlayerUids = [...freshRoom.playerUids, profile.uid];
     const nextSeats = [...freshRoom.seats, seatToInsert];
@@ -801,7 +824,13 @@ export async function joinRoomByCode(roomCodeRaw: string, profile: PlayerProfile
 
 export async function findOrCreateQuickMatch(
   profile: PlayerProfile,
-  options: { mode: GameMode; maxPlayers: 2 | 3 | 4; entryStake: number; noMercy?: NoMercyConfig }
+  options: {
+    mode: GameMode;
+    maxPlayers: 2 | 3 | 4;
+    entryStake: number;
+    noMercy?: NoMercyConfig;
+    bonusPowerId?: NoMercyPowerId | null;
+  }
 ): Promise<string> {
   // Clean up any abandoned waiting rooms left behind by this user first
   await cleanupOwnStaleWaitingRooms(profile.uid);
@@ -823,7 +852,7 @@ export async function findOrCreateQuickMatch(
 
   for (const candidate of candidates) {
     try {
-      await joinRoomByCode(candidate.roomCode, profile);
+      await joinRoomByCode(candidate.roomCode, profile, options.bonusPowerId);
       return candidate.roomCode;
     } catch {
       // Room may have just started, filled, or closed — try next candidate or open a fresh room
@@ -836,6 +865,7 @@ export async function findOrCreateQuickMatch(
     maxPlayers: options.maxPlayers,
     entryStake: options.entryStake,
     noMercy: options.noMercy,
+    bonusPowerId: options.bonusPowerId,
   });
 }
 
@@ -958,6 +988,37 @@ export async function updateWaitingRoomNoMercy(
       noMercy: noMercyClean,
       lastActionText: clampString('Updated No Mercy power deck.', 110),
       updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setWaitingRoomSeatBonusPower(
+  room: RoomDoc,
+  uid: string,
+  bonusPowerId: NoMercyPowerId
+): Promise<void> {
+  if (!room || room.status !== 'waiting' || !room.noMercy?.enabled) return;
+  const cleanBonus = sanitizeBonusPowerId(bonusPowerId);
+  if (!cleanBonus) return;
+  const path = `rooms/${room.id}`;
+  const ref = doc(db, 'rooms', room.id);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const fresh = snap.data() as Omit<RoomDoc, 'id'>;
+      if (fresh.status !== 'waiting') return;
+      if (!Array.isArray(fresh.seats) || !fresh.playerUids.includes(uid)) return;
+      const nextSeats = fresh.seats.map((s) =>
+        !s.isBot && s.uid === uid ? { ...s, bonusPowerId: cleanBonus } : s
+      );
+      tx.update(ref, {
+        seats: nextSeats,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

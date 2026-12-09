@@ -121,6 +121,7 @@ import {
   sendFriendRequestDoc,
   sendRoomInviteDoc,
   sendRoomMessage,
+  setWaitingRoomSeatBonusPower,
   startMultiplayerRoom,
   subscribeFriendProfiles,
   subscribeFriendships,
@@ -162,6 +163,7 @@ import {
   PIN_SKINS,
   SEASONAL_CHIBI_PIN_SKINS,
 } from '../data/catalog';
+import { ALL_NO_MERCY_POWER_IDS, getNoMercyPowerDef } from '../data/noMercyCatalog';
 import { tabletopAudio } from '../game/sound';
 import {
   ActiveTab,
@@ -176,6 +178,7 @@ import {
   LeagueTier,
   MatchSummary,
   NoMercyConfig,
+  NoMercyPowerId,
   NoMercyRoomState,
   PlayerColor,
   PlayerProfile,
@@ -194,6 +197,7 @@ const LAST_ACTIVE_ROOM_KEY = 'ludo_crown_last_active_room_v1';
 const OFFLINE_MATCH_STORAGE_KEY = 'ludo_crown_offline_match_v1';
 const PAUSED_OFFLINE_STORAGE_KEY = 'ludo_crown_paused_offline_v1';
 const ARENA_TAB_STORAGE_KEY = 'ludo_crown_arena_tab_v1';
+const NM_BONUS_POWER_STORAGE_KEY = 'ludo_crown_nm_bonus_power_v1';
 export const MAX_REROLL_TOKENS = 3;
 
 export interface OfflineMatchConfig {
@@ -201,6 +205,7 @@ export interface OfflineMatchConfig {
   playerCount: 2 | 3 | 4;
   difficulty: AiDifficulty;
   noMercy?: NoMercyConfig;
+  bonusPowerId?: NoMercyPowerId;
   passAndPlay?: {
     playerCount: 2 | 3 | 4;
     playerNames: string[];
@@ -423,6 +428,11 @@ interface AppContextValue {
   // AdMob Placements & Re-Roll Tokens
   adModal: ActiveAdModalState | null;
   triggerRewardedAd: (placementId: RewardedPlacementId, onRewardEarned: () => void) => void;
+  pendingNoMercyBonusPower: NoMercyPowerId | null;
+  claimNoMercyStarterPowerAd: (options?: {
+    enabledPowers?: NoMercyPowerId[];
+    room?: RoomDoc | null;
+  }) => void;
   consumeRerollToken: () => boolean;
   maybeShowInterstitialAfterMatch: () => void;
   doubleSummaryCoinsWithAd: (summary: MatchSummary, onDoubled: () => void) => void;
@@ -626,6 +636,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const pausedOfflineSnapshotRef = React.useRef<PausedOfflineSnapshot | null>(pausedOfflineSnapshot);
   pausedOfflineSnapshotRef.current = pausedOfflineSnapshot;
+
+  const [pendingNoMercyBonusPower, setPendingNoMercyBonusPowerState] =
+    useState<NoMercyPowerId | null>(() => {
+      try {
+        const saved = sessionStorage.getItem(NM_BONUS_POWER_STORAGE_KEY) as NoMercyPowerId | null;
+        return saved && ALL_NO_MERCY_POWER_IDS.includes(saved) ? saved : null;
+      } catch {
+        return null;
+      }
+    });
+  const pendingNoMercyBonusPowerRef = React.useRef<NoMercyPowerId | null>(pendingNoMercyBonusPower);
+  pendingNoMercyBonusPowerRef.current = pendingNoMercyBonusPower;
+
+  const setPendingNoMercyBonusPower = useCallback((next: NoMercyPowerId | null) => {
+    pendingNoMercyBonusPowerRef.current = next;
+    setPendingNoMercyBonusPowerState(next);
+    try {
+      if (next) {
+        sessionStorage.setItem(NM_BONUS_POWER_STORAGE_KEY, next);
+      } else {
+        sessionStorage.removeItem(NM_BONUS_POWER_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const setOfflineMatch = useCallback((next: OfflineMatchConfig | null) => {
     setOfflineMatchState(next);
@@ -3549,7 +3585,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (matchEntryLockRef.current) return;
       const run = async () => {
         const effectiveProfile = profile.uid === user.uid ? profile : { ...profile, uid: user.uid };
-        const code = await findOrCreateQuickMatch(effectiveProfile, opts);
+        const armedBonus = opts.noMercy?.enabled ? pendingNoMercyBonusPowerRef.current : null;
+        const code = await findOrCreateQuickMatch(effectiveProfile, {
+          ...opts,
+          ...(armedBonus ? { bonusPowerId: armedBonus } : {}),
+        });
+        if (armedBonus) {
+          setPendingNoMercyBonusPower(null);
+        }
         replacePinnedActiveRoomId(user.uid, code);
         setOfflineMatch(null);
         setActiveRoomId(code);
@@ -3570,7 +3613,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         matchEntryLockRef.current = false;
       }
     },
-    [user, profile, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
+    [
+      user,
+      profile,
+      replacePinnedActiveRoomId,
+      setPendingNoMercyBonusPower,
+      showToast,
+      guardSingleActiveMatch,
+    ]
   );
 
   const createPrivateRoom = useCallback(
@@ -3587,7 +3637,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (matchEntryLockRef.current) return;
       const run = async () => {
         const effectiveProfile = profile.uid === user.uid ? profile : { ...profile, uid: user.uid };
-        const code = await createMultiplayerRoom(effectiveProfile, { ...opts, visibility: 'private' });
+        const armedBonus = opts.noMercy?.enabled ? pendingNoMercyBonusPowerRef.current : null;
+        const code = await createMultiplayerRoom(effectiveProfile, {
+          ...opts,
+          visibility: 'private',
+          ...(armedBonus ? { bonusPowerId: armedBonus } : {}),
+        });
+        if (armedBonus) {
+          setPendingNoMercyBonusPower(null);
+        }
         replacePinnedActiveRoomId(user.uid, code);
         setOfflineMatch(null);
         setActiveRoomId(code);
@@ -3608,7 +3666,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         matchEntryLockRef.current = false;
       }
     },
-    [user, profile, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
+    [
+      user,
+      profile,
+      replacePinnedActiveRoomId,
+      setPendingNoMercyBonusPower,
+      showToast,
+      guardSingleActiveMatch,
+    ]
   );
 
   const joinRoom = useCallback(
@@ -3621,7 +3686,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const run = async () => {
         try {
           const effectiveProfile = profile.uid === user.uid ? profile : { ...profile, uid: user.uid };
-          const room = await joinRoomByCode(code, effectiveProfile);
+          const armedBonus = pendingNoMercyBonusPowerRef.current;
+          const room = await joinRoomByCode(code, effectiveProfile, armedBonus);
+          if (armedBonus && room.noMercy?.enabled) {
+            setPendingNoMercyBonusPower(null);
+          }
           setArenaMode(room.noMercy?.enabled ? 'no_mercy' : 'classic');
           replacePinnedActiveRoomId(user.uid, room.id);
           setOfflineMatch(null);
@@ -3647,7 +3716,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         matchEntryLockRef.current = false;
       }
     },
-    [user, profile, setArenaMode, replacePinnedActiveRoomId, showToast, guardSingleActiveMatch]
+    [
+      user,
+      profile,
+      setArenaMode,
+      replacePinnedActiveRoomId,
+      setPendingNoMercyBonusPower,
+      showToast,
+      guardSingleActiveMatch,
+    ]
   );
 
   const clearPendingDeepLinkRoom = useCallback(() => {
@@ -4028,6 +4105,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       if (roomToExit && currentUser) {
         if (roomToExit.status === 'waiting') {
+          const myWaitingSeat = Array.isArray(roomToExit.seats)
+            ? roomToExit.seats.find((s) => !s.isBot && s.uid === currentUser.uid)
+            : undefined;
+          if (myWaitingSeat?.bonusPowerId && !pendingNoMercyBonusPowerRef.current) {
+            setPendingNoMercyBonusPower(myWaitingSeat.bonusPowerId);
+          }
           unpinActiveRoomId(currentUser.uid, roomToExit.id);
           setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
           if (blockingActiveRoomRef.current?.id === roomToExit.id) {
@@ -4364,10 +4447,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const launchOfflinePractice = useCallback(
     (config: OfflineMatchConfig) => {
       const run = () => {
+        const armedBonus =
+          config.noMercy?.enabled && !config.bonusPowerId
+            ? pendingNoMercyBonusPowerRef.current
+            : config.bonusPowerId;
+        const resolvedConfig: OfflineMatchConfig = armedBonus
+          ? { ...config, bonusPowerId: armedBonus }
+          : config;
+        if (config.noMercy?.enabled && pendingNoMercyBonusPowerRef.current) {
+          setPendingNoMercyBonusPower(null);
+        }
         clearOfflineGameSnapshot();
         setActiveRoomId(null);
         setActiveRoom(null);
-        setOfflineMatch(config);
+        setOfflineMatch(resolvedConfig);
         setActiveTab('play');
       };
       const label = config.passAndPlay
@@ -4909,6 +5002,56 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [wallet.adDate, wallet.adRewardedCountToday, wallet.rerollTokens, showToast, creditAdQuotaAndGrant]
   );
 
+  const claimNoMercyStarterPowerAd = useCallback(
+    (options?: { enabledPowers?: NoMercyPowerId[]; room?: RoomDoc | null }) => {
+      const targetRoom = options?.room || activeRoomRef.current;
+      const mySeatInWaiting =
+        targetRoom && targetRoom.status === 'waiting' && user
+          ? targetRoom.seats.find((s) => !s.isBot && s.uid === user.uid)
+          : undefined;
+      if (mySeatInWaiting?.bonusPowerId || (!targetRoom && pendingNoMercyBonusPowerRef.current)) {
+        const existingId = mySeatInWaiting?.bonusPowerId || pendingNoMercyBonusPowerRef.current!;
+        showToast(`${getNoMercyPowerDef(existingId).name} is already armed for your next match!`, 'info');
+        return;
+      }
+
+      triggerRewardedAd('no_mercy_starter_power', () => {
+        const rawPool =
+          options?.enabledPowers && options.enabledPowers.length > 0
+            ? options.enabledPowers.filter((id) => ALL_NO_MERCY_POWER_IDS.includes(id))
+            : targetRoom?.noMercy?.enabledPowers?.length
+              ? targetRoom.noMercy.enabledPowers.filter((id) => ALL_NO_MERCY_POWER_IDS.includes(id))
+              : ALL_NO_MERCY_POWER_IDS;
+        const pool = rawPool.length > 0 ? rawPool : ALL_NO_MERCY_POWER_IDS;
+        const picked = pool[Math.floor(Math.random() * pool.length)];
+        const pickedDef = getNoMercyPowerDef(picked);
+
+        const liveRoom = options?.room || activeRoomRef.current;
+        if (liveRoom && liveRoom.status === 'waiting' && liveRoom.noMercy?.enabled && user) {
+          setActiveRoom((prev) =>
+            prev && prev.id === liveRoom.id
+              ? {
+                  ...prev,
+                  seats: prev.seats.map((s) =>
+                    !s.isBot && s.uid === user.uid ? { ...s, bonusPowerId: picked } : s
+                  ),
+                }
+              : prev
+          );
+          setWaitingRoomSeatBonusPower(liveRoom, user.uid, picked).catch(() => {
+            setPendingNoMercyBonusPower(picked);
+          });
+        } else {
+          setPendingNoMercyBonusPower(picked);
+        }
+
+        tabletopAudio.playCoinReward();
+        showToast(`Bonus Starter Armed: ${pickedDef.name}! Ready in Slot 3.`, 'success');
+      });
+    },
+    [triggerRewardedAd, user, setPendingNoMercyBonusPower, showToast]
+  );
+
   const doubleSummaryCoinsWithAd = useCallback(
     (summary: MatchSummary, onDoubled: () => void) => {
       triggerRewardedAd('double_match_reward', () => {
@@ -5094,6 +5237,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateNotificationPref,
       adModal,
       triggerRewardedAd,
+      pendingNoMercyBonusPower,
+      claimNoMercyStarterPowerAd,
       consumeRerollToken,
       maybeShowInterstitialAfterMatch,
       doubleSummaryCoinsWithAd,
@@ -5205,6 +5350,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateNotificationPref,
       adModal,
       triggerRewardedAd,
+      pendingNoMercyBonusPower,
+      claimNoMercyStarterPowerAd,
       consumeRerollToken,
       maybeShowInterstitialAfterMatch,
       doubleSummaryCoinsWithAd,

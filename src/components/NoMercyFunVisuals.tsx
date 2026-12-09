@@ -427,8 +427,9 @@ export const NoMercyHeroMiniAnimation = React.memo(function NoMercyHeroMiniAnima
 });
 
 /**
- * Playful, bright cartoon-arcade logos for each of the 4 Ludo No Mercy ruleset cards.
- * Replaces the previous dark grim thumbnails with lively, joyful emblems matching Ludo Crown.
+ * Playful, bright cartoon-arcade animated logos for each of the 4 Ludo No Mercy ruleset cards.
+ * Uses pure GPU transform/opacity keyframes (respecting prefers-reduced-motion) so every mode
+ * feels alive in both the Home Lobby and Waiting Room.
  */
 export const NoMercyModeLogo = React.memo(function NoMercyModeLogo({
   variant,
@@ -437,50 +438,73 @@ export const NoMercyModeLogo = React.memo(function NoMercyModeLogo({
   variant: NoMercyVariant;
   className?: string;
 }) {
+  const uid = React.useId().replace(/:/g, '');
+
   if (variant === 'classic_chaos') {
-    // Classic: Popping Golden Mystery Box with bursting colorful stars & bolt
+    const gradId = `nmLogoClassicBg_${uid}`;
+    // Classic: Bouncing Golden Mystery Box with popping lid, twinkling star & zapping bolt
     return (
       <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
         <defs>
-          <linearGradient id="nmLogoClassicBg" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#FEF08A" />
             <stop offset="55%" stopColor="#FACC15" />
             <stop offset="100%" stopColor="#F97316" />
           </linearGradient>
         </defs>
-        <rect x="0" y="0" width="64" height="64" fill="url(#nmLogoClassicBg)" />
+        <rect x="0" y="0" width="64" height="64" fill={`url(#${gradId})`} />
         {/* Sunburst highlight */}
         <circle cx="32" cy="30" r="24" fill="#FFFFFF" opacity="0.28" />
-        {/* Bursting confetti stars */}
-        <path d="M16 14 L18 19 L23 20 L19 23 L20 28 L16 25 L12 28 L13 23 L9 20 L14 19 Z" fill="#FFFFFF" stroke="#111827" strokeWidth="1.8" strokeLinejoin="round" />
-        <path d="M49 11 L44 20 L49 20 L45 28 L55 18 L50 18 Z" fill="#FF3D71" stroke="#111827" strokeWidth="1.8" strokeLinejoin="round" />
-        <circle cx="34" cy="12" r="3.4" fill="#38BDF8" stroke="#111827" strokeWidth="1.8" />
-        {/* Popping tilted Mystery Box */}
-        <g transform="rotate(-4 32 42)">
-          <rect x="16" y="29" width="32" height="25" rx="6" fill="#FF9F1C" stroke="#111827" strokeWidth="2.8" />
-          <rect x="28" y="29" width="8" height="25" fill="#FF3D71" />
-          <rect x="16" y="29" width="32" height="25" rx="6" fill="none" stroke="#111827" strokeWidth="2.8" />
-          {/* Tilted popping lid */}
-          <g transform="translate(-1,-4) rotate(-10 18 28)">
-            <rect x="14" y="22" width="36" height="9" rx="4" fill="#FFF066" stroke="#111827" strokeWidth="2.6" />
-            <rect x="28" y="22" width="8" height="9" fill="#FF3D71" />
-            <rect x="14" y="22" width="36" height="9" rx="4" fill="none" stroke="#111827" strokeWidth="2.6" />
-          </g>
-          {/* Cheerful Question Mark */}
-          <text
-            x="32"
-            y="48"
-            textAnchor="middle"
+        {/* Animated bursting confetti stars & zap */}
+        <g className="nm-logo-classic-star" style={{ transformOrigin: '16px 20px' }}>
+          <path
+            d="M16 14 L18 19 L23 20 L19 23 L20 28 L16 25 L12 28 L13 23 L9 20 L14 19 Z"
             fill="#FFFFFF"
             stroke="#111827"
-            strokeWidth="3.2"
-            paintOrder="stroke"
-            fontSize="19"
-            fontWeight="900"
-            fontFamily="sans-serif"
-          >
-            ?
-          </text>
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+        </g>
+        <g className="nm-logo-classic-bolt" style={{ transformOrigin: '49px 19px' }}>
+          <path
+            d="M49 11 L44 20 L49 20 L45 28 L55 18 L50 18 Z"
+            fill="#FF3D71"
+            stroke="#111827"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+        </g>
+        <g className="nm-logo-classic-dot" style={{ transformOrigin: '34px 12px' }}>
+          <circle cx="34" cy="12" r="3.4" fill="#38BDF8" stroke="#111827" strokeWidth="1.8" />
+        </g>
+        {/* Bouncing popping Mystery Box */}
+        <g className="nm-logo-classic-box" style={{ transformOrigin: '32px 54px' }}>
+          <g transform="rotate(-4 32 42)">
+            <rect x="16" y="29" width="32" height="25" rx="6" fill="#FF9F1C" stroke="#111827" strokeWidth="2.8" />
+            <rect x="28" y="29" width="8" height="25" fill="#FF3D71" />
+            <rect x="16" y="29" width="32" height="25" rx="6" fill="none" stroke="#111827" strokeWidth="2.8" />
+            {/* Animated popping lid */}
+            <g className="nm-logo-classic-lid" style={{ transformOrigin: '18px 28px' }}>
+              <rect x="14" y="22" width="36" height="9" rx="4" fill="#FFF066" stroke="#111827" strokeWidth="2.6" />
+              <rect x="28" y="22" width="8" height="9" fill="#FF3D71" />
+              <rect x="14" y="22" width="36" height="9" rx="4" fill="none" stroke="#111827" strokeWidth="2.6" />
+            </g>
+            {/* Cheerful Question Mark */}
+            <text
+              x="32"
+              y="48"
+              textAnchor="middle"
+              fill="#FFFFFF"
+              stroke="#111827"
+              strokeWidth="3.2"
+              paintOrder="stroke"
+              fontSize="19"
+              fontWeight="900"
+              fontFamily="sans-serif"
+            >
+              ?
+            </text>
+          </g>
         </g>
         {/* Top glossy shine */}
         <path d="M6 6 Q32 12 58 6" fill="none" stroke="#FFFFFF" strokeWidth="3.5" strokeLinecap="round" opacity="0.45" />
@@ -489,39 +513,44 @@ export const NoMercyModeLogo = React.memo(function NoMercyModeLogo({
   }
 
   if (variant === 'custom_draft') {
-    // Draft: Three fanned colorful Power Cards (Bolt, Star, Shield)
+    const gradId = `nmLogoDraftBg_${uid}`;
+    // Draft: Three lively fanned Power Cards swaying & gleaming like an active deck
     return (
       <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
         <defs>
-          <linearGradient id="nmLogoDraftBg" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#7DD3FC" />
             <stop offset="55%" stopColor="#3B82F6" />
             <stop offset="100%" stopColor="#1D4ED8" />
           </linearGradient>
         </defs>
-        <rect x="0" y="0" width="64" height="64" fill="url(#nmLogoDraftBg)" />
+        <rect x="0" y="0" width="64" height="64" fill={`url(#${gradId})`} />
         <circle cx="32" cy="34" r="24" fill="#FFFFFF" opacity="0.22" />
 
-        {/* Left Card: Coral Bolt */}
-        <g transform="rotate(-18 22 38)">
-          <rect x="11" y="18" width="22" height="32" rx="5" fill="#FF5E7E" stroke="#111827" strokeWidth="2.6" />
-          <path d="M23 24 L17 34 L22 34 L19 43 L28 32 L23 32 Z" fill="#FEF08A" stroke="#111827" strokeWidth="1.6" strokeLinejoin="round" />
+        {/* Left Card: Coral Bolt (fanning gently) */}
+        <g className="nm-logo-draft-left" style={{ transformOrigin: '26px 46px' }}>
+          <g transform="rotate(-18 22 38)">
+            <rect x="11" y="18" width="22" height="32" rx="5" fill="#FF5E7E" stroke="#111827" strokeWidth="2.6" />
+            <path d="M23 24 L17 34 L22 34 L19 43 L28 32 L23 32 Z" fill="#FEF08A" stroke="#111827" strokeWidth="1.6" strokeLinejoin="round" />
+          </g>
         </g>
 
-        {/* Right Card: Mint Shield */}
-        <g transform="rotate(18 42 38)">
-          <rect x="31" y="18" width="22" height="32" rx="5" fill="#34F59F" stroke="#111827" strokeWidth="2.6" />
-          <path
-            d="M42 25 L48 28 V34 C48 38.5 45 41.5 42 43 C39 41.5 36 38.5 36 34 V28 Z"
-            fill="#FFFFFF"
-            stroke="#111827"
-            strokeWidth="1.8"
-            strokeLinejoin="round"
-          />
+        {/* Right Card: Mint Shield (fanning gently) */}
+        <g className="nm-logo-draft-right" style={{ transformOrigin: '38px 46px' }}>
+          <g transform="rotate(18 42 38)">
+            <rect x="31" y="18" width="22" height="32" rx="5" fill="#34F59F" stroke="#111827" strokeWidth="2.6" />
+            <path
+              d="M42 25 L48 28 V34 C48 38.5 45 41.5 42 43 C39 41.5 36 38.5 36 34 V28 Z"
+              fill="#FFFFFF"
+              stroke="#111827"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+          </g>
         </g>
 
-        {/* Center Front Card: Golden Star Wildcard */}
-        <g>
+        {/* Center Front Card: Floating Golden Star Wildcard */}
+        <g className="nm-logo-draft-center" style={{ transformOrigin: '32px 32px' }}>
           <rect x="20" y="14" width="24" height="35" rx="6" fill="#FEF08A" stroke="#111827" strokeWidth="2.8" />
           <rect x="23" y="17" width="18" height="29" rx="3.5" fill="#FFFBEB" />
           <path
@@ -533,121 +562,146 @@ export const NoMercyModeLogo = React.memo(function NoMercyModeLogo({
           />
         </g>
 
-        {/* Sparkle accent */}
-        <path d="M52 10 L53.5 14 L57.5 15.5 L53.5 17 L52 21 L50.5 17 L46.5 15.5 L50.5 14 Z" fill="#FEF08A" stroke="#111827" strokeWidth="1.3" />
+        {/* Twinkling Sparkle accent */}
+        <g className="nm-logo-draft-sparkle" style={{ transformOrigin: '52px 15.5px' }}>
+          <path d="M52 10 L53.5 14 L57.5 15.5 L53.5 17 L52 21 L50.5 17 L46.5 15.5 L50.5 14 Z" fill="#FEF08A" stroke="#111827" strokeWidth="1.3" />
+        </g>
       </svg>
     );
   }
 
   if (variant === 'battle_royale') {
-    // Royale: Cheerful Crowned Champion Pawn in a playful arcade burst + cute Heart life badge
+    const gradId = `nmLogoRoyaleBg_${uid}`;
+    // Royale: Bouncing Crowned Champion Pawn, spinning comic starburst & beating Heart life icon
     return (
       <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
         <defs>
-          <linearGradient id="nmLogoRoyaleBg" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#FDA4AF" />
             <stop offset="50%" stopColor="#F43F5E" />
             <stop offset="100%" stopColor="#BE123C" />
           </linearGradient>
         </defs>
-        <rect x="0" y="0" width="64" height="64" fill="url(#nmLogoRoyaleBg)" />
+        <rect x="0" y="0" width="64" height="64" fill={`url(#${gradId})`} />
 
-        {/* Playful comic starburst ring */}
-        <path
-          d="M32 6 L37 15 L47 11 L46 21 L57 23 L50 32 L57 41 L46 43 L47 53 L37 49 L32 58 L27 49 L17 53 L18 43 L7 41 L14 32 L7 23 L18 21 L17 11 L27 15 Z"
-          fill="#FEF08A"
-          opacity="0.32"
-        />
+        {/* Spinning comic starburst ring */}
+        <g className="nm-logo-royale-burst" style={{ transformOrigin: '32px 32px' }}>
+          <path
+            d="M32 6 L37 15 L47 11 L46 21 L57 23 L50 32 L57 41 L46 43 L47 53 L37 49 L32 58 L27 49 L17 53 L18 43 L7 41 L14 32 L7 23 L18 21 L17 11 L27 15 Z"
+            fill="#FEF08A"
+            opacity="0.34"
+          />
+        </g>
 
-        {/* Cheerful Champion Pawn */}
+        {/* Ground shadow */}
         <ellipse cx="31" cy="53" rx="15" ry="4.5" fill="#881337" opacity="0.35" />
-        <path
-          d="M19 50 C21 34, 41 34, 43 50 Z"
-          fill="#FFF066"
-          stroke="#111827"
-          strokeWidth="2.8"
-          strokeLinejoin="round"
-        />
-        <ellipse cx="31" cy="51" rx="14" ry="4.5" fill="#F59E0B" stroke="#111827" strokeWidth="2.8" />
-        <circle cx="31" cy="27" r="11" fill="#FFF066" stroke="#111827" strokeWidth="2.8" />
-        {/* Happy determined eyes & smile */}
-        <circle cx="27.5" cy="27" r="2" fill="#111827" />
-        <circle cx="34.5" cy="27" r="2" fill="#111827" />
-        <path d="M28 31.5 Q31 34.5 34 31.5" fill="none" stroke="#111827" strokeWidth="2" strokeLinecap="round" />
 
-        {/* Tiny Crown */}
-        <path
-          d="M22 18 L24 9 L28.5 14 L31 8 L33.5 14 L38 9 L40 18 Z"
-          fill="#38BDF8"
-          stroke="#111827"
-          strokeWidth="2.2"
-          strokeLinejoin="round"
-        />
+        {/* Cheerful Bouncing Champion Pawn */}
+        <g className="nm-logo-royale-pawn" style={{ transformOrigin: '31px 52px' }}>
+          <path
+            d="M19 50 C21 34, 41 34, 43 50 Z"
+            fill="#FFF066"
+            stroke="#111827"
+            strokeWidth="2.8"
+            strokeLinejoin="round"
+          />
+          <ellipse cx="31" cy="51" rx="14" ry="4.5" fill="#F59E0B" stroke="#111827" strokeWidth="2.8" />
+          <circle cx="31" cy="27" r="11" fill="#FFF066" stroke="#111827" strokeWidth="2.8" />
+          {/* Happy determined eyes & smile */}
+          <circle cx="27.5" cy="27" r="2" fill="#111827" />
+          <circle cx="34.5" cy="27" r="2" fill="#111827" />
+          <path d="M28 31.5 Q31 34.5 34 31.5" fill="none" stroke="#111827" strokeWidth="2" strokeLinecap="round" />
 
-        {/* Cute floating Heart Life icon */}
-        <path
-          d="M49 23 C49 20 53 18.5 55 21 C57 18.5 61 20 61 23 C61 27 55 31 55 31 C55 31 49 27 49 23 Z"
-          transform="translate(-4 -4)"
-          fill="#FFFFFF"
-          stroke="#111827"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M12 17 L13.5 21 L17.5 22.5 L13.5 24 L12 28 L10.5 24 L6.5 22.5 L10.5 21 Z"
-          fill="#FFFFFF"
-          stroke="#111827"
-          strokeWidth="1.4"
-        />
+          {/* Tiny Crown tilting playfully */}
+          <g className="nm-logo-royale-crown" style={{ transformOrigin: '31px 17px' }}>
+            <path
+              d="M22 18 L24 9 L28.5 14 L31 8 L33.5 14 L38 9 L40 18 Z"
+              fill="#38BDF8"
+              stroke="#111827"
+              strokeWidth="2.2"
+              strokeLinejoin="round"
+            />
+          </g>
+        </g>
+
+        {/* Beating Heart Life icon */}
+        <g className="nm-logo-royale-heart" style={{ transformOrigin: '51px 21px' }}>
+          <path
+            d="M49 23 C49 20 53 18.5 55 21 C57 18.5 61 20 61 23 C61 27 55 31 55 31 C55 31 49 27 49 23 Z"
+            transform="translate(-4 -4)"
+            fill="#FFFFFF"
+            stroke="#111827"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+        </g>
+        <g className="nm-logo-royale-star" style={{ transformOrigin: '12px 22.5px' }}>
+          <path
+            d="M12 17 L13.5 21 L17.5 22.5 L13.5 24 L12 28 L10.5 24 L6.5 22.5 L10.5 21 Z"
+            fill="#FFFFFF"
+            stroke="#111827"
+            strokeWidth="1.4"
+          />
+        </g>
       </svg>
     );
   }
 
-  // chase_leader: Speedy Winged Golden Crown zooming forward with speed streaks
+  // chase_leader: Speedy Flapping Winged Golden Crown zooming forward with pulsing speed streaks
+  const gradId = `nmLogoChaseBg_${uid}`;
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="nmLogoChaseBg" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#6EE7B7" />
           <stop offset="55%" stopColor="#10B981" />
           <stop offset="100%" stopColor="#047857" />
         </linearGradient>
       </defs>
-      <rect x="0" y="0" width="64" height="64" fill="url(#nmLogoChaseBg)" />
+      <rect x="0" y="0" width="64" height="64" fill={`url(#${gradId})`} />
       <circle cx="36" cy="32" r="22" fill="#FFFFFF" opacity="0.22" />
 
-      {/* Crisp comic speed lines on left */}
-      <line x1="6" y1="22" x2="18" y2="22" stroke="#FEF08A" strokeWidth="3" strokeLinecap="round" />
-      <line x1="4" y1="33" x2="15" y2="33" stroke="#FFFFFF" strokeWidth="3" strokeLinecap="round" />
-      <line x1="8" y1="44" x2="20" y2="44" stroke="#FEF08A" strokeWidth="2.8" strokeLinecap="round" />
-
-      {/* Cute white feathered turbo wing */}
-      <path
-        d="M24 34 C14 30 10 22 14 16 C19 20 24 22 28 24 C20 24 14 28 16 33 C20 33 24 33 27 34 C19 36 16 40 20 44 C25 43 29 40 31 38 Z"
-        fill="#FFFFFF"
-        stroke="#111827"
-        strokeWidth="2.2"
-        strokeLinejoin="round"
-      />
-
-      {/* Tilted Zooming Golden Crown */}
-      <g transform="rotate(8 38 34)">
-        <path
-          d="M22 44 L20 23 L30 31 L38 17 L46 31 L56 23 L54 44 Z"
-          fill="#FACC15"
-          stroke="#111827"
-          strokeWidth="2.8"
-          strokeLinejoin="round"
-        />
-        <rect x="22" y="42" width="32" height="7" rx="3" fill="#F59E0B" stroke="#111827" strokeWidth="2.6" />
-        {/* Jewels on Crown */}
-        <circle cx="38" cy="34" r="3.4" fill="#FF3D71" stroke="#111827" strokeWidth="1.6" />
-        <circle cx="29" cy="36" r="2.5" fill="#38BDF8" stroke="#111827" strokeWidth="1.5" />
-        <circle cx="47" cy="36" r="2.5" fill="#38BDF8" stroke="#111827" strokeWidth="1.5" />
+      {/* Streaking comic speed lines on left */}
+      <g className="nm-logo-chase-lines">
+        <line x1="6" y1="22" x2="18" y2="22" stroke="#FEF08A" strokeWidth="3" strokeLinecap="round" />
+        <line x1="4" y1="33" x2="15" y2="33" stroke="#FFFFFF" strokeWidth="3" strokeLinecap="round" />
+        <line x1="8" y1="44" x2="20" y2="44" stroke="#FEF08A" strokeWidth="2.8" strokeLinecap="round" />
       </g>
 
-      {/* Twinkling speed star */}
-      <path d="M51 10 L52.5 14 L56.5 15.5 L52.5 17 L51 21 L49.5 17 L45.5 15.5 L49.5 14 Z" fill="#FEF08A" stroke="#111827" strokeWidth="1.4" />
+      {/* Zooming Crown + Flapping Turbo Wing */}
+      <g className="nm-logo-chase-crown" style={{ transformOrigin: '36px 34px' }}>
+        {/* Flapping white feathered turbo wing */}
+        <g className="nm-logo-chase-wing" style={{ transformOrigin: '27px 32px' }}>
+          <path
+            d="M24 34 C14 30 10 22 14 16 C19 20 24 22 28 24 C20 24 14 28 16 33 C20 33 24 33 27 34 C19 36 16 40 20 44 C25 43 29 40 31 38 Z"
+            fill="#FFFFFF"
+            stroke="#111827"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+        </g>
+
+        {/* Tilted Zooming Golden Crown */}
+        <g transform="rotate(8 38 34)">
+          <path
+            d="M22 44 L20 23 L30 31 L38 17 L46 31 L56 23 L54 44 Z"
+            fill="#FACC15"
+            stroke="#111827"
+            strokeWidth="2.8"
+            strokeLinejoin="round"
+          />
+          <rect x="22" y="42" width="32" height="7" rx="3" fill="#F59E0B" stroke="#111827" strokeWidth="2.6" />
+          {/* Jewels on Crown */}
+          <circle cx="38" cy="34" r="3.4" fill="#FF3D71" stroke="#111827" strokeWidth="1.6" />
+          <circle cx="29" cy="36" r="2.5" fill="#38BDF8" stroke="#111827" strokeWidth="1.5" />
+          <circle cx="47" cy="36" r="2.5" fill="#38BDF8" stroke="#111827" strokeWidth="1.5" />
+        </g>
+      </g>
+
+      {/* Flashing speed star */}
+      <g className="nm-logo-chase-star" style={{ transformOrigin: '51px 15.5px' }}>
+        <path d="M51 10 L52.5 14 L56.5 15.5 L52.5 17 L51 21 L49.5 17 L45.5 15.5 L49.5 14 Z" fill="#FEF08A" stroke="#111827" strokeWidth="1.4" />
+      </g>
     </svg>
   );
 });

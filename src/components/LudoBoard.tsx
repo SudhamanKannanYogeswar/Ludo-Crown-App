@@ -18,7 +18,7 @@ import { PlayerColor, NoMercyFxEvent, NoMercyRoomState, TokenPositions } from '.
 import { HeroFxCanvasHandle, HeroFxCanvasOverlay } from './HeroFxCanvasOverlay';
 import { CaptureFinisherLayer, MoveFxTrailLayer } from './HeroFxSvgOverlays';
 import { ActivePowerTargeting } from './NoMercyPowerHud';
-import { NoMercyBoardFx } from './NoMercyBoardFx';
+import { getNoMercyFxDurationMs, NoMercyBoardFx } from './NoMercyBoardFx';
 import { PinSkinEmblem } from './PinSkinEmblem';
 
 export interface SeatCosmeticConfig {
@@ -865,27 +865,32 @@ export const LudoBoard = React.memo(function LudoBoard({
 
     setNmFxActive(fx);
 
+    const durationMs = getNoMercyFxDurationMs(fx);
+
     if (
       fx.powerId === 'lightning_strike' ||
       fx.powerId === 'storm_strike' ||
       fx.powerId === 'instant_kill' ||
       fx.powerId === 'cluster_grenade'
     ) {
-      applyBoardShakeDom(-3, 2);
+      const impactDelayMs =
+        fx.powerId === 'storm_strike'
+          ? Math.round(durationMs * 0.24)
+          : fx.powerId === 'lightning_strike'
+            ? Math.round(durationMs * 0.44)
+            : Math.round(durationMs * 0.51);
       nmFxShakeTimersRef.current.push(
-        setTimeout(() => applyBoardShakeDom(3, -2), 55),
-        setTimeout(() => applyBoardShakeDom(-2, 1), 110),
-        setTimeout(() => applyBoardShakeDom(0, 0), 170)
+        setTimeout(() => applyBoardShakeDom(-3.5, 2.5), impactDelayMs),
+        setTimeout(() => applyBoardShakeDom(3.5, -2.5), impactDelayMs + 55),
+        setTimeout(() => applyBoardShakeDom(-2.2, 1.4), impactDelayMs + 110),
+        setTimeout(() => applyBoardShakeDom(0, 0), impactDelayMs + 175)
       );
     }
-
-    const durationMs =
-      fx.powerId === 'lightning_strike' || fx.powerId === 'storm_strike' ? 760 : 900;
 
     nmFxClearTimerRef.current = setTimeout(() => {
       setNmFxActive((prev) => (prev?.id === fx.id ? null : prev));
       nmFxClearTimerRef.current = null;
-    }, durationMs);
+    }, durationMs + 60);
   }, [incomingNmFxId]);
 
   useEffect(() => {
@@ -2076,8 +2081,8 @@ export const LudoBoard = React.memo(function LudoBoard({
               );
             })}
 
-            {nmFxActive && <NoMercyBoardFx fx={nmFxActive} />}
           </svg>
+          {nmFxActive && <NoMercyBoardFx fx={nmFxActive} />}
           {FEATURE_FLAGS.HERO_FX_PHASE_1 && (
             <HeroFxCanvasOverlay ref={fxCanvasRef} logicalWidth={600} logicalHeight={600} />
           )}

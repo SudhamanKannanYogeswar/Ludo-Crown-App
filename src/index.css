@@ -722,6 +722,7 @@
   animation: nm-hint-pulse 1.5s ease-in-out infinite;
 }
 
+
 /* Cute Taunt Emoticon Sticker Animations (GPU transform/opacity only) */
 @keyframes taunt-stage {
   0% { transform: scale(0.32) translateY(14px) rotate(-6deg); opacity: 0; }
@@ -1130,4 +1131,236 @@
     animation: none;
     opacity: 0.72;
   }
+
+  .animate-nm-equip-flourish,
+  .animate-nm-slot-acquire,
+  .animate-nm-slot-ring,
+  .animate-nm-slot-sheen,
+  .nm-logo-classic-box,
+  .nm-logo-classic-lid,
+  .nm-logo-classic-star,
+  .nm-logo-classic-bolt,
+  .nm-logo-classic-dot,
+  .nm-logo-draft-left,
+  .nm-logo-draft-right,
+  .nm-logo-draft-center,
+  .nm-logo-draft-sparkle,
+  .nm-logo-royale-burst,
+  .nm-logo-royale-pawn,
+  .nm-logo-royale-crown,
+  .nm-logo-royale-heart,
+  .nm-logo-royale-star,
+  .nm-logo-chase-lines,
+  .nm-logo-chase-wing,
+  .nm-logo-chase-crown,
+  .nm-logo-chase-star {
+    animation: none;
+  }
 }
+
+/* ==========================================================================
+   Animated No Mercy Mode Logos (Classic / Draft / Royale / Chase) — GPU Only
+   ========================================================================== */
+@keyframes nm-logo-classic-box-hop {
+  0%, 100% { transform: scale(1, 1) translate3d(0, 0, 0); }
+  14% { transform: scale(1.08, 0.91) translate3d(0, 2px, 0); }
+  28% { transform: scale(0.95, 1.07) translate3d(0, -3.5px, 0); }
+  44% { transform: scale(1.03, 0.97) translate3d(0, 0, 0); }
+  58% { transform: scale(1, 1) translate3d(0, 0, 0); }
+}
+
+@keyframes nm-logo-classic-lid-pop {
+  0%, 16%, 54%, 100% { transform: translate3d(-1px, -3px, 0) rotate(-8deg); }
+  28%, 40% { transform: translate3d(-3px, -9px, 0) rotate(-24deg); }
+}
+
+@keyframes nm-logo-classic-star-pop {
+  0%, 100% { transform: scale(0.88) rotate(0deg); opacity: 0.85; }
+  32% { transform: scale(1.22) translate3d(-1.5px, -3px, 0) rotate(22deg); opacity: 1; }
+  62% { transform: scale(0.95) rotate(8deg); opacity: 0.9; }
+}
+
+@keyframes nm-logo-classic-bolt-zap {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  26% { transform: scale(1.18) translate3d(1px, -2px, 0) rotate(10deg); }
+  36% { transform: scale(0.96) rotate(-8deg); }
+  46% { transform: scale(1.12) rotate(5deg); }
+}
+
+@keyframes nm-logo-classic-dot-float {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(0.9); }
+  32% { transform: translate3d(0, -4.5px, 0) scale(1.15); }
+}
+
+@keyframes nm-logo-draft-left-fan {
+  0%, 100% { transform: rotate(0deg) translate3d(0, 0, 0); }
+  50% { transform: rotate(-9deg) translate3d(-2px, -1.5px, 0); }
+}
+
+@keyframes nm-logo-draft-right-fan {
+  0%, 100% { transform: rotate(0deg) translate3d(0, 0, 0); }
+  50% { transform: rotate(9deg) translate3d(2px, -1.5px, 0); }
+}
+
+@keyframes nm-logo-draft-center-float {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(0, -3.5px, 0) scale(1.06); }
+}
+
+@keyframes nm-logo-twinkle {
+  0%, 100% { transform: scale(0.75) rotate(0deg); opacity: 0.65; }
+  50% { transform: scale(1.25) rotate(24deg); opacity: 1; }
+}
+
+@keyframes nm-logo-royale-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes nm-logo-royale-hop {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  18% { transform: translate3d(0, 1.5px, 0) scale(1.06, 0.94); }
+  38% { transform: translate3d(0, -5px, 0) scale(0.97, 1.05); }
+  58% { transform: translate3d(0, 0, 0) scale(1, 1); }
+}
+
+@keyframes nm-logo-royale-crown-tilt {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(-10deg) translate3d(0, -1.5px, 0); }
+  65% { transform: rotate(7deg); }
+}
+
+@keyframes nm-logo-royale-heartbeat {
+  0%, 100% { transform: scale(1); }
+  18% { transform: scale(1.24); }
+  32% { transform: scale(0.96); }
+  46% { transform: scale(1.16); }
+  64% { transform: scale(1); }
+}
+
+@keyframes nm-logo-chase-streak {
+  0%, 100% { transform: translate3d(-3px, 0, 0); opacity: 0.55; }
+  50% { transform: translate3d(3px, 0, 0); opacity: 1; }
+}
+
+@keyframes nm-logo-chase-flap {
+  0%, 100% { transform: rotate(0deg) scaleY(1); }
+  35% { transform: rotate(-16deg) scaleY(0.9); }
+  70% { transform: rotate(10deg) scaleY(1.05); }
+}
+
+@keyframes nm-logo-chase-zoom {
+  0%, 100% { transform: translate3d(-1.5px, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(2.5px, -3px, 0) rotate(4deg); }
+}
+
+.nm-logo-classic-box { animation: nm-logo-classic-box-hop 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.nm-logo-classic-lid { animation: nm-logo-classic-lid-pop 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.nm-logo-classic-star { animation: nm-logo-classic-star-pop 2.6s ease-in-out infinite; }
+.nm-logo-classic-bolt { animation: nm-logo-classic-bolt-zap 2.2s ease-in-out infinite; }
+.nm-logo-classic-dot { animation: nm-logo-classic-dot-float 2.6s ease-in-out infinite; }
+
+.nm-logo-draft-left { animation: nm-logo-draft-left-fan 2.8s ease-in-out infinite; }
+.nm-logo-draft-right { animation: nm-logo-draft-right-fan 2.8s ease-in-out infinite; }
+.nm-logo-draft-center { animation: nm-logo-draft-center-float 2.4s ease-in-out infinite; }
+.nm-logo-draft-sparkle { animation: nm-logo-twinkle 2.1s ease-in-out infinite; }
+
+.nm-logo-royale-burst { animation: nm-logo-royale-spin 16s linear infinite; }
+.nm-logo-royale-pawn { animation: nm-logo-royale-hop 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.nm-logo-royale-crown { animation: nm-logo-royale-crown-tilt 2.2s ease-in-out infinite; }
+.nm-logo-royale-heart { animation: nm-logo-royale-heartbeat 1.65s ease-in-out infinite; }
+.nm-logo-royale-star { animation: nm-logo-twinkle 2.3s ease-in-out infinite; }
+
+.nm-logo-chase-lines { animation: nm-logo-chase-streak 0.95s ease-in-out infinite; }
+.nm-logo-chase-wing { animation: nm-logo-chase-flap 1.15s ease-in-out infinite; }
+.nm-logo-chase-crown { animation: nm-logo-chase-zoom 1.75s ease-in-out infinite; }
+.nm-logo-chase-star { animation: nm-logo-twinkle 1.45s ease-in-out infinite; }
+
+/* Non-Blocking Power Acquisition Flourish & Dock Equip Surge */
+@keyframes nm-equip-flourish {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.62);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(0, -5px, 0) scale(1.06);
+  }
+  26% {
+    opacity: 1;
+    transform: translate3d(0, 0px, 0) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.74);
+  }
+}
+
+@keyframes nm-slot-acquire {
+  0% {
+    transform: scale(0.65);
+  }
+  32% {
+    transform: scale(1.16) translateY(-3px);
+  }
+  58% {
+    transform: scale(0.96) translateY(0px);
+  }
+  78% {
+    transform: scale(1.05);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes nm-slot-ring {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.38);
+  }
+}
+
+@keyframes nm-slot-sheen {
+  0% {
+    transform: translate3d(-150%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(240%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.animate-nm-equip-flourish {
+  animation: nm-equip-flourish 2150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-nm-slot-acquire {
+  animation: nm-slot-acquire 820ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform;
+}
+
+.animate-nm-slot-ring {
+  animation: nm-slot-ring 850ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-nm-slot-sheen {
+  animation: nm-slot-sheen 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+

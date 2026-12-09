@@ -44,6 +44,7 @@ interface NoMercyPowerDockProps {
   canCastNow: boolean;
   targeting: ActivePowerTargeting | null;
   tokens?: TokenPositions;
+  newlyAcquiredPower?: { powerId: NoMercyPowerId; key: number } | null;
   onSelectPower: (powerId: NoMercyPowerId) => void;
   onCancelTarget: () => void;
 }
@@ -131,6 +132,7 @@ export function NoMercyPowerDock({
   canCastNow,
   targeting,
   tokens,
+  newlyAcquiredPower,
   onSelectPower,
   onCancelTarget,
 }: NoMercyPowerDockProps) {
@@ -244,10 +246,59 @@ export function NoMercyPowerDock({
 
   const inspectedDef = inspectedPowerId ? getNoMercyPowerDef(inspectedPowerId) : null;
   const inspectedMeta = inspectedPowerId ? POWER_COUNTER_INFO[inspectedPowerId] : null;
+  const acquiredDef = newlyAcquiredPower ? getNoMercyPowerDef(newlyAcquiredPower.powerId) : null;
+  const acquiredSlotIdx = newlyAcquiredPower
+    ? held.lastIndexOf(newlyAcquiredPower.powerId)
+    : -1;
 
   return (
     <>
       <div className="relative bg-white/95 border-2 border-[#111827] shadow-[0_2px_0_#111827] rounded-xl px-1.5 py-1 text-[#111827]">
+        {/* Non-Blocking Animated Power Acquisition Flourish (Zero Dialog Box!) */}
+        {newlyAcquiredPower && acquiredDef && !inspectedDef && (
+          <div
+            key={newlyAcquiredPower.key}
+            aria-live="polite"
+            className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-40 w-[min(100%,286px)]"
+          >
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#FFFBEB] via-white to-[#FEF9C3] border-2 border-[#111827] shadow-[0_4px_0_#111827,0_10px_24px_rgba(245,158,11,0.34)] px-2.5 py-2 animate-nm-equip-flourish">
+              {/* Sweeping golden light sheen */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/2 bg-gradient-to-r from-transparent via-[#FEF08A]/85 to-transparent animate-nm-slot-sheen"
+              />
+              <div className="relative flex items-center gap-2.5">
+                {/* Rotating sunburst halo behind power emblem */}
+                <div className="relative shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="absolute -inset-1.5 rounded-xl bg-[#FACC15]/50 blur-[2px] animate-nm-slot-ring"
+                  />
+                  <div
+                    className={`relative w-9 h-9 rounded-xl border-2 border-[#111827] bg-gradient-to-br ${acquiredDef.bgGradient} text-white flex items-center justify-center shadow-[0_2px_0_#111827]`}
+                  >
+                    <NoMercyPowerIcon powerId={acquiredDef.id} className="w-4.5 h-4.5" />
+                  </div>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="w-3 h-3 text-[#D97706] shrink-0" />
+                    <span className="font-display text-xs font-black text-[#111827] truncate">
+                      {acquiredDef.name}
+                    </span>
+                    <span className="text-[9px] font-display font-extrabold text-[#B45309] shrink-0">
+                      Equipped
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-semibold text-[#475569] leading-tight line-clamp-1 mt-0.5">
+                    {acquiredDef.description}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Long-press / Right-click Floating Quick Tooltip */}
         {inspectedDef && inspectedMeta && (
           <div
@@ -372,9 +423,11 @@ export function NoMercyPowerDock({
                   const allowedWhenFrozen = powerId === 'cleanse_purge';
                   const usable = canCastNow && (frozen === 0 || allowedWhenFrozen);
                   const isHinted = usable && recommendedPowerId === powerId;
+                  const isNewlyEquipped =
+                    Boolean(newlyAcquiredPower) && idx === acquiredSlotIdx;
                   return (
                     <button
-                      key={`${powerId}_${idx}`}
+                      key={`${powerId}_${idx}_${isNewlyEquipped ? newlyAcquiredPower?.key : 0}`}
                       type="button"
                       disabled={!usable}
                       onPointerDown={() => startLongPress(powerId)}
@@ -394,29 +447,43 @@ export function NoMercyPowerDock({
                         onSelectPower(powerId);
                       }}
                       title={`${def.name}: ${def.description} (Hold for tooltip)`}
-                      className={`relative flex h-[30px] items-center justify-between gap-1 rounded-lg border-2 px-1.5 text-left transition-all ${
+                      className={`relative overflow-hidden flex h-[30px] items-center justify-between gap-1 rounded-lg border-2 px-1.5 text-left transition-all ${
                         usable
                           ? `bg-gradient-to-br ${def.bgGradient} border-[#111827] text-white shadow-[0_2px_0_#111827] active:translate-y-0.5 cursor-pointer ${
                               isHinted ? 'animate-nm-hint-pulse ring-2 ring-[#FACC15]' : ''
                             }`
-                          : 'border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B] cursor-not-allowed'
-                      }`}
+                          : isNewlyEquipped
+                            ? `bg-gradient-to-br ${def.bgGradient} border-[#111827] text-white opacity-95 cursor-not-allowed`
+                            : 'border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B] cursor-not-allowed'
+                      } ${isNewlyEquipped ? 'animate-nm-slot-acquire ring-2 ring-[#FACC15]' : ''}`}
                     >
-                      {isHinted && (
+                      {isNewlyEquipped && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 rounded-lg border-2 border-[#FEF08A] animate-nm-slot-ring"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-y-0 -left-1/2 w-2/3 bg-gradient-to-r from-transparent via-white/75 to-transparent animate-nm-slot-sheen"
+                          />
+                        </>
+                      )}
+                      {isHinted && !isNewlyEquipped && (
                         <span
                           aria-hidden="true"
                           className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-[#FACC15] border border-[#111827]"
                         />
                       )}
-                      <div className="flex items-center gap-1 min-w-0">
+                      <div className="relative flex items-center gap-1 min-w-0">
                         <NoMercyPowerIcon powerId={powerId} className="h-3 w-3 shrink-0" />
                         <span className="truncate text-[10px] font-display font-extrabold leading-none">
                           {def.shortName}
                         </span>
                       </div>
                       <span
-                        className={`hidden sm:inline-block rounded px-1 py-0.5 text-[7px] font-black uppercase leading-none shrink-0 ${
-                          usable ? 'bg-black/25 text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                        className={`relative hidden sm:inline-block rounded px-1 py-0.5 text-[7px] font-black uppercase leading-none shrink-0 ${
+                          usable || isNewlyEquipped ? 'bg-black/25 text-white' : 'bg-[#E2E8F0] text-[#475569]'
                         }`}
                       >
                         {cat.shortLabel}

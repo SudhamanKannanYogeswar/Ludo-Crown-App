@@ -18,14 +18,13 @@ import {
 } from 'firebase/auth';
 import {
   doc,
-  enableNetwork,
   Firestore,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
   persistentLocalCache,
-  persistentMultipleTabManager,
+  persistentSingleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -33,49 +32,47 @@ export const app = initializeApp(firebaseConfig);
 
 function createResilientFirestore(): Firestore {
   const baseSettings = {
-    // Use fast WebChannel streaming by default and automatically fall back to long-polling only
-    // when restrictive networks/proxies require it (avoids 10-30s mobile long-poll stalls).
-    experimentalAutoDetectLongPolling: true,
+    // Force HTTP long-polling with a snappy 15s cycle so restrictive proxies, VPNs,
+    // mobile carriers, and cross-origin preview iframes never stall for 10s on buffered
+    // WebChannel streams and flip the client into offline mode.
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 15 },
     ignoreUndefinedProperties: true,
   };
 
-  // Prefer IndexedDB persistent local cache so profile, wallet, friends, and active rooms
-  // load instantly and survive brief mobile signal drops with minimal bandwidth.
-  try {
-    return initializeFirestore(
-      app,
-      {
-        ...baseSettings,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
+  // On native mobile (single-process WebView), enable single-tab IndexedDB cache with
+  // forced ownership for instant resume. On web / embedded iframes, use memoryLocalCache()
+  // to prevent multi-tab IndexedDB primary-lease deadlocks that stall getDocFromServer().
+  const preferSingleTabPersistentCache = Capacitor.isNativePlatform();
+
+  if (preferSingleTabPersistentCache) {
     try {
       return initializeFirestore(
         app,
         {
           ...baseSettings,
-          localCache: persistentLocalCache(),
+          localCache: persistentLocalCache({
+            tabManager: persistentSingleTabManager({ forceOwnership: true }),
+          }),
         },
         firebaseConfig.firestoreDatabaseId
       );
     } catch {
-      try {
-        return initializeFirestore(
-          app,
-          {
-            ...baseSettings,
-            localCache: memoryLocalCache(),
-          },
-          firebaseConfig.firestoreDatabaseId
-        );
-      } catch {
-        return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-      }
+      // Fall through to memory cache if IndexedDB is unavailable
     }
+  }
+
+  try {
+    return initializeFirestore(
+      app,
+      {
+        ...baseSettings,
+        localCache: memoryLocalCache(),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
 }
 
@@ -562,13 +559,22 @@ export function reportNetworkSuccess(latencyMs?: number): void {
   emitNetworkQualityIfChanged();
 }
 
+/**
+ * Refreshes local network quality state without calling Firestore's `enableNetwork(db)`.
+ *
+ * IMPORTANT: In @firebase/firestore 13.4.0, calling `enableNetwork(db)` redundantly while
+ * Firestore is already online invokes `writeStream.inhibitBackoff()` on an open WriteStream,
+ * resetting its state to `Initial` without closing the active WebChannel. If a mutation is
+ * in-flight, the next response hits `PersistentWriteStream.onFirst` with non-empty
+ * `writeResults` and crashes with `INTERNAL ASSERTION FAILED: Unexpected state (ID: da08)`.
+ * Because this app never calls `disableNetwork(db)`, Firestore's built-in connectivity monitor
+ * already reconnects streams automatically and safely.
+ */
 export async function reconnectFirestore(): Promise<void> {
-  try {
-    await enableNetwork(db);
-  } catch {
-    // Best-effort network resume
-  }
+  emitNetworkQualityIfChanged();
 }
+
+let activeConnectionTest: Promise<boolean> | null = null;
 
 export async function testConnection(): Promise<boolean> {
   if (connectionTested) return true;
@@ -576,38 +582,53 @@ export async function testConnection(): Promise<boolean> {
     emitNetworkQualityIfChanged();
     return false;
   }
-  connectionTested = true;
+  if (activeConnectionTest) {
+    return activeConnectionTest;
+  }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const t0 = Date.now();
-    try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
-      reportNetworkSuccess(Date.now() - t0);
-      return true;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-      const isOfflineErr =
-        msg.includes('the client is offline') ||
-        msg.includes('could not reach cloud firestore') ||
-        msg.includes('unavailable');
-
-      if (!isOfflineErr) {
-        // Permission denied on test/connection confirms live server reachability
+  activeConnectionTest = (async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const t0 = Date.now();
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+        connectionTested = true;
         reportNetworkSuccess(Date.now() - t0);
         return true;
-      }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+        const isOfflineErr =
+          msg.includes('the client is offline') ||
+          msg.includes('could not reach cloud firestore') ||
+          msg.includes('unavailable');
 
-      reportNetworkDegraded(18_000);
-      if (attempt === 0) {
-        await reconnectFirestore();
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-        continue;
-      }
+        if (!isOfflineErr) {
+          // Permission denied on test/connection confirms live server reachability
+          connectionTested = true;
+          reportNetworkSuccess(Date.now() - t0);
+          return true;
+        }
 
-      connectionTested = false;
-      console.error('Please check your Firebase configuration: client is offline.');
-      return false;
+        reportNetworkDegraded(18_000);
+        if (attempt === 0) {
+          await reconnectFirestore();
+          await new Promise((resolve) => setTimeout(resolve, 2200));
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            return false;
+          }
+          continue;
+        }
+
+        connectionTested = false;
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          console.error('Please check your Firebase configuration: client is offline.');
+        }
+        return false;
+      }
     }
-  }
-  return true;
+    return true;
+  })().finally(() => {
+    activeConnectionTest = null;
+  });
+
+  return activeConnectionTest;
 }
