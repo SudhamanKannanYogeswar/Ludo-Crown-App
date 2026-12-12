@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Bot,
   Check,
   ChevronDown,
   ChevronUp,
@@ -10,9 +9,7 @@ import {
   Flame,
   Heart,
   Loader2,
-  MessageSquare,
   Pause,
-  Play,
   PlaySquare,
   Send,
   Share2,
@@ -53,12 +50,10 @@ interface NoMercyWaitingRoomProps {
   profile: PlayerProfile;
   isHost: boolean;
   startingMatch: boolean;
-  startError: string | null;
   copiedCode: boolean;
   autoFillSeconds: number;
   autoFillPaused: boolean;
   publicMatchWaitSeconds: number;
-  guestWaitSeconds: number;
   waitingBotLoadingSlot: string | null;
   pendingBonusPowerId: NoMercyPowerId | null;
   onClaimStarterPowerAd: () => void;
@@ -66,13 +61,10 @@ interface NoMercyWaitingRoomProps {
   onWhatsAppShare: () => void;
   onNativeShare: () => void;
   onOpenInviteModal: () => void;
-  onOpenWaitingExtras: () => void;
   onAddSlotBot: (color: PlayerColor) => void;
   onRemoveBot: (uid: string) => void;
   onUpdateNoMercyConfig: (next: NoMercyConfig) => void;
-  onTriggerHostStart: (fillWithBots: boolean) => void;
   onToggleAutoFillPause: () => void;
-  onPlayInstantOfflineBot: () => void;
   onShowToast: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -212,12 +204,10 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
   profile,
   isHost,
   startingMatch,
-  startError,
   copiedCode,
   autoFillSeconds,
   autoFillPaused,
   publicMatchWaitSeconds,
-  guestWaitSeconds,
   waitingBotLoadingSlot,
   pendingBonusPowerId,
   onClaimStarterPowerAd,
@@ -225,13 +215,10 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
   onWhatsAppShare,
   onNativeShare,
   onOpenInviteModal,
-  onOpenWaitingExtras,
   onAddSlotBot,
   onRemoveBot,
   onUpdateNoMercyConfig,
-  onTriggerHostStart,
   onToggleAutoFillPause,
-  onPlayInstantOfflineBot,
   onShowToast,
 }) => {
   const activeVariant: NoMercyVariant = activeRoom.noMercy?.variant || 'classic_chaos';
@@ -247,9 +234,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
 
   const [inspectedPowerId, setInspectedPowerId] = useState<NoMercyPowerId | null>(null);
   const [classicFilter, setClassicFilter] = useState<'all' | 'attack' | 'defense' | 'control'>('all');
-  const [rulesDrawerOpen, setRulesDrawerOpen] = useState<boolean>(
-    activeVariant === 'custom_draft' && isHost && activeRoom.visibility === 'private'
-  );
+  const [rulesDrawerOpen, setRulesDrawerOpen] = useState<boolean>(true);
   const [classicEditMode, setClassicEditMode] = useState(false);
 
   const seatOrderColors: PlayerColor[] =
@@ -275,14 +260,12 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
     return NO_MERCY_POWER_CATALOG.filter((p) => p.category === classicFilter);
   }, [classicFilter]);
 
-  const xpProgressPct = Math.max(8, Math.min(100, Math.round(((profile.xp || 0) % 250) / 2.5)));
-
   const handleSwitchVariant = (nextVariant: NoMercyVariant) => {
     if (!isHost || !activeRoom.noMercy || activeRoom.visibility !== 'private') return;
     if (nextVariant === activeVariant) return;
     setInspectedPowerId(null);
     setClassicEditMode(false);
-    setRulesDrawerOpen(nextVariant === 'custom_draft');
+    setRulesDrawerOpen(true);
     onUpdateNoMercyConfig({
       ...activeRoom.noMercy,
       variant: nextVariant,
@@ -346,23 +329,30 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
   const isActivelySearching =
     activeRoom.visibility === 'public' && !autoFillPaused && openSeatsCount > 0 && !startingMatch;
 
+  const royaleStarterSet = new Set<NoMercyPowerId>([
+    'iron_shield',
+    'dodge_evade',
+    'cluster_grenade',
+    'instant_kill',
+  ]);
+
   return (
     <div className="flex flex-col gap-2 min-h-0">
-      {/* 1. TOP COMMAND DECK: MODE HEADER + LIVE MATCHMAKING STATUS + PRIMARY START CTA (ABOVE THE FOLD) */}
+      {/* 1. COMPACT TOP COMMAND DECK: MODE HEADER + LIVE MATCHMAKING STATUS */}
       <section
-        className={`rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] p-2.5 sm:p-3 space-y-2 ${theme.bannerBg}`}
+        className={`rounded-2xl border-2 border-[#111827] shadow-[0_2px_0_#111827] p-2.5 space-y-1.5 ${theme.bannerBg}`}
       >
-        {/* Row A: Animated Mode Icon + Mode Title + Compact Code & Share */}
+        {/* Row A: Animated Mode Icon + Mode Title + Compact Code & Copy */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-11 h-11 rounded-xl border-2 border-[#111827] bg-white overflow-hidden shrink-0 shadow-[0_2px_0_#111827]">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-9 h-9 rounded-xl border-2 border-[#111827] bg-white overflow-hidden shrink-0 shadow-[0_2px_0_#111827]">
               <NoMercyModeLogo variant={activeVariant} className="w-full h-full block" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-display text-sm sm:text-base font-black text-[#111827] leading-tight truncate">
+              <h1 className="font-display text-sm font-black text-[#111827] leading-tight truncate">
                 {theme.title}
               </h1>
-              <div className="flex items-center gap-1.5 text-[10px] font-bold text-[#475569] tabular-nums mt-0.5">
+              <div className="flex items-center gap-1 text-[10px] font-bold text-[#475569] tabular-nums">
                 <span className={theme.accentText}>
                   {activeRoom.visibility === 'public' ? 'Public' : 'Private'}
                 </span>
@@ -378,181 +368,88 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
             </div>
           </div>
 
-          {/* Compact Table Code + One-Tap Copy */}
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={onCopyCode}
-              title="Copy table code"
-              className="min-h-[34px] px-2 py-1 rounded-xl bg-white hover:bg-[#FEF08A] border-2 border-[#111827] font-mono font-black text-xs tracking-[0.08em] text-[#111827] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <span>{activeRoom.roomCode}</span>
-              {copiedCode ? (
-                <Check className="w-3 h-3 text-[#059669] shrink-0" />
-              ) : (
-                <Copy className="w-3 h-3 text-[#475569] shrink-0" />
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onCopyCode}
+            title="Copy table code"
+            className="min-h-[34px] px-2 py-1 rounded-xl bg-white hover:bg-[#FEF08A] border-2 border-[#111827] font-mono font-black text-xs tracking-[0.08em] text-[#111827] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <span>{activeRoom.roomCode}</span>
+            {copiedCode ? (
+              <Check className="w-3 h-3 text-[#059669] shrink-0" />
+            ) : (
+              <Copy className="w-3 h-3 text-[#475569] shrink-0" />
+            )}
+          </button>
         </div>
 
-        {/* Row B: Live Matchmaking / Waiting Status Strip (Immediately visible at top!) */}
-        {!startError && (
-          <div className="rounded-xl border-2 border-[#111827]/15 bg-white/90 px-2.5 py-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                {startingMatch || isActivelySearching ? (
-                  <Loader2 className="w-3.5 h-3.5 text-[#1D4ED8] animate-spin shrink-0" />
-                ) : autoFillPaused && activeRoom.visibility === 'public' ? (
-                  <Pause className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
-                ) : (
-                  <Users className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-                )}
-                <span className="font-display text-[11px] font-extrabold text-[#111827] truncate">
-                  {startingMatch
-                    ? 'Launching arena...'
-                    : seatCount >= activeRoom.maxPlayers
-                      ? 'All fighters seated · Starting match...'
-                      : activeRoom.visibility === 'public'
-                        ? isHost
-                          ? autoFillPaused
-                            ? `Auto-fill paused · Waiting (${seatCount}/${activeRoom.maxPlayers})`
-                            : `Finding players · Bots auto-fill in ${autoFillSeconds}s`
-                          : `Finding players (${seatCount}/${activeRoom.maxPlayers}) · Auto-starts soon`
-                        : `Waiting for friends · ${openSeatsCount} open seat${openSeatsCount === 1 ? '' : 's'}`}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                {activeRoom.visibility === 'public' && isHost && openSeatsCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={onToggleAutoFillPause}
-                    className="min-h-[28px] px-2 py-0.5 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#111827] text-[10px] font-display font-extrabold text-[#111827] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <Clock className="w-2.5 h-2.5 text-[#1D4ED8]" />
-                    <span>{autoFillPaused ? 'Resume' : 'Pause'}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onWhatsAppShare}
-                  aria-label="Share on WhatsApp"
-                  className="min-h-[28px] px-2 py-0.5 rounded-lg game-btn-green font-display font-extrabold text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Send className="w-2.5 h-2.5 shrink-0" />
-                  <span className="hidden xs:inline">WhatsApp</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onNativeShare}
-                  aria-label="Share invite link"
-                  className="min-h-[28px] px-2 py-0.5 rounded-lg game-btn-blue font-display font-extrabold text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Share2 className="w-2.5 h-2.5 shrink-0" />
-                  <span className="hidden xs:inline">Share</span>
-                </button>
-              </div>
+        {/* Row B: Slim Live Matchmaking / Share Strip */}
+        <div className="rounded-xl border border-[#111827]/15 bg-white/95 px-2 py-1.5 space-y-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {startingMatch || isActivelySearching ? (
+                <Loader2 className="w-3 h-3 text-[#1D4ED8] animate-spin shrink-0" />
+              ) : autoFillPaused && activeRoom.visibility === 'public' ? (
+                <Pause className="w-3 h-3 text-[#B45309] shrink-0" />
+              ) : (
+                <Users className="w-3 h-3 text-[#059669] shrink-0" />
+              )}
+              <span className="font-display text-[11px] font-extrabold text-[#111827] truncate">
+                {startingMatch
+                  ? 'Launching arena...'
+                  : seatCount >= activeRoom.maxPlayers
+                    ? 'All fighters seated · Starting...'
+                    : activeRoom.visibility === 'public'
+                      ? isHost
+                        ? autoFillPaused
+                          ? `Auto-fill paused (${seatCount}/${activeRoom.maxPlayers})`
+                          : `Finding players · Bots in ${autoFillSeconds}s`
+                        : `Finding players (${seatCount}/${activeRoom.maxPlayers})`
+                      : `Waiting · ${openSeatsCount} open seat${openSeatsCount === 1 ? '' : 's'}`}
+              </span>
             </div>
 
-            {activeRoom.visibility === 'public' && isHost && !autoFillPaused && openSeatsCount > 0 && (
-              <div className="h-1.5 rounded-full overflow-hidden bg-[#E2E8F0]">
-                <div
-                  className="h-full transition-all duration-700 bg-gradient-to-r from-[#2563EB] to-[#0EA5E9]"
-                  style={{ width: `${matchmakingPct}%` }}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Row C: Primary Start CTA Right at the Top */}
-        {isHost ? (
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={startingMatch}
-                onClick={() => onTriggerHostStart(seatCount < 2)}
-                className={`min-h-[46px] flex-1 py-2 px-4 rounded-xl ${theme.ctaClass} btn-gloss-sheen font-display font-black text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap`}
-              >
-                <Play className="w-4 h-4 fill-current shrink-0" />
-                <span>
-                  {startingMatch
-                    ? 'Starting Arena...'
-                    : seatCount < 2
-                      ? `Fill Bots & ${theme.startLabel}`
-                      : theme.startLabel}
-                </span>
-              </button>
-
-              {seatCount >= 2 && openSeatsCount > 0 && (
+            <div className="flex items-center gap-1 shrink-0">
+              {activeRoom.visibility === 'public' && isHost && openSeatsCount > 0 && (
                 <button
                   type="button"
-                  disabled={startingMatch}
-                  onClick={() => onTriggerHostStart(true)}
-                  className="min-h-[46px] px-3 py-2 rounded-xl game-btn-white font-display font-extrabold text-xs cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  onClick={onToggleAutoFillPause}
+                  className="min-h-[26px] px-2 py-0.5 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#111827] text-[10px] font-display font-extrabold text-[#111827] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  + Fill Bots
+                  <Clock className="w-2.5 h-2.5 text-[#1D4ED8]" />
+                  <span>{autoFillPaused ? 'Resume' : 'Pause'}</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={onWhatsAppShare}
+                aria-label="Share on WhatsApp"
+                className="min-h-[26px] px-2 py-0.5 rounded-lg game-btn-green font-display font-extrabold text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Send className="w-2.5 h-2.5 shrink-0" />
+                <span className="hidden sm:inline">WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                onClick={onNativeShare}
+                aria-label="Share invite link"
+                className="min-h-[26px] px-2 py-0.5 rounded-lg game-btn-blue font-display font-extrabold text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="w-2.5 h-2.5 shrink-0" />
+                <span className="hidden sm:inline">Share</span>
+              </button>
             </div>
+          </div>
 
-            {startError && (
+          {activeRoom.visibility === 'public' && isHost && !autoFillPaused && openSeatsCount > 0 && (
+            <div className="h-1 rounded-full overflow-hidden bg-[#E2E8F0]">
               <div
-                role="alert"
-                className="rounded-xl border-2 border-[#E11D48] bg-[#FFF1F2] px-2.5 py-2 text-[11px] text-[#9F1239] flex flex-wrap items-center justify-between gap-2"
-              >
-                <span className="font-bold leading-snug flex-1 min-w-[150px]">{startError}</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={startingMatch}
-                    onClick={() => onTriggerHostStart(seatCount < 2)}
-                    className="min-h-[32px] px-2.5 py-1 rounded-lg game-btn-red font-display font-extrabold text-[10px] cursor-pointer disabled:opacity-60"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    disabled={startingMatch}
-                    onClick={onPlayInstantOfflineBot}
-                    className="min-h-[32px] px-2.5 py-1 rounded-lg game-btn-white font-display font-extrabold text-[10px] cursor-pointer inline-flex items-center gap-1 disabled:opacity-60"
-                  >
-                    <Bot className="w-3 h-3 text-[#1D4ED8]" />
-                    <span>Offline Bots</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="rounded-xl bg-white/90 border border-[#111827]/15 px-3 py-2 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-display font-extrabold text-[#111827] truncate">
-              Seated &amp; ready · Waiting for host to start
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {guestWaitSeconds >= 5 && (
-                <button
-                  type="button"
-                  onClick={onPlayInstantOfflineBot}
-                  className="min-h-[32px] px-2.5 py-1 rounded-lg game-btn-white font-display font-extrabold text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Bot className="w-3 h-3 text-[#1D4ED8]" />
-                  <span>Solo Bots</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onOpenWaitingExtras}
-                className="lg:hidden min-h-[32px] px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#93C5FD] text-[10px] font-display font-extrabold text-[#1D4ED8] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <MessageSquare className="w-3 h-3" />
-                <span>Chat</span>
-              </button>
+                className="h-full transition-all duration-700 bg-gradient-to-r from-[#2563EB] to-[#0EA5E9]"
+                style={{ width: `${matchmakingPct}%` }}
+              />
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Private Host Ruleset Switcher (compact single row) */}
         {isHost && activeRoom.visibility === 'private' && (
@@ -570,7 +467,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
                     key={vId}
                     type="button"
                     onClick={() => handleSwitchVariant(vId)}
-                    className={`min-h-[30px] px-1.5 py-1 rounded-lg font-display text-[10px] font-extrabold transition-all cursor-pointer whitespace-nowrap truncate ${
+                    className={`min-h-[28px] px-1.5 py-0.5 rounded-lg font-display text-[10px] font-extrabold transition-all cursor-pointer whitespace-nowrap truncate ${
                       isSelected
                         ? 'bg-[#111827] text-white'
                         : 'text-[#334155] hover:bg-white hover:text-[#111827]'
@@ -585,37 +482,37 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
         )}
       </section>
 
-      {/* 2. OPTIONAL REWARDED AD STARTER POWER-UP BOOST (SLOT 3 ON TURN 1) */}
+      {/* 2. SLIM REWARDED AD STARTER POWER-UP BOOST (SLOT 3 ON TURN 1) */}
       <section
-        className={`rounded-2xl border-2 px-3 py-2 flex items-center justify-between gap-2.5 ${
+        className={`rounded-2xl border-2 px-2.5 py-1.5 flex items-center justify-between gap-2 ${
           myArmedPowerDef
             ? 'bg-gradient-to-r from-[#ECFDF5] to-[#D1FAE5] border-[#059669]'
             : 'bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] border-[#111827] shadow-[0_2px_0_#111827]'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           {myArmedPowerDef ? (
             <div
-              className={`w-9 h-9 rounded-xl border-2 border-[#111827] bg-gradient-to-br ${myArmedPowerDef.bgGradient} text-white flex items-center justify-center shrink-0 shadow-[0_2px_0_#111827]`}
+              className={`w-8 h-8 rounded-xl border-2 border-[#111827] bg-gradient-to-br ${myArmedPowerDef.bgGradient} text-white flex items-center justify-center shrink-0`}
             >
-              <NoMercyPowerIcon powerId={myArmedPowerDef.id} className="w-4.5 h-4.5" />
+              <NoMercyPowerIcon powerId={myArmedPowerDef.id} className="w-4 h-4" />
             </div>
           ) : (
-            <div className="w-9 h-9 rounded-xl border-2 border-[#111827] bg-gradient-to-br from-[#FACC15] to-[#F97316] text-[#111827] flex items-center justify-center shrink-0 shadow-[0_2px_0_#111827]">
-              <Zap className="w-4.5 h-4.5 fill-current" />
+            <div className="w-8 h-8 rounded-xl border-2 border-[#111827] bg-gradient-to-br from-[#FACC15] to-[#F97316] text-[#111827] flex items-center justify-center shrink-0">
+              <Zap className="w-4 h-4 fill-current" />
             </div>
           )}
 
           <div className="min-w-0">
             <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
               {myArmedPowerDef
-                ? `Starter Boost: ${myArmedPowerDef.name}`
+                ? `Bonus Armed: ${myArmedPowerDef.name}`
                 : 'Start with +1 Bonus Power-Up'}
             </div>
-            <div className="text-[10px] font-semibold text-[#475569] leading-snug truncate">
+            <div className="text-[10px] font-semibold text-[#475569] leading-tight truncate">
               {myArmedPowerDef
-                ? 'Armed for Slot 3 on Turn 1'
-                : 'Watch a short ad to load an extra power on Turn 1'}
+                ? 'Loaded in Slot 3 on Turn 1'
+                : 'Optional short ad · Extra power on Turn 1'}
             </div>
           </div>
         </div>
@@ -629,7 +526,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
           <button
             type="button"
             onClick={onClaimStarterPowerAd}
-            className="min-h-[36px] px-3 py-1.5 rounded-xl game-btn-gold font-display font-black text-[11px] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            className="min-h-[34px] px-2.5 py-1 rounded-xl game-btn-gold font-display font-black text-[11px] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
           >
             <PlaySquare className="w-3.5 h-3.5 shrink-0" />
             <span>Watch Ad</span>
@@ -637,8 +534,8 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
         )}
       </section>
 
-      {/* 3. COMPACT FIGHTER ROSTER (2x2 GRID) */}
-      <section className="space-y-1.5">
+      {/* 3. SLIM EQUAL-HEIGHT FIGHTER ROSTER (2x2 COMPACT CARDS — SAVES ~110PX FOR POWERS) */}
+      <section className="space-y-1">
         <div className="flex items-center justify-between gap-2 px-0.5">
           <h2 className="font-display text-xs font-extrabold text-[#111827]">Arena Fighters</h2>
           <span className="font-mono text-[10px] font-extrabold text-[#475569] tabular-nums">
@@ -646,7 +543,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 auto-rows-fr gap-1.5">
           {seatOrderColors.map((slotColor, idx) => {
             const seat =
               activeRoom.seats.find((s) => s.color === slotColor) || activeRoom.seats[idx];
@@ -658,21 +555,25 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
               return (
                 <div
                   key={`open-${slotColor}-${idx}`}
-                  className="rounded-2xl border-2 border-dashed border-[#94A3B8] bg-white/90 p-2 flex flex-col justify-between gap-1.5 min-h-[76px]"
+                  className="h-full min-h-[68px] rounded-xl border-2 border-dashed border-[#94A3B8] bg-white/95 p-1.5 sm:p-2 flex flex-col justify-between gap-1 shadow-xs"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className={`text-[10px] font-display font-black ${tint.accent}`}>
                       {colorLabel}
                     </span>
-                    <span className="text-[9px] font-semibold text-[#64748B] truncate">
-                      {isActivelySearching ? 'Searching...' : 'Open seat'}
+                    <span className="inline-flex items-center gap-1 text-[9px] font-bold text-[#64748B] truncate">
+                      {isActivelySearching && (
+                        <Loader2 className="w-2.5 h-2.5 animate-spin text-[#2563EB] shrink-0" />
+                      )}
+                      <span>{isActivelySearching ? 'Searching...' : 'Open'}</span>
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+
+                  <div className={`grid gap-1 ${isHost ? 'grid-cols-2' : 'grid-cols-1'}`}>
                     <button
                       type="button"
                       onClick={onOpenInviteModal}
-                      className="min-h-[32px] flex-1 px-2 py-1 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border-2 border-[#CBD5E1] hover:border-[#111827] text-[10px] font-display font-extrabold text-[#111827] cursor-pointer whitespace-nowrap"
+                      className="min-h-[30px] px-1.5 py-0.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border-2 border-[#CBD5E1] hover:border-[#111827] text-[10px] font-display font-extrabold text-[#111827] cursor-pointer whitespace-nowrap"
                     >
                       Invite
                     </button>
@@ -681,7 +582,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
                         type="button"
                         disabled={waitingBotLoadingSlot === slotColor}
                         onClick={() => onAddSlotBot(slotColor)}
-                        className={`min-h-[32px] flex-1 px-2 py-1 rounded-lg border-2 border-[#111827] text-[10px] font-display font-black cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.badge} ${tint.badgeText}`}
+                        className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border-2 border-[#111827] text-[10px] font-display font-black cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.badge} ${tint.badgeText}`}
                       >
                         {waitingBotLoadingSlot === slotColor ? '...' : '+ Bot'}
                       </button>
@@ -701,201 +602,161 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
             return (
               <div
                 key={seat.uid}
-                className={`rounded-2xl border-2 p-2 flex flex-col justify-between gap-1 min-h-[76px] shadow-[0_2px_0_rgba(17,24,39,0.1)] ${tint.card}`}
+                className={`h-full min-h-[68px] rounded-xl border-2 p-1.5 sm:p-2 flex flex-col justify-between gap-1 shadow-[0_2px_0_rgba(17,24,39,0.1)] ${tint.card}`}
               >
                 <div className="flex items-center justify-between gap-1">
                   <div className="flex items-center gap-1 min-w-0">
                     <span className={`text-[10px] font-display font-black truncate ${tint.accent}`}>
                       {colorLabel}
                     </span>
-                    <span className="text-[10px] text-[#94A3B8]" aria-hidden="true">
+                    <span className="text-[9px] text-[#94A3B8]" aria-hidden="true">
                       ·
                     </span>
-                    <span className="text-[10px] font-bold text-[#475569] truncate">
+                    <span className="text-[9px] font-bold text-[#475569] truncate">
                       {isSeatHost ? 'Host' : seat.isBot ? 'Bot' : 'Ready'}
                     </span>
                   </div>
 
-                  {isHost && seat.isBot ? (
-                    <button
-                      type="button"
-                      onClick={() => onRemoveBot(seat.uid)}
-                      aria-label={`Remove ${cleanName}`}
-                      className="w-5 h-5 rounded-md bg-white/90 hover:bg-[#FFE4E6] border border-[#111827]/20 text-[#334155] hover:text-[#BE123C] flex items-center justify-center cursor-pointer shrink-0"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  ) : !isSeatMe && !seat.isBot ? (
-                    <FriendActionButton
-                      target={{
-                        uid: seat.uid,
-                        displayName: seat.name,
-                        avatarId: seat.avatarId,
-                      }}
-                      compact
-                    />
-                  ) : null}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {activeVariant === 'battle_royale' && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-[9px] font-mono font-black text-[#BE123C]"
+                        title="4 starting lives"
+                      >
+                        <Heart className="w-2.5 h-2.5 fill-[#E11D48]" />4
+                      </span>
+                    )}
+                    {isSeatMe && profile.winStreak >= 2 && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-[#EA580C]">
+                        <Flame className="w-2.5 h-2.5" />
+                        {profile.winStreak}
+                      </span>
+                    )}
+                    {isHost && seat.isBot ? (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveBot(seat.uid)}
+                        aria-label={`Remove ${cleanName}`}
+                        className="w-5 h-5 rounded-md bg-white/90 hover:bg-[#FFE4E6] border border-[#111827]/20 text-[#334155] hover:text-[#BE123C] flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    ) : !isSeatMe && !seat.isBot ? (
+                      <FriendActionButton
+                        target={{
+                          uid: seat.uid,
+                          displayName: seat.name,
+                          avatarId: seat.avatarId,
+                        }}
+                        compact
+                      />
+                    ) : null}
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <PlayerAvatar
                     avatarId={seat.avatarId}
                     frameId={seat.avatarFrame}
-                    size="sm"
+                    size="xs"
                     alt={cleanName}
                   />
                   <div className="min-w-0 flex-1">
                     <div className="font-display text-xs font-black text-[#111827] truncate leading-tight">
                       {cleanName}
                     </div>
-                    <div className="flex items-center gap-1 text-[10px] font-semibold text-[#475569] tabular-nums">
-                      <span className={`font-bold ${eloTier.colorClass}`}>{eloTier.label}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono">{seat.elo || 1000}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Compact Seat Footer: Bonus Power Boost / Royale Hearts / Progressive Profile */}
-                {seatBonusDef ? (
-                  <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#111827]/10 text-[9px] font-display font-extrabold text-[#047857]">
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <NoMercyPowerIcon powerId={seatBonusDef.id} className="w-2.5 h-2.5 shrink-0" />
-                      <span className="truncate">+{seatBonusDef.shortName} ready</span>
-                    </span>
-                    {activeVariant === 'battle_royale' && (
-                      <span className="inline-flex items-center gap-0.5 shrink-0 text-[#BE123C]">
-                        <Heart className="w-2.5 h-2.5 fill-[#E11D48]" />4
-                      </span>
+                    {seatBonusDef ? (
+                      <div className="flex items-center gap-1 text-[9px] font-display font-extrabold text-[#047857] leading-tight truncate">
+                        <NoMercyPowerIcon powerId={seatBonusDef.id} className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">+{seatBonusDef.shortName}</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1 text-[9px] font-semibold text-[#475569] tabular-nums leading-tight">
+                        <span className={`font-bold ${eloTier.colorClass}`}>{eloTier.label}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{seat.elo || 1000}</span>
+                      </div>
                     )}
                   </div>
-                ) : activeVariant === 'battle_royale' ? (
-                  <div className="flex items-center justify-between pt-1 border-t border-[#111827]/10">
-                    <div className="flex items-center gap-0.5" aria-label="4 starting lives">
-                      {[0, 1, 2, 3].map((h) => (
-                        <Heart key={h} className="w-2.5 h-2.5 fill-[#E11D48] text-[#9F1239]" />
-                      ))}
-                    </div>
-                    <span className="inline-flex items-center gap-0.5 text-[9px] font-display font-extrabold text-[#0369A1]">
-                      <Shield className="w-2.5 h-2.5" />
-                      +1 Shield
-                    </span>
-                  </div>
-                ) : isSeatMe ? (
-                  <div className="pt-1 border-t border-[#111827]/10 space-y-0.5">
-                    <div className="flex items-center justify-between text-[9px] font-bold text-[#475569] tabular-nums">
-                      <span>
-                        Lv.{profile.level || 1} · {profile.wins || 0}W
-                      </span>
-                      {profile.winStreak >= 2 ? (
-                        <span className="inline-flex items-center gap-0.5 font-extrabold text-[#EA580C]">
-                          <Flame className="w-2.5 h-2.5" />
-                          {profile.winStreak}
-                        </span>
-                      ) : (
-                        <span>{xpProgressPct}% XP</span>
-                      )}
-                    </div>
-                    <div className="h-1 rounded-full bg-white/80 overflow-hidden border border-[#111827]/15">
-                      <div
-                        className="h-full bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] rounded-full"
-                        style={{ width: `${xpProgressPct}%` }}
-                      />
-                    </div>
-                  </div>
-                ) : null}
+                </div>
               </div>
             );
           })}
         </div>
       </section>
 
-      {/* 4. COMPACT / COLLAPSIBLE RULESET & POWER POOL DRAWER (STAYS OUT OF THE WAY UNTIL NEEDED) */}
+      {/* 4. ALWAYS-VISIBLE ACTIVE POWERS PANEL (OPEN BY DEFAULT ACROSS ALL 4 NO MERCY MODES) */}
       {activeVariant === 'classic_chaos' && (
         <section className="studio-card rounded-2xl p-2.5 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setRulesDrawerOpen((prev) => !prev)}
-              aria-expanded={rulesDrawerOpen}
-              className="flex-1 min-w-0 text-left flex items-center gap-2 cursor-pointer"
-            >
-              <div className="flex -space-x-1.5 shrink-0">
-                {enabledPowers.slice(0, 4).map((pid) => {
-                  const def = getNoMercyPowerDef(pid);
-                  return (
-                    <span
-                      key={pid}
-                      className={`w-6 h-6 rounded-lg border border-[#111827] bg-gradient-to-br ${def.bgGradient} text-white flex items-center justify-center`}
-                    >
-                      <NoMercyPowerIcon powerId={pid} className="w-3 h-3" />
-                    </span>
-                  );
-                })}
+            <div className="min-w-0">
+              <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
+                Active Arena Powers ({enabledPowers.length}/12)
               </div>
-              <div className="min-w-0">
-                <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
-                  Mystery Crate Pool ({enabledPowers.length}/12)
-                </div>
-                <div className="text-[10px] font-semibold text-[#64748B] truncate">
-                  Turn 1: 1 Offense + 1 Defense · Smash ? crates
-                </div>
+              <div className="text-[10px] font-semibold text-[#64748B] truncate">
+                {classicEditMode && isHost
+                  ? 'Tap powers to enable or disable'
+                  : 'Tap any power to inspect · Smash ? crates'}
               </div>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setRulesDrawerOpen((prev) => !prev)}
-              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#CBD5E1] text-[10px] font-display font-extrabold text-[#111827] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              <span>{rulesDrawerOpen ? 'Hide' : isHost ? 'Customize' : 'Powers'}</span>
-              {rulesDrawerOpen ? (
-                <ChevronUp className="w-3 h-3" />
-              ) : (
-                <ChevronDown className="w-3 h-3" />
+            <div className="flex items-center gap-1 shrink-0">
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRulesDrawerOpen(true);
+                    setClassicEditMode((prev) => !prev);
+                  }}
+                  className={`min-h-[28px] px-2.5 py-0.5 rounded-lg border text-[10px] font-display font-extrabold cursor-pointer whitespace-nowrap ${
+                    classicEditMode
+                      ? 'bg-[#111827] text-white border-[#111827]'
+                      : 'bg-[#FEF9C3] text-[#111827] border-[#111827]'
+                  }`}
+                >
+                  {classicEditMode ? 'Done' : 'Edit'}
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() => setRulesDrawerOpen((prev) => !prev)}
+                aria-expanded={rulesDrawerOpen}
+                aria-label={rulesDrawerOpen ? 'Collapse powers' : 'Expand powers'}
+                className="min-h-[28px] min-w-[28px] px-1.5 py-0.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155] inline-flex items-center justify-center cursor-pointer"
+              >
+                {rulesDrawerOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
           </div>
 
           {rulesDrawerOpen && (
-            <div className="space-y-2 pt-1.5 border-t border-[#E2E8F0]">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex-1 flex items-center gap-1 p-0.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
-                  {(
-                    [
-                      { id: 'all', label: 'All (12)' },
-                      { id: 'attack', label: 'Attack' },
-                      { id: 'defense', label: 'Defense' },
-                      { id: 'control', label: 'Control' },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setClassicFilter(tab.id)}
-                      className={`flex-1 min-h-[26px] px-1.5 py-0.5 rounded-lg text-[10px] font-display font-extrabold cursor-pointer transition whitespace-nowrap ${
-                        classicFilter === tab.id
-                          ? 'bg-white text-[#111827] shadow-xs'
-                          : 'text-[#64748B] hover:text-[#111827]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-                {isHost && (
+            <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
+              <div className="flex items-center gap-1 p-0.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
+                {(
+                  [
+                    { id: 'all', label: 'All (12)' },
+                    { id: 'attack', label: 'Attack' },
+                    { id: 'defense', label: 'Defense' },
+                    { id: 'control', label: 'Control' },
+                  ] as const
+                ).map((tab) => (
                   <button
+                    key={tab.id}
                     type="button"
-                    onClick={() => setClassicEditMode((prev) => !prev)}
-                    className={`min-h-[28px] px-2.5 py-0.5 rounded-lg border text-[10px] font-display font-extrabold cursor-pointer whitespace-nowrap ${
-                      classicEditMode
-                        ? 'bg-[#111827] text-white border-[#111827]'
-                        : 'bg-white text-[#111827] border-[#CBD5E1] hover:border-[#111827]'
+                    onClick={() => setClassicFilter(tab.id)}
+                    className={`flex-1 min-h-[24px] px-1.5 py-0.5 rounded-lg text-[10px] font-display font-extrabold cursor-pointer transition whitespace-nowrap ${
+                      classicFilter === tab.id
+                        ? 'bg-white text-[#111827] shadow-xs'
+                        : 'text-[#64748B] hover:text-[#111827]'
                     }`}
                   >
-                    {classicEditMode ? 'Done' : 'Toggle'}
+                    {tab.label}
                   </button>
-                )}
+                ))}
               </div>
 
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
@@ -916,7 +777,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
                       aria-pressed={isActive}
                       className={`min-h-[34px] px-1.5 py-1 rounded-xl border-2 text-left flex items-center gap-1.5 cursor-pointer transition-all ${
                         !isActive
-                          ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#94A3B8] opacity-65'
+                          ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#94A3B8] opacity-60'
                           : isInspected
                             ? 'bg-[#FEF9C3] border-[#111827] text-[#111827]'
                             : 'bg-white border-[#CBD5E1] hover:border-[#111827] text-[#111827]'
@@ -931,9 +792,12 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
                       >
                         <NoMercyPowerIcon powerId={pdef.id} className="w-3 h-3" />
                       </span>
-                      <span className="font-display text-[10px] font-extrabold truncate leading-tight">
+                      <span className="font-display text-[10px] font-extrabold truncate leading-tight flex-1">
                         {pdef.shortName}
                       </span>
+                      {classicEditMode && isHost && isActive && (
+                        <Check className="w-3 h-3 text-[#059669] stroke-[3] shrink-0" />
+                      )}
                     </button>
                   );
                 })}
@@ -970,38 +834,34 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
       {activeVariant === 'custom_draft' && (
         <section className="studio-card rounded-2xl p-2.5 space-y-2">
           <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <SlidersHorizontal className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+              <div className="min-w-0">
+                <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
+                  Select Match Powers ({enabledPowers.length}/12 active)
+                </div>
+                <div className="text-[10px] font-semibold text-[#64748B] truncate">
+                  {isHost ? 'Tap any power below to toggle live' : 'Host-selected power deck'}
+                </div>
+              </div>
+            </div>
             <button
               type="button"
               onClick={() => setRulesDrawerOpen((prev) => !prev)}
               aria-expanded={rulesDrawerOpen}
-              className="flex-1 min-w-0 text-left flex items-center gap-2 cursor-pointer"
+              aria-label={rulesDrawerOpen ? 'Collapse power deck' : 'Expand power deck'}
+              className="min-h-[28px] min-w-[28px] px-1.5 py-0.5 rounded-lg bg-[#EFF6FF] border border-[#93C5FD] text-[#1D4ED8] inline-flex items-center justify-center cursor-pointer shrink-0"
             >
-              <SlidersHorizontal className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-              <div className="min-w-0">
-                <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
-                  Custom Arena Deck ({enabledPowers.length}/12 active)
-                </div>
-                <div className="text-[10px] font-semibold text-[#64748B] truncate">
-                  {isHost ? 'Tap to curate match powers live' : 'Host curated power pool'}
-                </div>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRulesDrawerOpen((prev) => !prev)}
-              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#93C5FD] text-[10px] font-display font-extrabold text-[#1D4ED8] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              <span>{rulesDrawerOpen ? 'Hide' : isHost ? 'Edit Deck' : 'View'}</span>
               {rulesDrawerOpen ? (
-                <ChevronUp className="w-3 h-3" />
+                <ChevronUp className="w-3.5 h-3.5" />
               ) : (
-                <ChevronDown className="w-3 h-3" />
+                <ChevronDown className="w-3.5 h-3.5" />
               )}
             </button>
           </div>
 
           {rulesDrawerOpen && (
-            <div className="space-y-2 pt-1.5 border-t border-[#E2E8F0]">
+            <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
               {isHost && (
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   {DRAFT_PRESETS.map((preset) => (
@@ -1009,7 +869,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
                       key={preset.id}
                       type="button"
                       onClick={() => handleApplyDraftPreset(preset.powers)}
-                      className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#93C5FD] text-[10px] font-display font-extrabold text-[#1E3A8A] cursor-pointer whitespace-nowrap shrink-0"
+                      className="min-h-[26px] px-2 py-0.5 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#93C5FD] text-[10px] font-display font-extrabold text-[#1E3A8A] cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {preset.label}
                     </button>
@@ -1026,10 +886,10 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
                       type="button"
                       onClick={() => handleTogglePower(pdef.id)}
                       aria-pressed={isSelected}
-                      className={`min-h-[36px] px-1.5 py-1 rounded-xl border-2 text-left flex items-center gap-1.5 cursor-pointer transition-all ${
+                      className={`min-h-[34px] px-1.5 py-1 rounded-xl border-2 text-left flex items-center gap-1.5 cursor-pointer transition-all ${
                         isSelected
                           ? 'bg-[#EFF6FF] border-[#111827] text-[#111827]'
-                          : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#94A3B8] opacity-65 hover:opacity-100'
+                          : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#94A3B8] opacity-60 hover:opacity-100'
                       }`}
                     >
                       <span
@@ -1076,19 +936,88 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
       )}
 
       {activeVariant === 'battle_royale' && (
-        <section className="studio-card rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Skull className="w-4 h-4 text-[#E11D48] shrink-0" />
-            <div className="text-[11px] font-bold text-[#334155] leading-snug">
-              <strong className="text-[#111827]">4 Lives</strong> · Start with Shield, Dodge &amp;
-              Strike · Sky Storms after Turn 16
+        <section className="studio-card rounded-2xl p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Skull className="w-4 h-4 text-[#E11D48] shrink-0" />
+              <div className="min-w-0">
+                <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
+                  Royale Arsenal · 4 Lives &amp; Turn-1 Shield
+                </div>
+                <div className="text-[10px] font-semibold text-[#64748B] truncate">
+                  Highlighted powers load Turn 1 · Sky Storms Turn 16+
+                </div>
+              </div>
             </div>
+            <span className="inline-flex items-center gap-1 text-[10px] font-display font-extrabold text-[#0369A1] shrink-0 whitespace-nowrap">
+              <Shield className="w-3 h-3" />
+              +1 Shield
+            </span>
           </div>
+
+          <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 pt-1 border-t border-[#E2E8F0]">
+            {NO_MERCY_POWER_CATALOG.map((pdef) => {
+              const isStarter = royaleStarterSet.has(pdef.id);
+              const isInspected = inspectedPowerId === pdef.id;
+              return (
+                <button
+                  key={pdef.id}
+                  type="button"
+                  onClick={() => setInspectedPowerId((prev) => (prev === pdef.id ? null : pdef.id))}
+                  className={`min-h-[34px] px-1.5 py-1 rounded-xl border-2 text-left flex items-center gap-1.5 cursor-pointer transition-all ${
+                    isInspected
+                      ? 'bg-[#FFE4E6] border-[#111827] text-[#111827]'
+                      : isStarter
+                        ? 'bg-[#FFF1F2] border-[#FB7185] text-[#111827]'
+                        : 'bg-white border-[#CBD5E1] hover:border-[#111827] text-[#111827]'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-md border border-[#111827]/80 bg-gradient-to-br ${pdef.bgGradient} text-white flex items-center justify-center shrink-0`}
+                  >
+                    <NoMercyPowerIcon powerId={pdef.id} className="w-3 h-3" />
+                  </span>
+                  <span className="font-display text-[10px] font-extrabold truncate leading-tight flex-1">
+                    {pdef.shortName}
+                  </span>
+                  {isStarter && (
+                    <span className="text-[8px] font-mono font-black text-[#BE123C] shrink-0">
+                      T1
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {inspectedDef && (
+            <div className="rounded-xl bg-[#FFF1F2] border border-[#FDA4AF] px-2.5 py-1.5 flex items-start justify-between gap-2 animate-pop-in">
+              <div className="min-w-0">
+                <div className="font-display text-xs font-black text-[#111827]">
+                  {inspectedDef.name}
+                  {royaleStarterSet.has(inspectedDef.id) && (
+                    <span className="text-[10px] font-bold text-[#BE123C]"> · Turn-1 Starter</span>
+                  )}
+                </div>
+                <p className="text-[10px] font-medium text-[#334155] leading-snug mt-0.5">
+                  {inspectedDef.description}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedPowerId(null)}
+                aria-label="Close power details"
+                className="p-0.5 text-[#64748B] hover:text-[#111827] cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </section>
       )}
 
       {activeVariant === 'chase_leader' && (
-        <section className="studio-card rounded-2xl p-2.5 space-y-1.5">
+        <section className="studio-card rounded-2xl p-2.5 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <Crown className="w-4 h-4 text-[#D97706] shrink-0" />
@@ -1118,12 +1047,94 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
               })}
             </div>
           </div>
-          <div className="text-[10px] font-semibold text-[#475569] leading-snug">
-            <strong className="text-[#0369A1]">Leader:</strong>{' '}
-            {LEADER_DEFENSE_POOL.map((id) => getNoMercyPowerDef(id).shortName).join(' · ')}
-            {' · '}
-            <strong className="text-[#BE123C]">Hunters:</strong>{' '}
-            {HUNTER_ATTACK_POOL.map((id) => getNoMercyPowerDef(id).shortName).join(' · ')}
+
+          <div className="space-y-2 pt-1 border-t border-[#E2E8F0]">
+            <div className="space-y-1">
+              <div className="text-[10px] font-display font-black text-[#0369A1]">
+                Crown Leader Defense Powers
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                {LEADER_DEFENSE_POOL.map((pid) => {
+                  const pdef = getNoMercyPowerDef(pid);
+                  const isInspected = inspectedPowerId === pid;
+                  return (
+                    <button
+                      key={`leader-${pid}`}
+                      type="button"
+                      onClick={() => setInspectedPowerId((prev) => (prev === pid ? null : pid))}
+                      className={`min-h-[32px] px-1.5 py-1 rounded-xl border-2 text-left flex items-center gap-1.5 cursor-pointer transition-all ${
+                        isInspected
+                          ? 'bg-[#E0F2FE] border-[#111827] text-[#111827]'
+                          : 'bg-[#F0F9FF] border-[#BAE6FD] hover:border-[#111827] text-[#111827]'
+                      }`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-md border border-[#111827]/80 bg-gradient-to-br ${pdef.bgGradient} text-white flex items-center justify-center shrink-0`}
+                      >
+                        <NoMercyPowerIcon powerId={pid} className="w-3 h-3" />
+                      </span>
+                      <span className="font-display text-[10px] font-extrabold truncate leading-tight">
+                        {pdef.shortName}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[10px] font-display font-black text-[#BE123C]">
+                Hunter Attack Powers
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                {HUNTER_ATTACK_POOL.map((pid) => {
+                  const pdef = getNoMercyPowerDef(pid);
+                  const isInspected = inspectedPowerId === pid;
+                  return (
+                    <button
+                      key={`hunter-${pid}`}
+                      type="button"
+                      onClick={() => setInspectedPowerId((prev) => (prev === pid ? null : pid))}
+                      className={`min-h-[32px] px-1.5 py-1 rounded-xl border-2 text-left flex items-center gap-1.5 cursor-pointer transition-all ${
+                        isInspected
+                          ? 'bg-[#FFE4E6] border-[#111827] text-[#111827]'
+                          : 'bg-[#FFF1F2] border-[#FECDD3] hover:border-[#111827] text-[#111827]'
+                      }`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-md border border-[#111827]/80 bg-gradient-to-br ${pdef.bgGradient} text-white flex items-center justify-center shrink-0`}
+                      >
+                        <NoMercyPowerIcon powerId={pid} className="w-3 h-3" />
+                      </span>
+                      <span className="font-display text-[10px] font-extrabold truncate leading-tight">
+                        {pdef.shortName}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {inspectedDef && (
+              <div className="rounded-xl bg-[#ECFDF5] border border-[#6EE7B7] px-2.5 py-1.5 flex items-start justify-between gap-2 animate-pop-in">
+                <div className="min-w-0">
+                  <div className="font-display text-xs font-black text-[#111827]">
+                    {inspectedDef.name}
+                  </div>
+                  <p className="text-[10px] font-medium text-[#334155] leading-snug mt-0.5">
+                    {inspectedDef.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectedPowerId(null)}
+                  aria-label="Close power details"
+                  className="p-0.5 text-[#64748B] hover:text-[#111827] cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </section>
       )}

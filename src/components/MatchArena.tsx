@@ -17,6 +17,7 @@ import {
   Heart,
   Home,
   Image as ImageIcon,
+  Loader2,
   LogOut,
   MessageSquare,
   Palette,
@@ -5236,6 +5237,49 @@ export function MatchArena() {
             ? 'bg-[#DCFCE7] border-[#111827] text-[#047857]'
             : 'bg-[#FEF08A] border-[#111827] text-[#111827]';
 
+    const waitingCtaClass = isNoMercyRoom
+      ? activeVariantId === 'custom_draft'
+        ? 'game-btn-blue'
+        : activeVariantId === 'battle_royale'
+          ? 'game-btn-red'
+          : activeVariantId === 'chase_leader'
+            ? 'game-btn-green'
+            : 'game-btn-crimson'
+      : 'game-btn-blue';
+
+    const waitingModeStartLabel = isNoMercyRoom
+      ? activeVariantId === 'custom_draft'
+        ? 'Start Draft Match'
+        : activeVariantId === 'battle_royale'
+          ? 'Start Royale Match'
+          : activeVariantId === 'chase_leader'
+            ? 'Start Chase Match'
+            : 'Start Classic Match'
+      : activeRoom.mode === 'quick'
+        ? 'Start Quick Match'
+        : 'Start Classic Match';
+
+    const waitingSeatCount = activeRoom.seats.length;
+    const waitingOpenSeatsCount = Math.max(0, activeRoom.maxPlayers - waitingSeatCount);
+    const isWaitingAutoSearching =
+      activeRoom.visibility === 'public' &&
+      !autoFillPaused &&
+      waitingOpenSeatsCount > 0 &&
+      !startingMatch;
+
+    const handleLaunchWaitingOfflineFallback = async () => {
+      const targetMode = activeRoom.mode;
+      const targetPlayers = activeRoom.maxPlayers;
+      const targetNoMercy = activeRoom.noMercy;
+      await exitActiveRoom();
+      launchOfflinePractice({
+        mode: targetMode,
+        playerCount: targetPlayers,
+        difficulty: 'tactical',
+        ...(targetNoMercy?.enabled ? { noMercy: targetNoMercy } : {}),
+      });
+    };
+
     return (
       <div className="h-full w-full flex flex-col overflow-hidden">
         {/* Top Adaptive Banner Safe Zone — visible without crowding controls */}
@@ -5335,23 +5379,15 @@ export function MatchArena() {
           </div>
         </header>
 
-        {/* Main Waiting Room Content */}
-        <div
-          className={`flex-1 min-h-0 overflow-y-auto no-scrollbar max-w-[980px] w-full mx-auto ${
-            isNoMercyRoom ? 'px-3 sm:px-6 py-2 pb-2.5 flex flex-col' : 'px-3.5 sm:px-6 py-3 pb-6'
-          }`}
-        >
+        {/* Main Scrollable Waiting Room Content */}
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar max-w-[980px] w-full mx-auto px-3 sm:px-6 py-2.5 pb-4">
           <div
-            className={`grid grid-cols-1 lg:grid-cols-5 gap-2.5 sm:gap-4 ${
-              isNoMercyRoom ? 'lg:flex-1 lg:items-stretch min-h-0' : 'items-start'
+            className={`grid grid-cols-1 lg:grid-cols-5 gap-3 sm:gap-4 ${
+              isNoMercyRoom ? 'lg:items-stretch' : 'items-start'
             }`}
           >
             {/* Left / Primary Column */}
-            <div
-              className={`lg:col-span-3 ${
-                isNoMercyRoom ? 'flex flex-col justify-between gap-2 min-h-0' : 'space-y-3'
-              }`}
-            >
+            <div className="lg:col-span-3 space-y-3 min-h-0">
               {isNoMercyRoom ? (
                 <NoMercyWaitingRoom
                   activeRoom={activeRoom}
@@ -5359,12 +5395,10 @@ export function MatchArena() {
                   profile={profile}
                   isHost={isHost}
                   startingMatch={startingMatch}
-                  startError={startError}
                   copiedCode={copiedCode}
                   autoFillSeconds={autoFillSeconds}
                   autoFillPaused={autoFillPaused}
                   publicMatchWaitSeconds={PUBLIC_MATCH_WAIT_SECONDS}
-                  guestWaitSeconds={guestWaitSeconds}
                   waitingBotLoadingSlot={waitingBotLoadingSlot}
                   pendingBonusPowerId={pendingNoMercyBonusPower}
                   onClaimStarterPowerAd={() =>
@@ -5377,11 +5411,9 @@ export function MatchArena() {
                   onWhatsAppShare={handleWhatsAppShareRoom}
                   onNativeShare={handleNativeShareRoom}
                   onOpenInviteModal={() => setInviteModalOpen(true)}
-                  onOpenWaitingExtras={() => setWaitingExtrasOpen(true)}
                   onAddSlotBot={(slotColor) => void handleAddSlotBot(slotColor)}
                   onRemoveBot={(uid) => void removeWaitingRoomBot(uid)}
                   onUpdateNoMercyConfig={(next) => void updateWaitingRoomNoMercyConfig(next)}
-                  onTriggerHostStart={(fillWithBots) => void triggerHostStart(fillWithBots)}
                   onToggleAutoFillPause={() => {
                     setStartError(null);
                     setAutoFillPaused((p) => {
@@ -5395,193 +5427,78 @@ export function MatchArena() {
                       return next;
                     });
                   }}
-                  onPlayInstantOfflineBot={async () => {
-                    const targetMode = activeRoom.mode;
-                    const targetPlayers = activeRoom.maxPlayers;
-                    const targetNoMercy = activeRoom.noMercy;
-                    await exitActiveRoom();
-                    launchOfflinePractice({
-                      mode: targetMode,
-                      playerCount: targetPlayers,
-                      difficulty: 'tactical',
-                      ...(targetNoMercy?.enabled ? { noMercy: targetNoMercy } : {}),
-                    });
-                  }}
                   onShowToast={showToast}
                 />
               ) : (
                 <>
-                  {/* CLASSIC LUDO WAITING ROOM (Bright Studio Layout Preserved) */}
-                  <div className="studio-card rounded-2xl p-3 space-y-2">
+                  {/* CLASSIC LUDO WAITING ROOM — Compact High-Visibility Layout */}
+                  <div className="rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] bg-gradient-to-r from-[#EFF8FF] via-white to-[#FEF9C3] p-2.5 space-y-2">
+                    {/* Row 1: Compact Code Copy + Mode + Share Buttons */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-[11px] font-bold uppercase tracking-wide text-[#64748B] shrink-0">
-                          Code
-                        </span>
-                        <h1 className="font-mono text-xl sm:text-2xl font-black tracking-[0.12em] text-[#111827] leading-none">
-                          {activeRoom.roomCode}
-                        </h1>
-                        <span className="hidden xs:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F1F5F9] border border-[#CBD5E1] text-[10px] font-bold text-[#334155] capitalize shrink-0">
-                          <Users className="w-2.5 h-2.5 text-[#1D4ED8]" />
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={handleCopyCode}
+                          title="Copy room code"
+                          className="min-h-[36px] px-2.5 py-1 rounded-xl bg-white hover:bg-[#FEF08A] border-2 border-[#111827] font-mono text-sm sm:text-base font-black tracking-[0.1em] text-[#111827] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <span>{activeRoom.roomCode}</span>
+                          {copiedCode ? (
+                            <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-[#475569] shrink-0" />
+                          )}
+                        </button>
+                        <span className="text-[11px] font-bold text-[#475569] capitalize truncate">
                           {activeRoom.maxPlayers}P · {activeRoom.mode}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleCopyCode}
-                        className="px-3 py-1.5 rounded-xl game-btn-gold font-display font-extrabold text-xs inline-flex items-center gap-1 cursor-pointer shrink-0"
-                      >
-                        {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedCode ? 'Copied' : 'Copy'}</span>
-                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleWhatsAppShareRoom}
+                          aria-label="Share on WhatsApp"
+                          className="min-h-[34px] px-2.5 py-1 rounded-xl game-btn-green font-display font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Send className="w-3 h-3 shrink-0" />
+                          <span>WhatsApp</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleNativeShareRoom}
+                          aria-label="Share room code"
+                          className="min-h-[34px] px-2.5 py-1 rounded-xl game-btn-blue font-display font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Share2 className="w-3 h-3 shrink-0" />
+                          <span>Share</span>
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={handleWhatsAppShareRoom}
-                        className="py-2 px-3 rounded-xl game-btn-green font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer text-center"
-                      >
-                        <Send className="w-3.5 h-3.5 shrink-0" />
-                        <span>WhatsApp Invite</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleNativeShareRoom}
-                        className="py-2 px-3 rounded-xl game-btn-blue font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Share2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Share Code</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Start Match Primary Action */}
-                  <div className="space-y-2">
-                    {isHost ? (
-                      <div className="space-y-2">
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <button
-                            type="button"
-                            disabled={startingMatch}
-                            onClick={() => {
-                              void triggerHostStart(activeRoom.seats.length < 2);
-                            }}
-                            className="min-h-[48px] flex-1 py-3 px-4 rounded-2xl game-btn-blue font-display font-extrabold text-sm sm:text-base btn-gloss-sheen inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                          >
-                            <Play className="w-4 h-4 fill-current" />
-                            <span>
+                    {/* Row 2: Embedded Live Matchmaking Strip */}
+                    {activeRoom.visibility === 'public' && (
+                      <div className="rounded-xl border border-[#111827]/15 bg-white/95 px-2.5 py-1.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {startingMatch || isWaitingAutoSearching ? (
+                              <Loader2 className="w-3.5 h-3.5 text-[#1D4ED8] animate-spin shrink-0" />
+                            ) : autoFillPaused ? (
+                              <Pause className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+                            ) : (
+                              <Bot className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                            )}
+                            <span className="font-display text-[11px] font-extrabold truncate text-[#111827]">
                               {startingMatch
                                 ? 'Starting match...'
-                                : activeRoom.seats.length < 2
-                                  ? 'Fill bots & start now'
-                                  : 'Start match'}
+                                : activeRoom.seats.length >= activeRoom.maxPlayers
+                                  ? 'Table full! Starting match...'
+                                  : isHost
+                                    ? autoFillPaused
+                                      ? 'Auto-fill paused · Waiting for players'
+                                      : `Finding players · Bots join in ${autoFillSeconds}s`
+                                    : 'Public Match · Starting once full or after 30s'}
                             </span>
-                          </button>
-                          {activeRoom.seats.length >= 2 &&
-                            activeRoom.seats.length < activeRoom.maxPlayers && (
-                              <button
-                                type="button"
-                                disabled={startingMatch}
-                                onClick={() => {
-                                  void triggerHostStart(true);
-                                }}
-                                className="min-h-[44px] py-2.5 px-3.5 rounded-2xl game-btn-white font-display font-extrabold text-xs cursor-pointer whitespace-nowrap disabled:opacity-60"
-                              >
-                                + Fill with bots
-                              </button>
-                            )}
-                        </div>
-                        {startError && (
-                          <div
-                            role="alert"
-                            className="rounded-2xl border-2 bg-[#FFF1F2] border-[#E11D48] text-[#881337] px-3 py-2.5 text-xs space-y-2"
-                          >
-                            <div className="font-bold leading-snug">{startError}</div>
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                type="button"
-                                disabled={startingMatch}
-                                onClick={() => {
-                                  void triggerHostStart(activeRoom.seats.length < 2);
-                                }}
-                                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#E11D48] text-white font-display font-extrabold text-[11px] border border-[#111827] cursor-pointer disabled:opacity-60"
-                              >
-                                Retry Start
-                              </button>
-                              <button
-                                type="button"
-                                disabled={startingMatch}
-                                onClick={async () => {
-                                  const targetMode = activeRoom.mode;
-                                  const targetPlayers = activeRoom.maxPlayers;
-                                  await exitActiveRoom();
-                                  launchOfflinePractice({
-                                    mode: targetMode,
-                                    playerCount: targetPlayers,
-                                    difficulty: 'tactical',
-                                  });
-                                }}
-                                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white text-[#111827] font-display font-extrabold text-[11px] border border-[#111827] cursor-pointer inline-flex items-center gap-1 disabled:opacity-60"
-                              >
-                                <Bot className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                                Play Instant vs Bot
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="rounded-2xl px-3.5 py-2.5 text-center text-xs space-y-2 studio-card-soft text-[#475569]">
-                        <div>
-                          Waiting for{' '}
-                          <strong className="text-[#111827]">{activeRoom.seats[0]?.name}</strong> to
-                          start the match...
-                        </div>
-                        {activeRoom.visibility === 'public' &&
-                          guestWaitSeconds >= PUBLIC_MATCH_WAIT_SECONDS + 2 && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const targetMode = activeRoom.mode;
-                                const targetPlayers = activeRoom.maxPlayers;
-                                await exitActiveRoom();
-                                launchOfflinePractice({
-                                  mode: targetMode,
-                                  playerCount: targetPlayers,
-                                  difficulty: 'tactical',
-                                });
-                              }}
-                              className="w-full min-h-[42px] py-2 px-3 rounded-xl font-display font-extrabold text-xs game-btn-gold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <Bot className="w-3.5 h-3.5" />
-                              <span>Host busy? Play Instant Match vs Bot</span>
-                            </button>
-                          )}
-                      </div>
-                    )}
-
-                    {/* Auto-Fill Quick Match Countdown Banner (Hidden when startError already shows) */}
-                    {activeRoom.visibility === 'public' && !startError && (
-                      <div className="rounded-2xl border-2 px-3 py-2.5 space-y-1.5 bg-gradient-to-r from-[#EFF8FF] via-[#E0F2FE] to-[#FEF9C3] border-[#111827] shadow-[0_3px_0_#111827]">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-7 h-7 rounded-lg text-white border-2 border-[#111827] flex items-center justify-center shrink-0 bg-[#1D4ED8]">
-                              {autoFillPaused ? <Pause className="w-3.5 h-3.5" /> : <Bot className="w-3.5 h-3.5" />}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-display text-xs font-extrabold truncate text-[#111827]">
-                                {startingMatch
-                                  ? 'Starting match...'
-                                  : activeRoom.seats.length >= activeRoom.maxPlayers
-                                    ? 'Table full! Starting match...'
-                                    : isHost
-                                      ? autoFillPaused
-                                        ? 'Auto-fill paused · Waiting for players'
-                                        : `Finding players · Smart bots join in ${autoFillSeconds}s`
-                                      : 'Public Match · Starting once full or after 30s'}
-                              </div>
-                            </div>
                           </div>
 
                           {isHost && activeRoom.seats.length < activeRoom.maxPlayers && (
@@ -5600,16 +5517,16 @@ export function MatchArena() {
                                   return next;
                                 });
                               }}
-                              className="px-2.5 py-1 rounded-lg border-2 border-[#111827] bg-white text-[#111827] hover:bg-[#FEF9C3] text-[11px] font-display font-extrabold cursor-pointer shrink-0 inline-flex items-center gap-1"
+                              className="min-h-[28px] px-2 py-0.5 rounded-lg border border-[#111827] bg-[#EFF6FF] hover:bg-[#FEF9C3] text-[#111827] text-[10px] font-display font-extrabold cursor-pointer shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
                             >
-                              <Clock className="w-3 h-3 text-[#D97706]" />
-                              {autoFillPaused ? 'Resume' : 'Wait'}
+                              <Clock className="w-2.5 h-2.5 text-[#1D4ED8]" />
+                              <span>{autoFillPaused ? 'Resume' : 'Pause'}</span>
                             </button>
                           )}
                         </div>
 
                         {isHost && !autoFillPaused && activeRoom.seats.length < activeRoom.maxPlayers && (
-                          <div className="h-1.5 rounded-full overflow-hidden bg-white border border-[#93C5FD]">
+                          <div className="h-1.5 rounded-full overflow-hidden bg-[#E2E8F0]">
                             <div
                               className="h-full transition-all duration-700 bg-gradient-to-r from-[#2563EB] to-[#10B981]"
                               style={{
@@ -5626,18 +5543,65 @@ export function MatchArena() {
                     )}
                   </div>
 
-                  {/* Classic 2x2 Color-Tinted Table Seats */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h2 className="font-display text-sm sm:text-base font-extrabold text-[#111827]">
+                  {/* Prime Above-the-Fold Opt-In Rewarded Ad Boost (Clearly separated from bottom Start CTA for AdMob/Store compliance) */}
+                  <div className="rounded-2xl border-2 px-2.5 py-2 space-y-2 sm:space-y-0 sm:flex sm:items-center sm:justify-between gap-2 bg-gradient-to-r from-[#FFFBEB] via-[#FEF3C7] to-[#ECFDF5] border-[#111827] shadow-[0_2px_0_#111827]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-gradient-to-b from-[#FFF066] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shrink-0">
+                        <Coins className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display text-xs font-black truncate text-[#111827] leading-tight">
+                          Gear up · Re-Rolls: {rerollTokensHeld}/{MAX_REROLL_TOKENS}
+                        </div>
+                        <div className="text-[10px] font-semibold truncate text-[#475569] leading-snug">
+                          Optional short ad for +1 Re-Roll or +250 Coins
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={rerollTokensHeld >= MAX_REROLL_TOKENS}
+                        onClick={() =>
+                          triggerRewardedAd('reroll_token', () => {
+                            showToast('+1 Online Re-Roll Token ready for your match!', 'success');
+                          })
+                        }
+                        className={`min-h-[36px] px-2.5 py-1 rounded-xl font-display font-extrabold text-[11px] whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                          rerollTokensHeld >= MAX_REROLL_TOKENS
+                            ? 'bg-[#F1F5F9] text-[#64748B] border-2 border-[#CBD5E1] cursor-default'
+                            : 'game-btn-blue cursor-pointer'
+                        }`}
+                      >
+                        <RotateCcw className="w-3 h-3 shrink-0" />
+                        <span>{rerollTokensHeld >= MAX_REROLL_TOKENS ? '3/3 Full' : '+1 Re-Roll (Ad)'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerRewardedAd('daily_bonus_coins', () => {
+                            showToast('+250 Waiting Room Bonus Coins credited!', 'success');
+                          })
+                        }
+                        className="min-h-[36px] px-2.5 py-1 rounded-xl font-display font-extrabold text-[11px] game-btn-gold cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1"
+                      >
+                        <span>+250 Coins (Ad)</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Compact Uniform 2x2 Color-Tinted Table Seats */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <h2 className="font-display text-xs sm:text-sm font-extrabold text-[#111827]">
                         Table seats
                       </h2>
-                      <span className="font-mono text-xs font-bold text-[#475569]">
+                      <span className="font-mono text-[11px] font-bold text-[#475569] tabular-nums">
                         {activeRoom.seats.length} / {activeRoom.maxPlayers} joined
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-2 auto-rows-fr gap-2">
                       {seatOrderColors.map((slotColor, idx) => {
                         const seat =
                           activeRoom.seats.find((s) => s.color === slotColor) ||
@@ -5649,21 +5613,27 @@ export function MatchArena() {
                           return (
                             <div
                               key={`open-${slotColor}-${idx}`}
-                              className="rounded-2xl border-2 border-dashed border-[#60A5FA] bg-white/95 p-2.5 flex flex-col justify-between min-h-[88px] shadow-xs"
+                              className="h-full min-h-[78px] rounded-2xl border-2 border-dashed border-[#60A5FA] bg-white/95 p-2 flex flex-col justify-between gap-1.5 shadow-xs"
                             >
-                              <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center justify-between gap-1.5">
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText} border border-[#111827]/20`}
                                 >
                                   {colorLabel}
                                 </span>
-                                <span className="text-[10px] font-bold text-[#2563EB]">Open</span>
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2563EB] truncate">
+                                  {isWaitingAutoSearching && (
+                                    <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                                  )}
+                                  <span>{isWaitingAutoSearching ? 'Searching...' : 'Open'}</span>
+                                </span>
                               </div>
-                              <div className="mt-2 flex items-center gap-1.5">
+
+                              <div className={`grid gap-1.5 ${isHost ? 'grid-cols-2' : 'grid-cols-1'}`}>
                                 <button
                                   type="button"
                                   onClick={() => setInviteModalOpen(true)}
-                                  className="min-h-[32px] flex-1 px-2 py-1 rounded-xl game-btn-white text-[11px] font-display font-extrabold cursor-pointer"
+                                  className="min-h-[34px] px-2 py-1 rounded-xl game-btn-white text-[11px] font-display font-extrabold cursor-pointer whitespace-nowrap"
                                 >
                                   Invite
                                 </button>
@@ -5672,7 +5642,7 @@ export function MatchArena() {
                                     type="button"
                                     disabled={waitingBotLoadingSlot === slotColor}
                                     onClick={() => handleAddSlotBot(slotColor)}
-                                    className={`min-h-[32px] flex-1 px-2 py-1 rounded-xl text-[11px] font-display font-extrabold cursor-pointer disabled:opacity-50 ${tint.pillBg} ${tint.pillText}`}
+                                    className={`min-h-[34px] px-2 py-1 rounded-xl text-[11px] font-display font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.pillBg} ${tint.pillText}`}
                                   >
                                     {waitingBotLoadingSlot === slotColor ? '...' : '+ Bot'}
                                   </button>
@@ -5687,15 +5657,15 @@ export function MatchArena() {
                         return (
                           <div
                             key={seat.uid}
-                            className={`rounded-2xl border-2 p-2.5 flex flex-col justify-between min-h-[88px] ${tint.bg} border-[#111827] shadow-[0_3px_0_#111827]`}
+                            className={`h-full min-h-[78px] rounded-2xl border-2 p-2 flex flex-col justify-between gap-1.5 ${tint.bg} border-[#111827] shadow-[0_2px_0_#111827]`}
                           >
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center justify-between gap-1.5">
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText}`}
                               >
                                 {colorLabel}
                               </span>
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1 shrink-0">
                                 <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${tint.readyText}`}>
                                   <Check className="w-3 h-3" />
                                   Ready
@@ -5713,10 +5683,10 @@ export function MatchArena() {
                               </div>
                             </div>
 
-                            <div className="mt-2 flex items-center justify-between gap-2 min-w-0">
+                            <div className="flex items-center justify-between gap-1.5 min-w-0">
                               <div className="flex items-center gap-2 min-w-0">
                                 <div
-                                  className={`w-8 h-8 rounded-full border-2 border-[#111827] ${tint.badgeBg} ${tint.badgeText} font-display font-black text-[11px] flex items-center justify-center shrink-0`}
+                                  className={`w-7 h-7 rounded-full border-2 border-[#111827] ${tint.badgeBg} ${tint.badgeText} font-display font-black text-[10px] flex items-center justify-center shrink-0`}
                                 >
                                   {getInitialsLocal(seat.name)}
                                 </div>
@@ -5724,7 +5694,7 @@ export function MatchArena() {
                                   <div className="font-display text-xs font-extrabold truncate leading-tight text-[#111827]">
                                     {seat.name}
                                   </div>
-                                  <div className="text-[10px] font-semibold truncate text-[#475569]">
+                                  <div className="text-[10px] font-semibold truncate text-[#475569] leading-tight">
                                     {isSeatHost
                                       ? 'Host'
                                       : isSeatMe
@@ -5749,53 +5719,6 @@ export function MatchArena() {
                           </div>
                         );
                       })}
-                    </div>
-                  </div>
-
-                  {/* Classic Rewarded Boost + Board Edition + Table Backdrop (always inline in Classic) */}
-                  <div className="rounded-2xl border-2 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-gradient-to-r from-[#FFFCE0] via-[#FEF9C3] to-[#ECFDF5] border-[#111827] shadow-[0_3px_0_#111827]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-8 h-8 rounded-xl bg-gradient-to-b from-[#FFF066] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shrink-0">
-                        <Coins className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-display text-xs font-extrabold truncate text-[#111827]">
-                          Gear up while waiting · Re-Rolls: {rerollTokensHeld}/{MAX_REROLL_TOKENS}
-                        </div>
-                        <div className="text-[11px] font-semibold truncate text-[#475569]">
-                          Watch a short opt-in ad for Re-Roll Token or Coins
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={rerollTokensHeld >= MAX_REROLL_TOKENS}
-                        onClick={() =>
-                          triggerRewardedAd('reroll_token', () => {
-                            showToast('+1 Online Re-Roll Token ready for your match!', 'success');
-                          })
-                        }
-                        className={`px-2.5 py-1.5 rounded-xl font-display font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1 ${
-                          rerollTokensHeld >= MAX_REROLL_TOKENS
-                            ? 'bg-[#F1F5F9] text-[#64748B] border-2 border-[#CBD5E1] cursor-default'
-                            : 'game-btn-blue cursor-pointer'
-                        }`}
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        {rerollTokensHeld >= MAX_REROLL_TOKENS ? '3/3 Full' : '+1 Re-Roll'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          triggerRewardedAd('daily_bonus_coins', () => {
-                            showToast('+250 Waiting Room Bonus Coins credited!', 'success');
-                          })
-                        }
-                        className="px-2.5 py-1.5 rounded-xl font-display font-extrabold text-xs game-btn-gold cursor-pointer whitespace-nowrap"
-                      >
-                        +250 Coins
-                      </button>
                     </div>
                   </div>
 
@@ -6027,6 +5950,108 @@ export function MatchArena() {
                 </form>
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* Fixed Bottom Match-Start CTA Dock (Pinned across all layouts & game modes for thumb access) */}
+        <div className="shrink-0 z-20 bg-white/95 backdrop-blur-md border-t-2 border-[#111827]/15 shadow-[0_-6px_18px_rgba(15,23,42,0.08)] px-3 sm:px-6 py-2.5">
+          <div className="max-w-[980px] mx-auto space-y-2">
+            {isHost ? (
+              <>
+                {startError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border-2 border-[#E11D48] bg-[#FFF1F2] px-2.5 py-2 text-[11px] text-[#9F1239] flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="font-bold leading-snug flex-1 min-w-[150px]">{startError}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={startingMatch}
+                        onClick={() => void triggerHostStart(waitingSeatCount < 2)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg game-btn-red font-display font-extrabold text-[10px] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        disabled={startingMatch}
+                        onClick={() => void handleLaunchWaitingOfflineFallback()}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg game-btn-white font-display font-extrabold text-[10px] cursor-pointer inline-flex items-center gap-1 disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <Bot className="w-3 h-3 text-[#1D4ED8]" />
+                        <span>Offline Bots</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={startingMatch}
+                    onClick={() => void triggerHostStart(waitingSeatCount < 2)}
+                    className={`min-h-[48px] flex-1 py-2.5 px-4 rounded-2xl ${waitingCtaClass} btn-gloss-sheen font-display font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap`}
+                  >
+                    <Play className="w-4 h-4 fill-current shrink-0" />
+                    <span className="truncate">
+                      {startingMatch
+                        ? isNoMercyRoom
+                          ? 'Starting Arena...'
+                          : 'Starting Match...'
+                        : waitingSeatCount < 2
+                          ? `Fill Bots & ${waitingModeStartLabel}`
+                          : waitingModeStartLabel}
+                    </span>
+                  </button>
+
+                  {waitingSeatCount >= 2 && waitingOpenSeatsCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={startingMatch}
+                      onClick={() => void triggerHostStart(true)}
+                      className="min-h-[48px] px-3.5 py-2.5 rounded-2xl game-btn-white font-display font-extrabold text-xs cursor-pointer whitespace-nowrap disabled:opacity-60 shrink-0"
+                    >
+                      + Fill Bots
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="min-h-[48px] rounded-2xl bg-[#F8FAFC] border-2 border-[#CBD5E1] px-3 py-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-4 h-4 text-[#1D4ED8] animate-spin shrink-0" />
+                  <span className="text-xs font-display font-extrabold text-[#111827] truncate">
+                    Seated &amp; ready · Waiting for {activeRoom.seats[0]?.name || 'host'} to start
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {((isNoMercyRoom && guestWaitSeconds >= 5) ||
+                    (!isNoMercyRoom &&
+                      activeRoom.visibility === 'public' &&
+                      guestWaitSeconds >= PUBLIC_MATCH_WAIT_SECONDS + 2)) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleLaunchWaitingOfflineFallback()}
+                      className="min-h-[36px] px-2.5 py-1 rounded-xl game-btn-gold font-display font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Bot className="w-3.5 h-3.5 shrink-0" />
+                      <span>Solo Bots</span>
+                    </button>
+                  )}
+                  {isNoMercyRoom && (
+                    <button
+                      type="button"
+                      onClick={() => setWaitingExtrasOpen(true)}
+                      className="lg:hidden min-h-[36px] px-2.5 py-1 rounded-xl bg-[#EFF6FF] border border-[#93C5FD] text-[11px] font-display font-extrabold text-[#1D4ED8] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                      <span>Chat</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

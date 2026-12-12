@@ -1,11 +1,17 @@
 [
   {
-    "relation": ["delegate_permission/common.handle_all_urls"],
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
     "target": {
       "namespace": "android_app",
       "package_name": "com.ludocrown.game",
       "sha256_cert_fingerprints": [
-        "2E:73:82:D1:93:AF:CE:AB:C8:17:FF:8A:05:69:C5:69:72:7B:99:91:EE:BA:38:E4:E8:92:F3:C5:63:B0:2D:E5"
+        "2E:73:82:D1:93:AF:CE:AB:C8:17:FF:8A:05:69:C5:69:72:7B:99:91:EE:BA:38:E4:E8:92:F3:C5:63:B0:2D:E5",
+        "5F:86:9A:7D:2B:09:87:36:03:89:D5:25:53:A7:B4:B2:F4:96:E2:9E:0F:AF:34:50:D5:23:B5:74:64:50:A0:0D",
+        "B3:9A:7E:5A:84:9A:A6:93:F0:65:81:2D:B5:07:EC:49:07:98:D5:8F:5C:08:5D:D3:40:70:45:6D:49:5C:D3:B5",
+        "16:81:1B:3D:51:70:10:DD:A9:1F:B6:43:6E:55:E7:0E:8F:19:5F:9A:C7:04:C7:CA:CE:DC:6F:B9:CD:FF:B5:70"
       ]
     }
   }
