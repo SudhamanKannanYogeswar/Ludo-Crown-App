@@ -129,16 +129,28 @@ export type NoMercyPowerId =
   | 'cluster_grenade'
   | 'knockback_5'
   | 'lightning_strike'
+  | 'landmine_trap'
   | 'iron_shield'
   | 'dodge_evade'
   | 'blocker_wall'
   | 'cleanse_purge'
+  | 'dont_follow'
   | 'freeze_all'
   | 'reverse_turn'
   | 'pin_swap'
-  | 'nitro_boost';
+  | 'wormhole_portal'
+  | 'nitro_boost'
+  | 'lucky_six'
+  | 'pick_power';
 
-export type NoMercyTargetType = 'enemy_pin' | 'swap_pair' | 'track_tile' | 'instant';
+export type NoMercyTargetType =
+  | 'enemy_pin'
+  | 'own_pin'
+  | 'swap_pair'
+  | 'track_tile'
+  | 'wormhole_pair'
+  | 'deck_pick'
+  | 'instant';
 
 export interface NoMercyConfig {
   enabled: true;
@@ -154,9 +166,38 @@ export interface NoMercyWall {
   turnsRemaining: number;
 }
 
+export interface NoMercyLandmine {
+  id: string;
+  trackIdx: number;
+  ownerColor: PlayerColor;
+}
+
+export interface NoMercyWormhole {
+  id: string;
+  entryIdx: number;
+  exitIdx: number;
+  ownerColor: PlayerColor;
+  turnsRemaining: number;
+}
+
+export interface NoMercyTrailGuard {
+  id: string;
+  ownerColor: PlayerColor;
+  tokenIdx: number;
+  rollsRemaining: number;
+  trailTiles: number[];
+}
+
 export interface NoMercyFxEvent {
   id: number;
-  powerId: NoMercyPowerId | 'mystery_pickup' | 'leader_crown' | 'storm_strike' | 'defense_block';
+  powerId:
+    | NoMercyPowerId
+    | 'mystery_pickup'
+    | 'leader_crown'
+    | 'storm_strike'
+    | 'defense_block'
+    | 'landmine_detonate'
+    | 'wormhole_warp';
   actorColor: PlayerColor;
   targetColor?: PlayerColor;
   targetTokenIdx?: number;
@@ -178,6 +219,10 @@ export interface NoMercyRoomState {
   lives: Record<PlayerColor, number>;
   eliminated: Record<PlayerColor, boolean>;
   nitroBonus: Record<PlayerColor, number>;
+  luckySix?: Record<PlayerColor, boolean>;
+  landmines?: NoMercyLandmine[];
+  wormholes?: NoMercyWormhole[];
+  trailGuards?: NoMercyTrailGuard[];
   startedAtMs: number;
   chaseDurationMs: number;
   leaderPhaseActive: boolean;

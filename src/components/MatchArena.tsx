@@ -77,7 +77,9 @@ import {
   chooseNoMercyBotAction,
   cloneNoMercyState,
   createInitialNoMercyState,
+  decrementTrailGuardsOnDryRoll,
   decrementWallsOnTurnEnd,
+  expireStaleTrailGuardsForColor,
   findNextNoMercyTurnIndex,
   getNoMercyMovableTokenIndices,
   isPinExposedOnOuterTrack,
@@ -109,6 +111,7 @@ import { AdaptiveBannerAd } from './AdMobOverlays';
 import { DiceControl } from './DiceControl';
 import { FriendActionButton } from './FriendActionButton';
 import { LudoBoard, SeatCosmeticConfig } from './LudoBoard';
+import { getNoMercyFxDurationMs } from './NoMercyBoardFx';
 import {
   ActivePowerTargeting,
   NoMercyPowerDock,
@@ -650,15 +653,19 @@ export function MatchArena() {
     turnCount: number;
     tokensSig: string;
     tokens: TokenPositions;
-    lastNmFxId: number | null;
+    lastNmFxId: string | null;
   } | null>(null);
   const localSubmittedSigsRef = useRef<Set<string>>(new Set());
   const remoteQueueRef = useRef<RemoteQueueItem[]>([]);
   const remoteProcessingRef = useRef(false);
   const remoteQueueEpochRef = useRef(0);
   const lastRemoteRollRef = useRef(0);
-  const lastObservedNmFxIdRef = useRef<number | null>(
-    pausedOfflineSnapshot?.noMercyState?.lastFx?.id ?? null
+  const observedNmFxIdsRef = useRef<Set<string>>(
+    new Set(
+      pausedOfflineSnapshot?.noMercyState?.lastFx?.id != null
+        ? [String(pausedOfflineSnapshot.noMercyState.lastFx.id)]
+        : []
+    )
   );
   const pendingCrateRevealPowerIdRef = useRef<NoMercyPowerId | null>(null);
   const isMountedRef = useRef(true);
@@ -884,7 +891,11 @@ export function MatchArena() {
         });
         playerCapturesRef.current = resumeSnap.capturesByPlayer || 0;
         playerSixesRef.current = resumeSnap.sixesByPlayer || 0;
-        lastObservedNmFxIdRef.current = resumeSnap.noMercyState?.lastFx?.id ?? null;
+        observedNmFxIdsRef.current = new Set(
+          resumeSnap.noMercyState?.lastFx?.id != null
+            ? [String(resumeSnap.noMercyState.lastFx.id)]
+            : []
+        );
         summaryRecordedRef.current = false;
         finalSummaryShownRef.current = false;
         doubledRewardRef.current = false;
@@ -899,7 +910,7 @@ export function MatchArena() {
       }
 
       setLocalGame(buildInitialOfflineState());
-      lastObservedNmFxIdRef.current = null;
+      observedNmFxIdsRef.current = new Set();
       playerCapturesRef.current = 0;
       playerSixesRef.current = 0;
       summaryRecordedRef.current = false;
@@ -1054,7 +1065,11 @@ export function MatchArena() {
     setPersonalFinishSummary(null);
     setIsSpectating(rejoinedAlreadyFinished);
     setActiveTargeting(null);
-    lastObservedNmFxIdRef.current = currentRoom.noMercyState?.lastFx?.id ?? null;
+    observedNmFxIdsRef.current = new Set(
+      currentRoom.noMercyState?.lastFx?.id != null
+        ? [String(currentRoom.noMercyState.lastFx.id)]
+        : []
+    );
     setRerollUsedThisMatch(false);
     setDryRollRerollCtx(null);
     setUnreadChat(0);
@@ -1081,7 +1096,10 @@ export function MatchArena() {
       turnCount: currentRoom.turnCount,
       tokensSig: getTokensSig(currentRoom.tokens),
       tokens: cloneTokenPositions(currentRoom.tokens),
-      lastNmFxId: currentRoom.noMercyState?.lastFx?.id ?? null,
+      lastNmFxId:
+        currentRoom.noMercyState?.lastFx?.id != null
+          ? String(currentRoom.noMercyState.lastFx.id)
+          : null,
     };
     lastMsgCountRef.current = 0;
     prevIsMyTurnRef.current = false;
@@ -1251,7 +1269,10 @@ export function MatchArena() {
     }
 
     const nextSig = getTokensSig(activeRoom.tokens);
-    const nextNmFxId = activeRoom.noMercyState?.lastFx?.id ?? null;
+    const nextNmFxId =
+      activeRoom.noMercyState?.lastFx?.id != null
+        ? String(activeRoom.noMercyState.lastFx.id)
+        : null;
     const prev = prevObservedRoomRef.current;
 
     if (!prev || prev.roomId !== activeRoom.id) {
@@ -1662,9 +1683,8 @@ export function MatchArena() {
     (isPassAndPlay || currentSeat.uid === myUid);
 
   const tokensSig = useMemo(() => getTokensSig(tokens), [tokens]);
-  const turnIdentityKey = `${activeRoom?.id || 'offline'}|${gameStatus}|${turnCount}|${turnIndex}|${turnPhase}|${rawDiceValue}|${tokensSig}`;
-  const isTurnAnimBusy =
-    rollingAnim || boardAnimating || holdPause || remotePlayback.active;
+  const noMercyLastFxId =
+    noMercyState?.lastFx?.id != null ? String(noMercyState.lastFx.id) : '';
   const currentSeatUid = currentSeat?.uid || '';
   const currentSeatIsBot = Boolean(currentSeat?.isBot);
   const currentSeatAutoPlay = Boolean(currentSeat?.autoPlay);
@@ -1675,6 +1695,11 @@ export function MatchArena() {
       (isSeatFinished(currentSeat, tokens) ||
         Boolean(isNoMercy && noMercyState?.eliminated?.[currentSeat.color]))
   );
+  // Include power-cast FX id and seat autoPlay/away state so casting a No Mercy power or tapping
+  // "Take Control" always grants a fresh 15s turn clock, while routine lastSeenMs heartbeats do not.
+  const turnIdentityKey = `${activeRoom?.id || 'offline'}|${gameStatus}|${turnCount}|${turnIndex}|${turnPhase}|${rawDiceValue}|${tokensSig}|${noMercyLastFxId}|${currentSeatAutoPlay ? '1' : '0'}|${currentSeatAway ? '1' : '0'}`;
+  const isTurnAnimBusy =
+    rollingAnim || boardAnimating || holdPause || remotePlayback.active;
 
   // Wall-clock anchor per turn state so routine seat presence heartbeats never reset the countdown or turn timeout
   const turnClockRef = useRef<{
@@ -1912,7 +1937,8 @@ export function MatchArena() {
         currentSeat.color,
         rawDiceValue + nitro,
         noMercyState.walls || [],
-        rawDiceValue
+        rawDiceValue,
+        noMercyState.trailGuards || []
       );
     }
     return getMovableTokenIndices(tokens, currentSeat.color, rawDiceValue);
@@ -2205,6 +2231,27 @@ export function MatchArena() {
       case 'leader_crown':
         tabletopAudio.playMysteryPickup();
         break;
+      case 'lucky_six':
+        tabletopAudio.playPowerLuckySix();
+        break;
+      case 'dont_follow':
+        tabletopAudio.playPowerTrailIgnite();
+        break;
+      case 'landmine_trap':
+        tabletopAudio.playPowerLandmineArm();
+        break;
+      case 'landmine_detonate':
+        tabletopAudio.playPowerLandmineDetonate();
+        break;
+      case 'wormhole_portal':
+        tabletopAudio.playPowerWormhole();
+        break;
+      case 'wormhole_warp':
+        tabletopAudio.playPowerWormholeWarp();
+        break;
+      case 'pick_power':
+        tabletopAudio.playPowerDeckPick();
+        break;
       case 'defense_block':
         if (fx.outcomeTag === 'DODGED!') tabletopAudio.playPowerDodge();
         else tabletopAudio.playPowerShield();
@@ -2238,11 +2285,17 @@ export function MatchArena() {
 
   useEffect(() => {
     const fx = noMercyState?.lastFx;
-    if (!fx || fx.id === lastObservedNmFxIdRef.current) return;
-    lastObservedNmFxIdRef.current = fx.id;
+    if (!fx || fx.id == null) return;
+    const fxKey = String(fx.id);
+    if (observedNmFxIdsRef.current.has(fxKey)) return;
+    observedNmFxIdsRef.current.add(fxKey);
+    if (observedNmFxIdsRef.current.size > 60) {
+      const recent = Array.from(observedNmFxIdsRef.current).slice(-30);
+      observedNmFxIdsRef.current = new Set(recent);
+    }
     playNoMercySfx(fx);
 
-    if (fx.powerId === 'mystery_pickup') {
+    if (fx.powerId === 'mystery_pickup' || fx.powerId === 'pick_power') {
       const actorSeat = seats.find((s) => s.color === fx.actorColor);
       const isLocalHumanCollector = isPassAndPlay
         ? Boolean(actorSeat && !actorSeat.isBot)
@@ -2250,12 +2303,17 @@ export function MatchArena() {
       if (isLocalHumanCollector) {
         const held = noMercyState?.heldPowers?.[fx.actorColor] || [];
         const gainedPowerId =
-          pendingCrateRevealPowerIdRef.current ||
-          (held.length > 0 ? held[held.length - 1] : null);
+          fx.powerId === 'pick_power'
+            ? held.length > 0
+              ? held[held.length - 1]
+              : null
+            : pendingCrateRevealPowerIdRef.current ||
+              (held.length > 0 ? held[held.length - 1] : null);
         pendingCrateRevealPowerIdRef.current = null;
         if (gainedPowerId) {
-          // Sync the dock equip flourish with the Canvas medallion arriving at the player's house (~850ms)
-          const triggerDelay = boardAnimatingRef.current ? 700 : 480;
+          // Sync the dock equip flourish with the Canvas medallion arriving at the player's house
+          const triggerDelay =
+            fx.powerId === 'pick_power' ? 360 : boardAnimatingRef.current ? 700 : 480;
           setTimeout(() => {
             if (isMountedRef.current) {
               triggerAcquiredPowerFlourish(gainedPowerId);
@@ -2285,9 +2343,20 @@ export function MatchArena() {
       targetTokenIdx?: number;
       ownTokenIdx?: number;
       targetTrackIdx?: number;
+      secondaryTrackIdx?: number;
+      chosenPowerId?: NoMercyPowerId;
     }): Promise<boolean> => {
-      const { actorSeat, powerId, source = 'human', targetColor, targetTokenIdx, ownTokenIdx, targetTrackIdx } =
-        params;
+      const {
+        actorSeat,
+        powerId,
+        source = 'human',
+        targetColor,
+        targetTokenIdx,
+        ownTokenIdx,
+        targetTrackIdx,
+        secondaryTrackIdx,
+        chosenPowerId,
+      } = params;
       if (
         !isNoMercy ||
         !noMercyConfig ||
@@ -2333,6 +2402,8 @@ export function MatchArena() {
           targetTokenIdx,
           ownTokenIdx,
           targetTrackIdx,
+          secondaryTrackIdx,
+          chosenPowerId,
         });
 
         if (!res.applied) {
@@ -2398,7 +2469,19 @@ export function MatchArena() {
           }
         } else if (res.fxEvent?.outcomeTag) {
           triggerSeatBubble(actorSeat.color, res.fxEvent.outcomeTag);
+          if (res.fxEvent.powerId === 'defense_block') {
+            flashBanner(
+              res.fxEvent.outcomeTag,
+              'start',
+              res.message,
+              1500
+            );
+          } else if (res.fxEvent.powerId === 'pin_swap') {
+            flashBanner('QUANTUM SWAP!', 'capture', res.message, 1300);
+          }
         }
+
+        const safeFinalMessage = finalMessage.slice(0, 118);
 
         if (isOnline) {
           const payload = {
@@ -2411,7 +2494,7 @@ export function MatchArena() {
             status: nextStatus,
             winnerColor: nextWinnerColor,
             winnerUid: nextWinnerUid,
-            lastActionText: finalMessage,
+            lastActionText: safeFinalMessage,
             turnCount: nextStatus === 'finished' ? turnCount + 1 : turnCount,
             noMercyState: nextNm,
             expectedState: {
@@ -2500,11 +2583,6 @@ export function MatchArena() {
       }
 
       const def = getNoMercyPowerDef(powerId);
-      if (def.targetType === 'instant') {
-        executeNoMercyPower({ actorSeat: currentSeat, powerId, source: 'human' });
-        return;
-      }
-
       const hasEnemyOuter = seats.some(
         (s) =>
           s.color !== currentSeat.color &&
@@ -2518,6 +2596,40 @@ export function MatchArena() {
           (tokens[s.color] || []).some((step) => isPinExposedOnOuterTrack(s.color, step))
       );
       const hasOwnOuter = (tokens[currentSeat.color] || []).some((step) => step >= 0 && step <= 50);
+      const hasOwnAnyTrack = (tokens[currentSeat.color] || []).some((step) => step >= 0 && step < 56);
+
+      if (powerId === 'lucky_six' && noMercyState.luckySix?.[currentSeat.color]) {
+        showToast('Lucky 6 is already charged — tap Roll Dice!', 'info');
+        return;
+      }
+
+      if (powerId === 'nitro_boost') {
+        if ((noMercyState.nitroBonus?.[currentSeat.color] || 0) > 0) {
+          showToast('Nitro +4 is already primed for your next roll!', 'info');
+          return;
+        }
+        if (!hasOwnAnyTrack && !noMercyState.luckySix?.[currentSeat.color]) {
+          showToast('Deploy a pin onto the track first so Nitro +4 is not wasted!', 'info');
+          return;
+        }
+      }
+
+      if (powerId === 'lightning_strike' || powerId === 'cluster_grenade') {
+        if (!hasExposedEnemyOuter) {
+          showToast(
+            hasEnemyOuter
+              ? 'All opponent pins are protected on Safe Zones!'
+              : 'No exposed opponent pins on the outer track yet!',
+            'info'
+          );
+          return;
+        }
+      }
+
+      if (def.targetType === 'instant') {
+        executeNoMercyPower({ actorSeat: currentSeat, powerId, source: 'human' });
+        return;
+      }
 
       if (def.targetType === 'enemy_pin') {
         if (!hasExposedEnemyOuter) {
@@ -2547,7 +2659,43 @@ export function MatchArena() {
           );
           return;
         }
+        const ownGlobals = (tokens[currentSeat.color] || [])
+          .map((s) => getGlobalTrackIndex(currentSeat.color, s))
+          .filter((g): g is number => g !== null);
+        const hasDistinctSwapPair = seats.some(
+          (s) =>
+            s.color !== currentSeat.color &&
+            !noMercyState.eliminated?.[s.color] &&
+            (tokens[s.color] || []).some((step) => {
+              if (!isPinExposedOnOuterTrack(s.color, step)) return false;
+              const eg = getGlobalTrackIndex(s.color, step);
+              return eg !== null && ownGlobals.some((og) => og !== eg);
+            })
+        );
+        if (!hasDistinctSwapPair) {
+          showToast('Move onto a different square — your pin is already on the same square!', 'info');
+          return;
+        }
         setActiveTargeting({ powerId, stage: 'pick_own_pin' });
+        return;
+      }
+
+      if (def.targetType === 'own_pin') {
+        if (!hasOwnOuter) {
+          showToast('Deploy at least one of your pins onto the outer track first!', 'info');
+          return;
+        }
+        setActiveTargeting({ powerId, stage: 'pick_own_pin' });
+        return;
+      }
+
+      if (def.targetType === 'wormhole_pair') {
+        setActiveTargeting({ powerId, stage: 'pick_wormhole_start' });
+        return;
+      }
+
+      if (def.targetType === 'deck_pick') {
+        setActiveTargeting({ powerId, stage: 'pick_deck_power' });
         return;
       }
 
@@ -2578,6 +2726,32 @@ export function MatchArena() {
       if (!activeTargeting || !currentSeat) return;
       if (activeTargeting.stage === 'pick_own_pin') {
         if (color !== currentSeat.color) return;
+        if (activeTargeting.powerId === 'dont_follow') {
+          executeNoMercyPower({
+            actorSeat: currentSeat,
+            powerId: activeTargeting.powerId,
+            source: 'human',
+            ownTokenIdx: tokenIdx,
+          });
+          return;
+        }
+        if (activeTargeting.powerId === 'pin_swap') {
+          const ownG = getGlobalTrackIndex(currentSeat.color, tokens[currentSeat.color]?.[tokenIdx] ?? -1);
+          const hasEnemyOnOtherTile = seats.some(
+            (s) =>
+              s.color !== currentSeat.color &&
+              !noMercyState?.eliminated?.[s.color] &&
+              (tokens[s.color] || []).some((step) => {
+                if (!isPinExposedOnOuterTrack(s.color, step)) return false;
+                const eg = getGlobalTrackIndex(s.color, step);
+                return eg !== null && eg !== ownG;
+              })
+          );
+          if (!hasEnemyOnOtherTile) {
+            showToast('Pick a pin on a different square from the target rival!', 'info');
+            return;
+          }
+        }
         setActiveTargeting({
           powerId: activeTargeting.powerId,
           stage: 'pick_enemy_pin',
@@ -2597,17 +2771,54 @@ export function MatchArena() {
         });
       }
     },
-    [activeTargeting, currentSeat, executeNoMercyPower]
+    [activeTargeting, currentSeat, executeNoMercyPower, tokens, seats, noMercyState?.eliminated, showToast]
   );
 
   const handleNoMercyTrackSelect = useCallback(
     (trackIdx: number) => {
-      if (!activeTargeting || activeTargeting.stage !== 'pick_track_tile' || !currentSeat) return;
+      if (!activeTargeting || !currentSeat) return;
+      if (activeTargeting.stage === 'pick_wormhole_start') {
+        tabletopAudio.playSafeStar();
+        setActiveTargeting({
+          powerId: activeTargeting.powerId,
+          stage: 'pick_wormhole_end',
+          wormholeStartIdx: trackIdx,
+        });
+        return;
+      }
+      if (activeTargeting.stage === 'pick_wormhole_end') {
+        if (activeTargeting.wormholeStartIdx === trackIdx) {
+          showToast('Pick a different track square for Portal B!', 'info');
+          return;
+        }
+        executeNoMercyPower({
+          actorSeat: currentSeat,
+          powerId: activeTargeting.powerId,
+          source: 'human',
+          targetTrackIdx: activeTargeting.wormholeStartIdx,
+          secondaryTrackIdx: trackIdx,
+        });
+        return;
+      }
+      if (activeTargeting.stage !== 'pick_track_tile') return;
       executeNoMercyPower({
         actorSeat: currentSeat,
         powerId: activeTargeting.powerId,
         source: 'human',
         targetTrackIdx: trackIdx,
+      });
+    },
+    [activeTargeting, currentSeat, executeNoMercyPower, showToast]
+  );
+
+  const handlePickDeckPower = useCallback(
+    (chosenPowerId: NoMercyPowerId) => {
+      if (!activeTargeting || activeTargeting.stage !== 'pick_deck_power' || !currentSeat) return;
+      executeNoMercyPower({
+        actorSeat: currentSeat,
+        powerId: activeTargeting.powerId,
+        source: 'human',
+        chosenPowerId,
       });
     },
     [activeTargeting, currentSeat, executeNoMercyPower]
@@ -2671,6 +2882,7 @@ export function MatchArena() {
           }
           const nextNm = cloneNoMercyState(noMercyState);
           nextNm.frozenTurns[actorSeat.color] = Math.max(0, (nextNm.frozenTurns[actorSeat.color] || 1) - 1);
+          expireStaleTrailGuardsForColor(nextNm, actorSeat.color);
           decrementWallsOnTurnEnd(nextNm);
           maybeTriggerChaseLeaderPhase(seats, tokens, nextNm);
           const nextIdx = findNextNoMercyTurnIndex(seats, tokens, nextNm, turnIndex);
@@ -2732,7 +2944,25 @@ export function MatchArena() {
       setRollingAnim(true);
       tabletopAudio.playDiceRoll();
 
-      const rolled = overrideRoll ?? rollDiceWithPity(tokens, actorSeat.color, actorSeat.dryRolls || 0);
+      const hasLuckySix = Boolean(isNoMercy && noMercyState?.luckySix?.[actorSeat.color]);
+      const rolled =
+        overrideRoll ??
+        (hasLuckySix ? 6 : rollDiceWithPity(tokens, actorSeat.color, actorSeat.dryRolls || 0));
+      let rollNmForMove: NoMercyRoomState | undefined;
+      if (isNoMercy && noMercyState) {
+        const hasStaleOwnTrail = (noMercyState.trailGuards || []).some(
+          (t) => t.ownerColor === actorSeat.color && t.rollsRemaining <= 0
+        );
+        if (hasLuckySix || hasStaleOwnTrail) {
+          rollNmForMove = cloneNoMercyState(noMercyState);
+          if (hasLuckySix && rollNmForMove.luckySix) {
+            rollNmForMove.luckySix[actorSeat.color] = false;
+          }
+          if (hasStaleOwnTrail) {
+            expireStaleTrailGuardsForColor(rollNmForMove, actorSeat.color);
+          }
+        }
+      }
       const isHumanAction =
         source === 'human' && !actorSeat.isBot && (isPassAndPlay || actorSeat.uid === myUid);
 
@@ -2775,6 +3005,29 @@ export function MatchArena() {
             };
           }
           // source === 'autoplay'
+          // If this auto-play roll started while Auto-Play/Away was ON, and the human tapped
+          // "Take Control" mid-tumble (during the 460ms roll animation), honor their manual reclaim
+          // instead of flipping autoPlay back to true!
+          const latestSeatSnap = activeRoomLatestRef.current?.seats.find(
+            (ls) => !ls.isBot && ls.uid === actorSeat.uid
+          );
+          const reclaimedMidRoll = Boolean(
+            (actorSeat.autoPlay || actorSeat.away) &&
+              latestSeatSnap &&
+              !latestSeatSnap.autoPlay &&
+              !latestSeatSnap.away
+          );
+          if (reclaimedMidRoll && latestSeatSnap) {
+            changed = true;
+            return {
+              ...s,
+              autoPlay: false,
+              away: false,
+              missedTurns: 0,
+              timedOutCurrentTurn: false,
+              lastSeenMs: Math.max(s.lastSeenMs || 0, latestSeatSnap.lastSeenMs || nowMs),
+            };
+          }
           if (isFirstMissGrace) {
             changed = true;
             return {
@@ -2822,16 +3075,23 @@ export function MatchArena() {
           }
         }
 
-        const nextSixes = rolled === 6 ? consecutiveSixes + 1 : 0;
+        // Lucky 6 power is exempt from the Triple-6 forfeit penalty so using it after two 6s feels rewarding!
+        const nextSixes =
+          rolled === 6
+            ? hasLuckySix
+              ? Math.min(2, consecutiveSixes + 1)
+              : consecutiveSixes + 1
+            : 0;
 
         // Triple 6 rule — pause 980ms so the player sees the 6 before turn passes!
-        if (nextSixes >= 3) {
+        if (nextSixes >= 3 && !hasLuckySix) {
           const seatPresenceRes = rollingSeatPatch(false);
           const dryReset = updateSeatDryRolls(seatPresenceRes.seats, actorSeat, 0);
           let nextNmTriple: NoMercyRoomState | undefined;
           if (isNoMercy && noMercyState) {
-            nextNmTriple = cloneNoMercyState(noMercyState);
+            nextNmTriple = cloneNoMercyState(rollNmForMove ?? noMercyState);
             nextNmTriple.nitroBonus[actorSeat.color] = 0;
+            decrementTrailGuardsOnDryRoll(nextNmTriple, actorSeat.color);
             decrementWallsOnTurnEnd(nextNmTriple);
             maybeTriggerChaseLeaderPhase(dryReset.seats, tokens, nextNmTriple);
           }
@@ -2903,11 +3163,19 @@ export function MatchArena() {
           return;
         }
 
-        const nitroSteps = isNoMercy && noMercyState ? noMercyState.nitroBonus?.[actorSeat.color] || 0 : 0;
+        const activeNmForRoll = rollNmForMove ?? noMercyState;
+        const nitroSteps = isNoMercy && activeNmForRoll ? activeNmForRoll.nitroBonus?.[actorSeat.color] || 0 : 0;
         const effectiveSteps = rolled + nitroSteps;
         const legal =
-          isNoMercy && noMercyState
-            ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls || [], rolled)
+          isNoMercy && activeNmForRoll
+            ? getNoMercyMovableTokenIndices(
+                tokens,
+                actorSeat.color,
+                effectiveSteps,
+                activeNmForRoll.walls || [],
+                rolled,
+                activeNmForRoll.trailGuards || []
+              )
             : getMovableTokenIndices(tokens, actorSeat.color, rolled);
 
         // No legal move (including rolling a 6 when last pin needs < 6) — turn MUST pass with consecutiveSixes = 0.
@@ -2922,9 +3190,10 @@ export function MatchArena() {
             (actorSeat.dryRolls || 0) + 1
           );
           let nextNmDry: NoMercyRoomState | undefined;
-          if (isNoMercy && noMercyState) {
-            nextNmDry = cloneNoMercyState(noMercyState);
+          if (isNoMercy && activeNmForRoll) {
+            nextNmDry = cloneNoMercyState(activeNmForRoll);
             nextNmDry.nitroBonus[actorSeat.color] = 0;
+            decrementTrailGuardsOnDryRoll(nextNmDry, actorSeat.color);
             decrementWallsOnTurnEnd(nextNmDry);
             maybeTriggerChaseLeaderPhase(dryInc.seats, tokens, nextNmDry);
           }
@@ -3077,9 +3346,15 @@ export function MatchArena() {
         }
 
         if (rolled === 6) {
-          tabletopAudio.playSixFanfare();
-          triggerSeatBubble(actorSeat.color, 'Rolled a SIX!');
-          flashBanner('LUCKY 6!', 'six', `${actorDisplayName} gets a bonus roll!`, 1200);
+          if (hasLuckySix) {
+            tabletopAudio.playPowerLuckySix();
+            triggerSeatBubble(actorSeat.color, 'LUCKY 6!');
+            flashBanner('LUCKY 6!', 'six', `${actorDisplayName} triggered Guaranteed 6!`, 1250);
+          } else {
+            tabletopAudio.playSixFanfare();
+            triggerSeatBubble(actorSeat.color, 'Rolled a SIX!');
+            flashBanner('LUCKY 6!', 'six', `${actorDisplayName} gets a bonus roll!`, 1200);
+          }
         }
 
         const seatPresenceRes = rollingSeatPatch(true);
@@ -3110,6 +3385,7 @@ export function MatchArena() {
               winnerUid: existingWinnerUid,
               lastActionText: text,
               turnCount,
+              ...(rollNmForMove ? { noMercyState: rollNmForMove } : {}),
               expectedState: {
                 turnCount,
                 turnIndex,
@@ -3117,9 +3393,11 @@ export function MatchArena() {
                 diceValue: 0,
               },
             };
-            // Include current noMercyState so buildTurnSig matches activeRoom.noMercyState.lastFx.id
+            // Include current/updated noMercyState so buildTurnSig matches activeRoom.noMercyState.lastFx.id
             // and never echoes our own roll back through remotePlayback!
-            localSubmittedSigsRef.current.add(buildTurnSig({ ...payload, noMercyState }));
+            localSubmittedSigsRef.current.add(
+              buildTurnSig({ ...payload, noMercyState: rollNmForMove ?? noMercyState })
+            );
             const rollCommitPromise = withWriteTimeout(submitMultiplayerTurn(payload));
             inFlightRollPromiseRef.current = rollCommitPromise;
             const committed = await rollCommitPromise;
@@ -3135,6 +3413,7 @@ export function MatchArena() {
               turnPhase: 'move',
               consecutiveSixes: nextSixes,
               lastActionText: text,
+              ...(rollNmForMove ? { noMercyState: rollNmForMove } : {}),
             }));
           }
         } catch {
@@ -3247,7 +3526,14 @@ export function MatchArena() {
       const effectiveSteps = rawDiceValue + nitroSteps;
       const legal =
         isNoMercy && noMercyState
-          ? getNoMercyMovableTokenIndices(tokens, actorSeat.color, effectiveSteps, noMercyState.walls || [], rawDiceValue)
+          ? getNoMercyMovableTokenIndices(
+              tokens,
+              actorSeat.color,
+              effectiveSteps,
+              noMercyState.walls || [],
+              rawDiceValue,
+              noMercyState.trailGuards || []
+            )
           : getMovableTokenIndices(tokens, actorSeat.color, rawDiceValue);
       if (!legal.includes(tokenIdx)) return;
 
@@ -3703,7 +3989,6 @@ export function MatchArena() {
 
   // Track which turn a bot already cast a No Mercy power on (max 1 power per turn, then roll dice)
   const botPowerCastTurnRef = useRef<string>('');
-  const noMercyLastFxId = noMercyState?.lastFx?.id || '';
   const botTurnBaseKey = `${activeRoom?.id || 'offline'}|${turnCount}|${turnIndex}`;
 
   // Bulletproof Bot & Disconnected/Away Auto-Play Driver (Offline + Online with host-disconnect & timeout handover)
@@ -3792,9 +4077,18 @@ export function MatchArena() {
     const elapsedMs = syncTurnClockElapsedMs(turnIdentityKey, false);
     const botJustCastPowerThisTurn =
       isBotTurn && turnPhase === 'roll' && botPowerCastTurnRef.current === botTurnBaseKey;
-    const remainingMs = botJustCastPowerThisTurn
-      ? 720
-      : Math.max(80, targetDelayMs - elapsedMs);
+    const activeBotFxDurationMs = botJustCastPowerThisTurn
+      ? Math.min(
+          1850,
+          Math.max(
+            1050,
+            (driverLatestRef.current.noMercyState?.lastFx
+              ? getNoMercyFxDurationMs(driverLatestRef.current.noMercyState.lastFx)
+              : 1350) + 120
+          )
+        )
+      : targetDelayMs;
+    const remainingMs = Math.max(80, activeBotFxDurationMs - elapsedMs);
     const difficulty = offlineMatch?.difficulty || 'tactical';
 
     let cancelled = false;
@@ -3936,7 +4230,8 @@ export function MatchArena() {
             latest.tokens,
             latest.seats,
             latest.noMercyState,
-            seatNow.color
+            seatNow.color,
+            latest.noMercyConfig
           );
           if (botPower) {
             botPowerCastTurnRef.current = botTurnBaseKey;
@@ -3974,7 +4269,8 @@ export function MatchArena() {
             seatNow.color,
             effectiveSteps,
             latest.noMercyState.walls || [],
-            latest.rawDiceValue
+            latest.rawDiceValue,
+            latest.noMercyState.trailGuards || []
           );
           chosen = legalNm.includes(chosen) ? chosen : (legalNm[0] ?? -1);
         }
@@ -3987,6 +4283,7 @@ export function MatchArena() {
           if (latest.isNoMercy && latest.noMercyState) {
             nextNmPass = cloneNoMercyState(latest.noMercyState);
             nextNmPass.nitroBonus[seatNow.color] = 0;
+            decrementTrailGuardsOnDryRoll(nextNmPass, seatNow.color);
             decrementWallsOnTurnEnd(nextNmPass);
             maybeTriggerChaseLeaderPhase(latest.seats, latest.tokens, nextNmPass);
             nextIdx = findNextNoMercyTurnIndex(latest.seats, latest.tokens, nextNmPass, latest.turnIndex);
@@ -4695,7 +4992,7 @@ export function MatchArena() {
     setHoldDiceOverride(null);
     setHoldStatusOverride(null);
     setActiveTargeting(null);
-    lastObservedNmFxIdRef.current = null;
+    observedNmFxIdsRef.current = new Set();
     playerCapturesRef.current = 0;
     playerSixesRef.current = 0;
     summaryRecordedRef.current = false;
@@ -6682,8 +6979,11 @@ export function MatchArena() {
                 canCastNow={canCastPowerNow}
                 targeting={activeTargeting}
                 tokens={boardTokens}
+                enabledPowers={noMercyConfig?.enabledPowers}
                 newlyAcquiredPower={acquiredPowerFx}
                 onSelectPower={handleSelectPower}
+                onSelectPinTarget={handleNoMercyPinSelect}
+                onPickDeckPower={handlePickDeckPower}
                 onCancelTarget={() => setActiveTargeting(null)}
               />
             </div>
@@ -6776,9 +7076,15 @@ export function MatchArena() {
                 diceThemeId={profile.diceTheme}
                 activeColor={displayActiveColor}
                 noMercyMode={isNoMercy}
+                luckySixPrimed={Boolean(
+                  isNoMercy &&
+                    noMercyState?.luckySix?.[displayActiveColor] &&
+                    turnPhase === 'roll' &&
+                    !remotePlayback.active
+                )}
                 onRoll={() => {
                   if (isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid) {
-                    setMySeatAutoPlay(false);
+                    void handleToggleAutoPlay(false);
                     return;
                   }
                   executeDiceRoll(currentSeat, 'human');
@@ -6965,9 +7271,15 @@ export function MatchArena() {
                     diceThemeId={profile.diceTheme}
                     activeColor={displayActiveColor}
                     noMercyMode={isNoMercy}
+                    luckySixPrimed={Boolean(
+                      isNoMercy &&
+                        noMercyState?.luckySix?.[displayActiveColor] &&
+                        turnPhase === 'roll' &&
+                        !remotePlayback.active
+                    )}
                     onRoll={() => {
                       if (isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid) {
-                        setMySeatAutoPlay(false);
+                        void handleToggleAutoPlay(false);
                         return;
                       }
                       executeDiceRoll(currentSeat, 'human');
@@ -7047,8 +7359,11 @@ export function MatchArena() {
                   canCastNow={canCastPowerNow}
                   targeting={activeTargeting}
                   tokens={boardTokens}
+                  enabledPowers={noMercyConfig?.enabledPowers}
                   newlyAcquiredPower={acquiredPowerFx}
                   onSelectPower={handleSelectPower}
+                  onSelectPinTarget={handleNoMercyPinSelect}
+                  onPickDeckPower={handlePickDeckPower}
                   onCancelTarget={() => setActiveTargeting(null)}
                 />
               </div>

@@ -531,6 +531,44 @@ function sanitizeBonusPowerId(powerId?: NoMercyPowerId | null): NoMercyPowerId |
   return ALL_NO_MERCY_POWER_IDS.includes(powerId) ? powerId : undefined;
 }
 
+function isValidPlayerColor(color: unknown): color is PlayerColor {
+  return color === 'red' || color === 'green' || color === 'yellow' || color === 'blue';
+}
+
+function sanitizeNoMercyConfigForFirestore(cfg: NoMercyConfig): NoMercyConfig {
+  const validVariant =
+    cfg.variant === 'classic_chaos' ||
+    cfg.variant === 'custom_draft' ||
+    cfg.variant === 'battle_royale' ||
+    cfg.variant === 'chase_leader'
+      ? cfg.variant
+      : 'classic_chaos';
+  const cleanPowers: NoMercyPowerId[] = Array.isArray(cfg.enabledPowers)
+    ? Array.from(
+        new Set(
+          cfg.enabledPowers.filter(
+            (id): id is NoMercyPowerId =>
+              typeof id === 'string' &&
+              id.length > 0 &&
+              id.length <= 32 &&
+              ALL_NO_MERCY_POWER_IDS.includes(id as NoMercyPowerId)
+          )
+        )
+      ).slice(0, 24)
+    : [];
+  const rawChase = Number(cfg.chaseDurationMs);
+  const chaseDurationMs = Math.max(
+    180_000,
+    Math.min(300_000, Number.isFinite(rawChase) && rawChase > 0 ? Math.floor(rawChase) : 240_000)
+  );
+  return {
+    enabled: true,
+    variant: validVariant,
+    enabledPowers: cleanPowers,
+    chaseDurationMs,
+  };
+}
+
 export async function createMultiplayerRoom(
   profile: PlayerProfile,
   options: {
@@ -575,12 +613,7 @@ export async function createMultiplayerRoom(
     await forfeitAllOtherActiveRoomsForUser(profile.uid, profile.displayName, roomCode);
 
     const noMercyClean = options.noMercy?.enabled
-      ? {
-          enabled: true as const,
-          variant: options.noMercy.variant,
-          enabledPowers: options.noMercy.enabledPowers.slice(0, 16),
-          chaseDurationMs: Math.max(180_000, Math.min(300_000, options.noMercy.chaseDurationMs || 240_000)),
-        }
+      ? sanitizeNoMercyConfigForFirestore(options.noMercy)
       : undefined;
 
     await setDoc(doc(db, 'rooms', roomCode), {
@@ -977,12 +1010,7 @@ export async function updateWaitingRoomNoMercy(
     // Proceed with update attempt if read failed transiently
   }
 
-  const noMercyClean = {
-    enabled: true as const,
-    variant: nextNoMercy.variant,
-    enabledPowers: nextNoMercy.enabledPowers.slice(0, 16),
-    chaseDurationMs: Math.max(180_000, Math.min(300_000, nextNoMercy.chaseDurationMs || 240_000)),
-  };
+  const noMercyClean = sanitizeNoMercyConfigForFirestore(nextNoMercy);
   try {
     await updateDoc(ref, {
       noMercy: noMercyClean,
@@ -990,7 +1018,12 @@ export async function updateWaitingRoomNoMercy(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    handleFirestoreError(error, OperationType.UPDATE, path, {
+      action: 'updateWaitingRoomNoMercy',
+      variant: noMercyClean.variant,
+      enabledPowersCount: noMercyClean.enabledPowers.length,
+      chaseDurationMs: noMercyClean.chaseDurationMs,
+    });
   }
 }
 
@@ -1044,6 +1077,7 @@ export async function startMultiplayerRoom(
   const path = `rooms/${room.id}`;
   const ref = doc(db, 'rooms', room.id);
 
+  let lastDiag: Record<string, unknown> = { action: 'startMultiplayerRoom' };
   const attemptStart = async (): Promise<RoomDoc | null> => {
     const t0 = Date.now();
     const result = await withOpTimeout(
@@ -1106,7 +1140,15 @@ export async function startMultiplayerRoom(
           activeColors
         );
         const initialNoMercyState = latestRoom.noMercy?.enabled
-          ? createInitialNoMercyState(latestRoom.noMercy, boundedSeats, initialTokens, nowMs)
+          ? createInitialNoMercyState(
+              sanitizeNoMercyConfigForFirestore(latestRoom.noMercy),
+              boundedSeats,
+              initialTokens,
+              nowMs
+            )
+          : undefined;
+        const sanitizedNoMercyState = initialNoMercyState
+          ? sanitizeNoMercyStateForFirestore(initialNoMercyState)
           : undefined;
         const startActionText = clampString(
           latestRoom.noMercy?.enabled
@@ -1115,7 +1157,7 @@ export async function startMultiplayerRoom(
           100
         );
 
-        tx.update(ref, {
+        const updatePayload: Record<string, unknown> = {
           status: 'playing',
           openPublic: false,
           seats: boundedSeats,
@@ -1123,12 +1165,30 @@ export async function startMultiplayerRoom(
           turnIndex: 0,
           diceValue: 0,
           turnPhase: 'roll',
-          ...(initialNoMercyState
-            ? { noMercyState: sanitizeNoMercyStateForFirestore(initialNoMercyState) }
-            : {}),
+          ...(sanitizedNoMercyState ? { noMercyState: sanitizedNoMercyState } : {}),
           lastActionText: startActionText,
           updatedAt: serverTimestamp(),
-        });
+        };
+
+        lastDiag = {
+          action: 'startMultiplayerRoom',
+          existingStatus: latestRoom.status,
+          isNoMercy: Boolean(latestRoom.noMercy?.enabled),
+          noMercyVariant: latestRoom.noMercy?.variant || null,
+          enabledPowersCount: Array.isArray(latestRoom.noMercy?.enabledPowers)
+            ? latestRoom.noMercy.enabledPowers.length
+            : 0,
+          updateKeys: Object.keys(updatePayload),
+          nmStateKeys: sanitizedNoMercyState ? Object.keys(sanitizedNoMercyState) : [],
+          mysteryCount: Array.isArray(sanitizedNoMercyState?.mysteryTiles)
+            ? (sanitizedNoMercyState.mysteryTiles as unknown[]).length
+            : 0,
+          seatCount: boundedSeats.length,
+          maxPlayers: latestRoom.maxPlayers,
+          visibility: latestRoom.visibility,
+        };
+
+        tx.update(ref, updatePayload);
 
         const startedRoom: RoomDoc = {
           ...latestRoom,
@@ -1181,7 +1241,7 @@ export async function startMultiplayerRoom(
       } catch {
         // Proceed to error handler
       }
-      handleFirestoreError(lastErr, OperationType.UPDATE, path);
+      handleFirestoreError(lastErr, OperationType.UPDATE, path, lastDiag);
     }
   }
   return null;
@@ -1224,23 +1284,36 @@ function sanitizeNoMercyStateForFirestore(state: NoMercyRoomState): Record<strin
     state.leaderColor === 'blue'
       ? state.leaderColor
       : '';
+  const sanitizeHeldList = (raw: NoMercyPowerId[] | undefined): NoMercyPowerId[] =>
+    Array.isArray(raw)
+      ? raw
+          .filter(
+            (id): id is NoMercyPowerId =>
+              typeof id === 'string' && ALL_NO_MERCY_POWER_IDS.includes(id as NoMercyPowerId)
+          )
+          .slice(0, 4)
+      : [];
+
   const out: Record<string, unknown> = {
     variant: validVariant,
     turnDirection: state.turnDirection === -1 ? -1 : 1,
     mysteryTiles: (state.mysteryTiles || [])
       .slice(0, 10)
       .map((idx) => Math.max(0, Math.min(51, Math.floor(Number(idx) || 0)))),
-    walls: (state.walls || []).slice(0, 8).map((w) => ({
-      id: String(w.id || ''),
-      trackIdx: Math.max(0, Math.min(51, Math.floor(Number(w.trackIdx) || 0))),
-      ownerColor: w.ownerColor,
-      turnsRemaining: Math.max(0, Math.min(20, Math.floor(Number(w.turnsRemaining) || 0))),
-    })),
+    walls: (state.walls || [])
+      .filter((w) => w && isValidPlayerColor(w.ownerColor))
+      .slice(0, 8)
+      .map((w) => ({
+        id: clampString(String(w.id || ''), 48),
+        trackIdx: Math.max(0, Math.min(51, Math.floor(Number(w.trackIdx) || 0))),
+        ownerColor: w.ownerColor,
+        turnsRemaining: Math.max(0, Math.min(20, Math.floor(Number(w.turnsRemaining) || 0))),
+      })),
     heldPowers: {
-      red: (state.heldPowers?.red || []).slice(0, 4),
-      green: (state.heldPowers?.green || []).slice(0, 4),
-      yellow: (state.heldPowers?.yellow || []).slice(0, 4),
-      blue: (state.heldPowers?.blue || []).slice(0, 4),
+      red: sanitizeHeldList(state.heldPowers?.red),
+      green: sanitizeHeldList(state.heldPowers?.green),
+      yellow: sanitizeHeldList(state.heldPowers?.yellow),
+      blue: sanitizeHeldList(state.heldPowers?.blue),
     },
     shields: sanitizeColorNumberMap(state.shields),
     dodges: sanitizeColorNumberMap(state.dodges),
@@ -1254,17 +1327,72 @@ function sanitizeNoMercyStateForFirestore(state: NoMercyRoomState): Record<strin
     leaderPhaseActive: Boolean(state.leaderPhaseActive),
     leaderColor,
   };
-  if (state.lastFx) {
+  const cleanLuckySix = sanitizeColorBoolMap(state.luckySix);
+  if (cleanLuckySix.red || cleanLuckySix.green || cleanLuckySix.yellow || cleanLuckySix.blue) {
+    out.luckySix = cleanLuckySix;
+  }
+  const cleanLandmines = (state.landmines || [])
+    .filter((m) => m && isValidPlayerColor(m.ownerColor))
+    .slice(0, 6)
+    .map((m) => ({
+      id: clampString(String(m.id || ''), 48),
+      trackIdx: Math.max(0, Math.min(51, Math.floor(Number(m.trackIdx) || 0))),
+      ownerColor: m.ownerColor,
+    }));
+  if (cleanLandmines.length > 0) {
+    out.landmines = cleanLandmines;
+  }
+  const cleanWormholes = (state.wormholes || [])
+    .filter((w) => w && isValidPlayerColor(w.ownerColor))
+    .slice(0, 4)
+    .map((w) => ({
+      id: clampString(String(w.id || ''), 48),
+      entryIdx: Math.max(0, Math.min(51, Math.floor(Number(w.entryIdx) || 0))),
+      exitIdx: Math.max(0, Math.min(51, Math.floor(Number(w.exitIdx) || 0))),
+      ownerColor: w.ownerColor,
+      turnsRemaining: Math.max(0, Math.min(20, Math.floor(Number(w.turnsRemaining) || 0))),
+    }));
+  if (cleanWormholes.length > 0) {
+    out.wormholes = cleanWormholes;
+  }
+  const cleanTrailGuards = (state.trailGuards || [])
+    .filter((t) => t && isValidPlayerColor(t.ownerColor))
+    .slice(0, 6)
+    .map((t) => ({
+      id: clampString(String(t.id || ''), 48),
+      ownerColor: t.ownerColor,
+      tokenIdx: Math.max(0, Math.min(3, Math.floor(Number(t.tokenIdx) || 0))),
+      rollsRemaining: Math.max(0, Math.min(4, Math.floor(Number(t.rollsRemaining) || 0))),
+      trailTiles: (t.trailTiles || [])
+        .slice(0, 8)
+        .map((idx) => Math.max(0, Math.min(51, Math.floor(Number(idx) || 0)))),
+    }));
+  if (cleanTrailGuards.length > 0) {
+    out.trailGuards = cleanTrailGuards;
+  }
+  if (state.lastFx && isValidPlayerColor(state.lastFx.actorColor)) {
+    const rawFxId = Number(state.lastFx.id);
+    const numericFxId = Number.isFinite(rawFxId) && rawFxId > 0 ? Math.floor(rawFxId) : Date.now();
     const cleanFx: Record<string, unknown> = {
-      id: state.lastFx.id,
-      powerId: state.lastFx.powerId,
+      id: numericFxId,
+      powerId: clampString(String(state.lastFx.powerId || 'mystery_pickup'), 32),
       actorColor: state.lastFx.actorColor,
-      trackIndices: (state.lastFx.trackIndices || []).slice(0, 8),
+      trackIndices: (state.lastFx.trackIndices || [])
+        .slice(0, 8)
+        .map((idx) => Math.max(0, Math.min(51, Math.floor(Number(idx) || 0)))),
     };
-    if (state.lastFx.targetColor) cleanFx.targetColor = state.lastFx.targetColor;
-    if (state.lastFx.targetTokenIdx !== undefined) cleanFx.targetTokenIdx = state.lastFx.targetTokenIdx;
-    if (state.lastFx.secondaryTokenIdx !== undefined) cleanFx.secondaryTokenIdx = state.lastFx.secondaryTokenIdx;
-    if (state.lastFx.outcomeTag) cleanFx.outcomeTag = clampString(state.lastFx.outcomeTag, 40);
+    if (isValidPlayerColor(state.lastFx.targetColor)) {
+      cleanFx.targetColor = state.lastFx.targetColor;
+    }
+    if (typeof state.lastFx.targetTokenIdx === 'number' && Number.isFinite(state.lastFx.targetTokenIdx)) {
+      cleanFx.targetTokenIdx = Math.max(0, Math.min(3, Math.floor(state.lastFx.targetTokenIdx)));
+    }
+    if (typeof state.lastFx.secondaryTokenIdx === 'number' && Number.isFinite(state.lastFx.secondaryTokenIdx)) {
+      cleanFx.secondaryTokenIdx = Math.max(0, Math.min(3, Math.floor(state.lastFx.secondaryTokenIdx)));
+    }
+    if (state.lastFx.outcomeTag) {
+      cleanFx.outcomeTag = clampString(String(state.lastFx.outcomeTag), 40);
+    }
     out.lastFx = cleanFx;
   }
   return out;
@@ -1293,6 +1421,7 @@ export async function updateMultiplayerTurn(
     turnCount: number;
     noMercyState?: NoMercyRoomState;
     expectedState?: ExpectedTurnState;
+    silentPermissionFallback?: boolean;
   }
 ): Promise<boolean> {
   const path = `rooms/${roomId}`;
@@ -1415,7 +1544,19 @@ export async function updateMultiplayerTurn(
       const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
       const isPermission = msg.includes('permission') || msg.includes('denied');
       if (isPermission) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        if (payload.silentPermissionFallback) {
+          throw error;
+        }
+        handleFirestoreError(error, OperationType.UPDATE, path, {
+          action: 'updateMultiplayerTurn',
+          status: payload.status,
+          turnCount: incomingTurnCount,
+          hasNoMercyState: Boolean(baseUpdateBody.noMercyState),
+          nmStateKeys:
+            baseUpdateBody.noMercyState && typeof baseUpdateBody.noMercyState === 'object'
+              ? Object.keys(baseUpdateBody.noMercyState as Record<string, unknown>)
+              : [],
+        });
       }
 
       reportNetworkDegraded(14_000);
@@ -1444,7 +1585,11 @@ export async function updateMultiplayerTurn(
     }
   }
 
-  handleFirestoreError(lastError, OperationType.UPDATE, path);
+  handleFirestoreError(lastError, OperationType.UPDATE, path, {
+    action: 'updateMultiplayerTurn',
+    status: payload.status,
+    turnCount: incomingTurnCount,
+  });
 }
 
 export async function updateRoomSeatPresence(
@@ -1555,11 +1700,26 @@ function normalizeRoomDocSnapshot(id: string, data: Record<string, unknown>, now
         : typeof data.updatedAtMs === 'number'
           ? data.updatedAtMs
           : nowMs;
-  return {
+  const rawRoom = {
     ...(data as Omit<RoomDoc, 'id'>),
     id,
     updatedAtMs,
   };
+  // Normalize any legacy string lastFx.id back to a number so optimistic local FX and
+  // Firestore snapshots always share the exact same primitive ID type.
+  if (rawRoom.noMercyState?.lastFx && typeof rawRoom.noMercyState.lastFx.id !== 'number') {
+    const parsedFxId = Number(rawRoom.noMercyState.lastFx.id);
+    if (Number.isFinite(parsedFxId) && parsedFxId > 0) {
+      rawRoom.noMercyState = {
+        ...rawRoom.noMercyState,
+        lastFx: {
+          ...rawRoom.noMercyState.lastFx,
+          id: Math.floor(parsedFxId),
+        },
+      };
+    }
+  }
+  return rawRoom;
 }
 
 export function isRoomActiveForUser(room: RoomDoc, uid: string, nowMs: number = Date.now()): boolean {
@@ -1584,7 +1744,12 @@ export function isRoomBlockingNewMatch(
   nowMs: number = Date.now()
 ): boolean {
   if (!isRoomActiveForUser(room, uid, nowMs)) return false;
-  if (room.status === 'waiting') return true;
+  if (room.status === 'waiting') {
+    // Only block for a waiting table if other real players are waiting with you;
+    // an empty solo waiting table never started and is cleaned up automatically.
+    const humanCount = Array.isArray(room.playerUids) ? room.playerUids.length : 0;
+    return humanCount > 1;
+  }
   if (room.status === 'playing') {
     const eliminated = room.noMercy?.enabled ? room.noMercyState?.eliminated : undefined;
     if (shouldMatchBeCompleted(room.seats || [], room.tokens, eliminated)) {
@@ -1721,8 +1886,29 @@ export async function forfeitAllOtherActiveRoomsForUser(
 ): Promise<string[]> {
   if (!uid) return [];
   try {
-    const activeRooms = await fetchAllBlockingActiveRooms(uid, pinnedRoomIds);
-    const toForfeit = activeRooms.filter((r) => !excludeRoomId || r.id !== excludeRoomId);
+    const now = Date.now();
+    const byId = new Map<string, RoomDoc>();
+    const blocking = await fetchAllBlockingActiveRooms(uid, pinnedRoomIds);
+    for (const r of blocking) {
+      byId.set(r.id, r);
+    }
+    // Also clean up any lingering solo waiting tables (public or private) owned by this user
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'rooms'), where('playerUids', 'array-contains', uid), limit(60))
+      );
+      for (const d of snap.docs) {
+        const room = normalizeRoomDocSnapshot(d.id, d.data() as Record<string, unknown>, now);
+        if (room.status === 'waiting' && isRoomActiveForUser(room, uid, now)) {
+          byId.set(room.id, room);
+        }
+      }
+    } catch {
+      // Best-effort solo waiting cleanup
+    }
+    const toForfeit = Array.from(byId.values()).filter(
+      (r) => !excludeRoomId || r.id !== excludeRoomId
+    );
     if (toForfeit.length === 0) return [];
     await Promise.allSettled(
       toForfeit.map((r) => forfeitActiveRoomDoc(r, uid, playerName || 'Player'))
@@ -1810,6 +1996,11 @@ export async function forfeitActiveRoomDoc(
   const eliminated = latestRoom.noMercy?.enabled ? latestRoom.noMercyState?.eliminated : undefined;
   const scores = latestRoom.noMercy?.enabled ? latestRoom.noMercyState?.scores : undefined;
 
+  const isSoleHuman =
+    Array.isArray(latestRoom.playerUids) &&
+    latestRoom.playerUids.length <= 1 &&
+    latestRoom.playerUids.includes(uid);
+
   if (shouldMatchBeCompleted(updatedSeats, latestRoom.tokens, eliminated)) {
     const finalized = finalizeMatchStandings({
       seats: updatedSeats,
@@ -1822,24 +2013,28 @@ export async function forfeitActiveRoomDoc(
     const finalSeats = finalized.finalSeats;
     const safeTurnIndex = Math.min(Math.max(0, latestRoom.turnIndex || 0), Math.max(0, finalSeats.length - 1));
     const safeTurnCount = Math.min(10000, Math.max(0, (latestRoom.turnCount || 0) + 1));
-    await updateMultiplayerTurn(latestRoom.id, {
-      seats: finalSeats,
-      tokens: latestRoom.tokens,
-      turnIndex: safeTurnIndex,
-      diceValue: 0,
-      turnPhase: 'roll',
-      consecutiveSixes: 0,
-      status: 'finished',
-      winnerColor: finalized.winnerColor,
-      winnerUid: finalized.winnerUid,
-      lastActionText: clampString(`${playerName} exited — match ended.`, 100),
-      turnCount: safeTurnCount,
-      ...(latestRoom.noMercyState ? { noMercyState: latestRoom.noMercyState } : {}),
-    });
-    return;
+    try {
+      const ended = await updateMultiplayerTurn(latestRoom.id, {
+        seats: finalSeats,
+        tokens: latestRoom.tokens,
+        turnIndex: safeTurnIndex,
+        diceValue: 0,
+        turnPhase: 'roll',
+        consecutiveSixes: 0,
+        status: 'finished',
+        winnerColor: finalized.winnerColor,
+        winnerUid: finalized.winnerUid,
+        lastActionText: clampString(`${playerName} exited — match ended.`, 100),
+        turnCount: safeTurnCount,
+        silentPermissionFallback: true,
+      });
+      if (ended) return;
+    } catch {
+      // Fall through to seat-forfeit or solo-room cleanup fallback below
+    }
   }
 
-  // Other real players are still playing — mark this seat forfeited/Auto-Play so they continue smoothly
+  // Other real players are still playing (or finish write failed) — mark this seat forfeited/Auto-Play
   const path = `rooms/${latestRoom.id}`;
   try {
     await updateDoc(ref, {
@@ -1847,8 +2042,22 @@ export async function forfeitActiveRoomDoc(
       lastActionText: clampString(`${playerName} exited the match — Auto-Play taking over.`, 100),
       updatedAt: serverTimestamp(),
     });
+    return;
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    // Final self-healing fallback for stuck/legacy solo+bot rooms where the user is the sole human
+    if (isSoleHuman) {
+      try {
+        await deleteDoc(ref);
+        return;
+      } catch {
+        // Report original update error below
+      }
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path, {
+      action: 'forfeitActiveRoomDoc',
+      status: latestRoom.status,
+      isSoleHuman,
+    });
   }
 }
 
@@ -2373,7 +2582,9 @@ export async function sendRoomInviteDoc(
       maxPlayers: room.maxPlayers,
       seatsCount: Math.max(1, Math.min(4, room.seats.length)),
       status: 'pending',
-      ...(room.noMercy?.enabled ? { noMercy: room.noMercy } : {}),
+      ...(room.noMercy?.enabled
+        ? { noMercy: sanitizeNoMercyConfigForFirestore(room.noMercy) }
+        : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

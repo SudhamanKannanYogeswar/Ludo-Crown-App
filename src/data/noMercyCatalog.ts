@@ -80,7 +80,7 @@ export const NO_MERCY_VARIANT_LIST: NoMercyVariantMeta[] = [
   {
     id: 'classic_chaos',
     name: 'Classic No Mercy',
-    tagline: 'All 12 powers unlocked. Hit glowing ? Mystery Boxes on the track to loot.',
+    tagline: 'All 17 powers unlocked. Hit glowing ? Mystery Boxes on the track to loot.',
     badge: 'ALL POWERS',
     accentHex: '#f59e0b',
     gradient: 'from-amber-400 via-yellow-400 to-orange-500',
@@ -157,6 +157,17 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     accentHex: '#facc15',
     bgGradient: 'from-amber-500 to-rose-600',
   },
+  {
+    id: 'landmine_trap',
+    category: 'attack',
+    name: 'Plasma Landmine',
+    shortName: 'Landmine',
+    description: 'Arm a mine on any track square. Triggers when any rival lands on OR crosses it!',
+    targetType: 'track_tile',
+    badgeText: 'MINE',
+    accentHex: '#f43f5e',
+    bgGradient: 'from-red-600 to-orange-600',
+  },
 
   // DEFENSE
   {
@@ -175,7 +186,7 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     category: 'defense',
     name: 'Shadow Dodge',
     shortName: 'Dodge',
-    description: 'Auto-evades the next attack or capture with a ninja ghost sidestep!',
+    description: 'Evades the next attack, mine, or capture and ninja-sidesteps your pin +2 squares forward!',
     targetType: 'instant',
     badgeText: 'EVA',
     accentHex: '#2dd4bf',
@@ -186,7 +197,7 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     category: 'defense',
     name: 'Barricade Wall',
     shortName: 'Wall',
-    description: 'Drop a 4-turn barrier on a track square. Opponents cannot cross or land!',
+    description: 'Drop a 7-turn barrier on a track square. Opponents cannot cross or land on it!',
     targetType: 'track_tile',
     badgeText: 'WALL',
     accentHex: '#60a5fa',
@@ -202,6 +213,17 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     badgeText: 'PURE',
     accentHex: '#67e8f9',
     bgGradient: 'from-cyan-500 to-sky-700',
+  },
+  {
+    id: 'dont_follow',
+    category: 'defense',
+    name: "Don't Follow",
+    shortName: 'No Follow',
+    description: 'Ignites a blazing 3-tile trail behind your pin for its next 2 moves — rivals cannot cross it!',
+    targetType: 'own_pin',
+    badgeText: '2 MOVES',
+    accentHex: '#10b981',
+    bgGradient: 'from-emerald-500 to-teal-700',
   },
 
   // CONTROL
@@ -238,6 +260,17 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     accentHex: '#e879f9',
     bgGradient: 'from-fuchsia-600 to-purple-700',
   },
+  {
+    id: 'wormhole_portal',
+    category: 'control',
+    name: 'Wormhole Rift',
+    shortName: 'Wormhole',
+    description: 'Link Start & End portals (9 turns). Crossing or landing on either warps pins forward or back!',
+    targetType: 'wormhole_pair',
+    badgeText: 'WARP',
+    accentHex: '#8b5cf6',
+    bgGradient: 'from-violet-600 to-indigo-700',
+  },
 
   // UTILITY / SPECIAL
   {
@@ -250,6 +283,28 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     badgeText: '+4',
     accentHex: '#fbbf24',
     bgGradient: 'from-amber-400 to-orange-600',
+  },
+  {
+    id: 'lucky_six',
+    category: 'utility',
+    name: 'Lucky 6',
+    shortName: 'Lucky 6',
+    description: 'Guarantees your next roll is a 6 — and never triggers the Triple-6 penalty!',
+    targetType: 'instant',
+    badgeText: '6!',
+    accentHex: '#eab308',
+    bgGradient: 'from-yellow-400 to-amber-600',
+  },
+  {
+    id: 'pick_power',
+    category: 'utility',
+    name: 'Pick Your Power',
+    shortName: 'Wild Pick',
+    description: 'Open the Power Vault and choose any active power from the match deck instantly!',
+    targetType: 'deck_pick',
+    badgeText: 'PICK',
+    accentHex: '#ec4899',
+    bgGradient: 'from-pink-500 to-violet-600',
   },
 ];
 
@@ -271,24 +326,17 @@ export function getPowersByCategory(category: NoMercyPowerCategory): NoMercyPowe
   return NO_MERCY_POWER_CATALOG.filter((p) => p.category === category);
 }
 
-export const DEFAULT_CUSTOM_DRAFT_POWERS: NoMercyPowerId[] = [
-  'instant_kill',
-  'cluster_grenade',
-  'knockback_5',
-  'iron_shield',
-  'dodge_evade',
-  'blocker_wall',
-  'freeze_all',
-  'reverse_turn',
-  'pin_swap',
-  'nitro_boost',
-];
+export const DEFAULT_CUSTOM_DRAFT_POWERS: NoMercyPowerId[] = [...ALL_NO_MERCY_POWER_IDS];
 
 export const LEADER_DEFENSE_POOL: NoMercyPowerId[] = [
   'iron_shield',
   'dodge_evade',
   'blocker_wall',
   'cleanse_purge',
+  'dont_follow',
+  'wormhole_portal',
+  'lucky_six',
+  'pick_power',
 ];
 
 export const HUNTER_ATTACK_POOL: NoMercyPowerId[] = [
@@ -296,6 +344,11 @@ export const HUNTER_ATTACK_POOL: NoMercyPowerId[] = [
   'cluster_grenade',
   'knockback_5',
   'lightning_strike',
+  'landmine_trap',
+  'pin_swap',
+  'nitro_boost',
+  'wormhole_portal',
+  'pick_power',
 ];
 
 export function createDefaultNoMercyConfig(variant: NoMercyVariant = 'classic_chaos'): NoMercyConfig {

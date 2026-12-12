@@ -114,7 +114,7 @@ const VARIANT_THEMES: Record<NoMercyVariant, VariantTheme> = {
     id: 'classic_chaos',
     shortLabel: 'Classic',
     title: 'Classic No Mercy',
-    shortSummary: 'All 12 powers · Mystery crates',
+    shortSummary: `All ${ALL_NO_MERCY_POWER_IDS.length} powers · Mystery crates`,
     startLabel: 'Start Classic Match',
     bannerBg: 'bg-gradient-to-r from-[#FFFBEB] via-[#FEF9C3] to-[#E0F2FE]',
     accentText: 'text-[#B45309]',
@@ -155,36 +155,53 @@ const VARIANT_THEMES: Record<NoMercyVariant, VariantTheme> = {
 const DRAFT_PRESETS: Array<{ id: string; label: string; powers: NoMercyPowerId[] }> = [
   {
     id: 'balanced',
-    label: 'Balanced (10)',
-    powers: [...DEFAULT_CUSTOM_DRAFT_POWERS],
+    label: 'Balanced (12)',
+    powers: [
+      'instant_kill',
+      'cluster_grenade',
+      'landmine_trap',
+      'iron_shield',
+      'dodge_evade',
+      'dont_follow',
+      'freeze_all',
+      'wormhole_portal',
+      'pin_swap',
+      'nitro_boost',
+      'lucky_six',
+      'pick_power',
+    ],
   },
   {
     id: 'attack',
-    label: 'Heavy Chaos (6)',
+    label: 'Heavy Chaos (8)',
     powers: [
       'instant_kill',
       'cluster_grenade',
       'knockback_5',
       'lightning_strike',
+      'landmine_trap',
+      'wormhole_portal',
       'nitro_boost',
       'pin_swap',
     ],
   },
   {
     id: 'fortress',
-    label: 'Fortress (6)',
+    label: 'Fortress (8)',
     powers: [
       'iron_shield',
       'dodge_evade',
       'blocker_wall',
       'cleanse_purge',
+      'dont_follow',
       'freeze_all',
       'reverse_turn',
+      'lucky_six',
     ],
   },
   {
     id: 'all',
-    label: 'All 12',
+    label: `All ${ALL_NO_MERCY_POWER_IDS.length}`,
     powers: [...ALL_NO_MERCY_POWER_IDS],
   },
 ];
@@ -233,7 +250,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
   );
 
   const [inspectedPowerId, setInspectedPowerId] = useState<NoMercyPowerId | null>(null);
-  const [classicFilter, setClassicFilter] = useState<'all' | 'attack' | 'defense' | 'control'>('all');
+  const [classicFilter, setClassicFilter] = useState<'all' | 'attack' | 'defense' | 'control' | 'utility'>('all');
   const [rulesDrawerOpen, setRulesDrawerOpen] = useState<boolean>(true);
   const [classicEditMode, setClassicEditMode] = useState(false);
 
@@ -252,11 +269,6 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
 
   const filteredClassicPowers = useMemo(() => {
     if (classicFilter === 'all') return NO_MERCY_POWER_CATALOG;
-    if (classicFilter === 'control') {
-      return NO_MERCY_POWER_CATALOG.filter(
-        (p) => p.category === 'control' || p.category === 'utility'
-      );
-    }
     return NO_MERCY_POWER_CATALOG.filter((p) => p.category === classicFilter);
   }, [classicFilter]);
 
@@ -691,7 +703,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
-                Active Arena Powers ({enabledPowers.length}/12)
+                Active Arena Powers ({enabledPowers.length}/{ALL_NO_MERCY_POWER_IDS.length})
               </div>
               <div className="text-[10px] font-semibold text-[#64748B] truncate">
                 {classicEditMode && isHost
@@ -738,10 +750,11 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
               <div className="flex items-center gap-1 p-0.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
                 {(
                   [
-                    { id: 'all', label: 'All (12)' },
+                    { id: 'all', label: `All (${ALL_NO_MERCY_POWER_IDS.length})` },
                     { id: 'attack', label: 'Attack' },
                     { id: 'defense', label: 'Defense' },
                     { id: 'control', label: 'Control' },
+                    { id: 'utility', label: 'Special' },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -838,7 +851,7 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
               <SlidersHorizontal className="w-4 h-4 text-[#1D4ED8] shrink-0" />
               <div className="min-w-0">
                 <div className="font-display text-xs font-black text-[#111827] leading-tight truncate">
-                  Select Match Powers ({enabledPowers.length}/12 active)
+                  Select Match Powers ({enabledPowers.length}/{ALL_NO_MERCY_POWER_IDS.length} active)
                 </div>
                 <div className="text-[10px] font-semibold text-[#64748B] truncate">
                   {isHost ? 'Tap any power below to toggle live' : 'Host-selected power deck'}

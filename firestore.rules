@@ -178,40 +178,38 @@ service cloud.firestore {
 
     function isValidNoMercyConfig(cfg) {
       return cfg is map &&
+        cfg.size() == 4 &&
         cfg.keys().hasAll(['enabled', 'variant', 'enabledPowers', 'chaseDurationMs']) &&
-        cfg.keys().hasOnly(['enabled', 'variant', 'enabledPowers', 'chaseDurationMs']) &&
         cfg.enabled == true &&
         cfg.variant in ['classic_chaos', 'custom_draft', 'battle_royale', 'chase_leader'] &&
-        cfg.enabledPowers is list && cfg.enabledPowers.size() <= 16 &&
+        cfg.enabledPowers is list && cfg.enabledPowers.size() <= 24 &&
         (cfg.enabledPowers.size() == 0 || (cfg.enabledPowers[0] is string && cfg.enabledPowers[0].size() <= 32)) &&
         cfg.chaseDurationMs is number && cfg.chaseDurationMs >= 180000 && cfg.chaseDurationMs <= 300000;
     }
 
     function isValidNoMercyState(st) {
       return st is map &&
+        st.size() >= 16 && st.size() <= 21 &&
         st.keys().hasOnly([
           'variant', 'turnDirection', 'mysteryTiles', 'walls', 'heldPowers',
           'shields', 'dodges', 'frozenTurns', 'scores', 'lives', 'eliminated',
-          'nitroBonus', 'startedAtMs', 'chaseDurationMs', 'leaderPhaseActive', 'leaderColor', 'lastFx'
+          'nitroBonus', 'startedAtMs', 'chaseDurationMs', 'leaderPhaseActive', 'leaderColor',
+          'lastFx', 'luckySix', 'landmines', 'wormholes', 'trailGuards'
         ]) &&
-        (st.size() == 17 || (!('lastFx' in st) && st.size() == 16)) &&
         st.variant in ['classic_chaos', 'custom_draft', 'battle_royale', 'chase_leader'] &&
         (st.turnDirection == 1 || st.turnDirection == -1) &&
-        st.mysteryTiles is list && st.mysteryTiles.size() <= 10 &&
+        st.mysteryTiles is list && st.mysteryTiles.size() <= 12 &&
         st.walls is list && st.walls.size() <= 8 &&
         st.heldPowers is map && st.heldPowers.size() <= 4 &&
-        st.shields is map && st.shields.size() <= 4 &&
-        st.dodges is map && st.dodges.size() <= 4 &&
-        st.frozenTurns is map && st.frozenTurns.size() <= 4 &&
-        st.scores is map && st.scores.size() <= 4 &&
-        st.lives is map && st.lives.size() <= 4 &&
-        st.eliminated is map && st.eliminated.size() <= 4 &&
-        st.nitroBonus is map && st.nitroBonus.size() <= 4 &&
         st.startedAtMs is number && st.startedAtMs >= 0 &&
         st.chaseDurationMs is number && st.chaseDurationMs >= 180000 && st.chaseDurationMs <= 300000 &&
         st.leaderPhaseActive is bool &&
-        isBoundedString(st.leaderColor, 0, 16) &&
-        (!('lastFx' in st) || (st.lastFx is map && st.lastFx.size() <= 8));
+        st.leaderColor is string && st.leaderColor.size() <= 16 &&
+        (!('lastFx' in st) || (st.lastFx is map && st.lastFx.size() <= 12)) &&
+        (!('luckySix' in st) || (st.luckySix is map && st.luckySix.size() <= 4)) &&
+        (!('landmines' in st) || (st.landmines is list && st.landmines.size() <= 8)) &&
+        (!('wormholes' in st) || (st.wormholes is list && st.wormholes.size() <= 6)) &&
+        (!('trailGuards' in st) || (st.trailGuards is list && st.trailGuards.size() <= 8));
     }
 
     function isValidRoom(data) {
@@ -248,12 +246,148 @@ service cloud.firestore {
         data.consecutiveSixes is number && data.consecutiveSixes >= 0 && data.consecutiveSixes <= 3 &&
         isBoundedString(data.winnerColor, 0, 16) &&
         isBoundedString(data.winnerUid, 0, 128) &&
-        isBoundedString(data.lastActionText, 0, 120) &&
+        isBoundedString(data.lastActionText, 0, 200) &&
         data.turnCount is number && data.turnCount >= 0 && data.turnCount <= 10000 &&
         (!('noMercy' in data) || isValidNoMercyConfig(data.noMercy)) &&
         (!('noMercyState' in data) || isValidNoMercyState(data.noMercyState)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidRoomUpdate(inc, cur, changed) {
+      return inc.size() >= 21 && inc.size() <= 23 &&
+        inc.hostUid == cur.hostUid &&
+        inc.roomCode == cur.roomCode &&
+        inc.createdAt == cur.createdAt &&
+        inc.updatedAt == request.time &&
+        inc.status in ['waiting', 'playing', 'finished'] &&
+        inc.openPublic is bool &&
+        inc.openPublic == (inc.visibility == 'public' && inc.status == 'waiting') &&
+        inc.playerUids is list && inc.playerUids.size() >= 1 && inc.playerUids.size() <= 4 &&
+        inc.seats is list && inc.seats.size() >= 1 && inc.seats.size() <= 4 &&
+        inc.seats[0] is map &&
+        inc.tokens is map &&
+        inc.turnIndex is number && inc.turnIndex >= 0 && inc.turnIndex <= 3 &&
+        inc.diceValue is number && inc.diceValue >= 0 && inc.diceValue <= 6 &&
+        inc.turnPhase in ['roll', 'move'] &&
+        inc.consecutiveSixes is number && inc.consecutiveSixes >= 0 && inc.consecutiveSixes <= 3 &&
+        inc.winnerColor is string && inc.winnerColor.size() <= 16 &&
+        inc.winnerUid is string && inc.winnerUid.size() <= 128 &&
+        inc.lastActionText is string && inc.lastActionText.size() <= 200 &&
+        inc.turnCount is number && inc.turnCount >= 0 && inc.turnCount <= 10000 &&
+        (!('noMercy' in changed) || !('noMercy' in inc) || isValidNoMercyConfig(inc.noMercy)) &&
+        (!('noMercyState' in changed) || !('noMercyState' in inc) || isValidNoMercyState(inc.noMercyState));
+    }
+
+    function canUpdateRoom(roomId) {
+      let inc = request.resource.data;
+      let cur = resource.data;
+      let changed = inc.diff(cur).affectedKeys();
+      return isVerified() &&
+        isValidId(roomId) &&
+        cur.status != 'finished' &&
+        isValidRoomUpdate(inc, cur, changed) &&
+        (
+          // Action 4: Active room member plays a turn (roll dice / move token / auto-play takeover / finish game)
+          (
+            cur.status == 'playing' &&
+            inc.status in ['playing', 'finished'] &&
+            inc.turnCount >= cur.turnCount &&
+            request.auth.uid in cur.playerUids &&
+            inc.playerUids == cur.playerUids &&
+            inc.seats.size() == cur.seats.size() &&
+            changed.hasOnly([
+              'seats', 'tokens', 'turnIndex', 'diceValue', 'turnPhase', 'consecutiveSixes',
+              'status', 'winnerColor', 'winnerUid', 'lastActionText', 'turnCount', 'noMercyState', 'updatedAt'
+            ])
+          ) ||
+          // Action 3: Host starts the match (optionally filling bot seats)
+          (
+            cur.status == 'waiting' &&
+            cur.hostUid == request.auth.uid &&
+            inc.status == 'playing' &&
+            inc.openPublic == false &&
+            changed.hasOnly([
+              'status', 'openPublic', 'seats', 'tokens', 'turnIndex', 'diceValue',
+              'turnPhase', 'lastActionText', 'noMercyState', 'updatedAt'
+            ])
+          ) ||
+          // Action 3b: Host pre-fills bots or updates No Mercy crate/draft power pool while waiting
+          (
+            cur.status == 'waiting' &&
+            cur.hostUid == request.auth.uid &&
+            inc.status == 'waiting' &&
+            inc.playerUids == cur.playerUids &&
+            inc.seats.size() >= cur.playerUids.size() &&
+            inc.seats.size() <= cur.maxPlayers &&
+            changed.hasOnly([
+              'seats', 'noMercy', 'lastActionText', 'updatedAt'
+            ])
+          ) ||
+          // Action 3c: Seated waiting-room member equips an ad-earned starter power-up on their seat
+          (
+            cur.status == 'waiting' &&
+            inc.status == 'waiting' &&
+            request.auth.uid in cur.playerUids &&
+            inc.playerUids == cur.playerUids &&
+            inc.seats.size() == cur.seats.size() &&
+            changed.hasOnly([
+              'seats', 'updatedAt'
+            ])
+          ) ||
+          // Action 6: Active room member updates seat presence, away/rejoin, or auto-play status during match
+          (
+            cur.status == 'playing' &&
+            inc.status == 'playing' &&
+            request.auth.uid in cur.playerUids &&
+            inc.playerUids == cur.playerUids &&
+            inc.seats.size() == cur.seats.size() &&
+            changed.hasOnly([
+              'seats', 'lastActionText', 'updatedAt'
+            ])
+          ) ||
+          // Action 1: Player joins an open waiting room
+          (
+            cur.status == 'waiting' &&
+            !(request.auth.uid in cur.playerUids) &&
+            request.auth.uid in inc.playerUids &&
+            inc.playerUids.hasAll(cur.playerUids) &&
+            inc.playerUids.size() == cur.playerUids.size() + 1 &&
+            inc.playerUids.size() <= cur.maxPlayers &&
+            inc.seats.size() <= cur.maxPlayers &&
+            changed.hasOnly([
+              'playerUids', 'seats', 'lastActionText', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Non-host player leaves a waiting room
+          (
+            cur.status == 'waiting' &&
+            request.auth.uid != cur.hostUid &&
+            request.auth.uid in cur.playerUids &&
+            !(request.auth.uid in inc.playerUids) &&
+            cur.playerUids.hasAll(inc.playerUids) &&
+            inc.playerUids.size() == cur.playerUids.size() - 1 &&
+            changed.hasOnly([
+              'playerUids', 'seats', 'lastActionText', 'updatedAt'
+            ])
+          ) ||
+          // Action 5: Host refreshes waiting-room heartbeat timestamp while actively waiting
+          (
+            cur.status == 'waiting' &&
+            cur.hostUid == request.auth.uid &&
+            changed.hasOnly(['updatedAt'])
+          ) ||
+          // Action 7: Verified Super Admin QA room moderation
+          (
+            isSuperAdmin() &&
+            inc.keys().hasOnly([
+              'roomCode', 'hostUid', 'visibility', 'mode', 'maxPlayers', 'entryStake',
+              'status', 'openPublic', 'playerUids', 'seats', 'tokens', 'turnIndex', 'diceValue',
+              'turnPhase', 'consecutiveSixes', 'winnerColor', 'winnerUid',
+              'lastActionText', 'turnCount', 'noMercy', 'noMercyState', 'createdAt', 'updatedAt'
+            ])
+          )
+        );
     }
 
     function isValidChatMessage(data, roomId) {
@@ -563,111 +697,15 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isVerified() &&
-        isValidId(roomId) &&
-        isValidRoom(incoming()) &&
-        existing().status != 'finished' &&
-        incoming().hostUid == existing().hostUid &&
-        incoming().roomCode == existing().roomCode &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          // Action 4: Active room member plays a turn (roll dice / move token / auto-play takeover / finish game)
-          (
-            existing().status == 'playing' &&
-            incoming().status in ['playing', 'finished'] &&
-            incoming().turnCount >= existing().turnCount &&
-            request.auth.uid in existing().playerUids &&
-            incoming().playerUids == existing().playerUids &&
-            incoming().seats.size() == existing().seats.size() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'seats', 'tokens', 'turnIndex', 'diceValue', 'turnPhase', 'consecutiveSixes',
-              'status', 'winnerColor', 'winnerUid', 'lastActionText', 'turnCount', 'noMercyState', 'updatedAt'
-            ])
-          ) ||
-          // Action 3: Host starts the match (optionally filling bot seats)
-          (
-            existing().status == 'waiting' &&
-            existing().hostUid == request.auth.uid &&
-            incoming().status == 'playing' &&
-            incoming().openPublic == false &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'openPublic', 'seats', 'tokens', 'turnIndex', 'diceValue',
-              'turnPhase', 'lastActionText', 'noMercyState', 'updatedAt'
-            ])
-          ) ||
-          // Action 3b: Host pre-fills bots or updates No Mercy crate/draft power pool while waiting
-          (
-            existing().status == 'waiting' &&
-            existing().hostUid == request.auth.uid &&
-            incoming().status == 'waiting' &&
-            incoming().playerUids == existing().playerUids &&
-            incoming().seats.size() >= existing().playerUids.size() &&
-            incoming().seats.size() <= existing().maxPlayers &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'seats', 'noMercy', 'lastActionText', 'updatedAt'
-            ])
-          ) ||
-          // Action 3c: Seated waiting-room member equips an ad-earned starter power-up on their seat
-          (
-            existing().status == 'waiting' &&
-            incoming().status == 'waiting' &&
-            request.auth.uid in existing().playerUids &&
-            incoming().playerUids == existing().playerUids &&
-            incoming().seats.size() == existing().seats.size() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'seats', 'updatedAt'
-            ])
-          ) ||
-          // Action 6: Active room member updates seat presence, away/rejoin, or auto-play status during match
-          (
-            existing().status == 'playing' &&
-            incoming().status == 'playing' &&
-            request.auth.uid in existing().playerUids &&
-            incoming().playerUids == existing().playerUids &&
-            incoming().seats.size() == existing().seats.size() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'seats', 'lastActionText', 'updatedAt'
-            ])
-          ) ||
-          // Action 1: Player joins an open waiting room
-          (
-            existing().status == 'waiting' &&
-            !(request.auth.uid in existing().playerUids) &&
-            request.auth.uid in incoming().playerUids &&
-            incoming().playerUids.hasAll(existing().playerUids) &&
-            incoming().playerUids.size() == existing().playerUids.size() + 1 &&
-            incoming().playerUids.size() <= existing().maxPlayers &&
-            incoming().seats.size() <= existing().maxPlayers &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'playerUids', 'seats', 'lastActionText', 'updatedAt'
-            ])
-          ) ||
-          // Action 2: Non-host player leaves a waiting room
-          (
-            existing().status == 'waiting' &&
-            request.auth.uid != existing().hostUid &&
-            request.auth.uid in existing().playerUids &&
-            !(request.auth.uid in incoming().playerUids) &&
-            existing().playerUids.hasAll(incoming().playerUids) &&
-            incoming().playerUids.size() == existing().playerUids.size() - 1 &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'playerUids', 'seats', 'lastActionText', 'updatedAt'
-            ])
-          ) ||
-          // Action 5: Host refreshes waiting-room heartbeat timestamp while actively waiting
-          (
-            existing().status == 'waiting' &&
-            existing().hostUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt'])
-          ) ||
-          // Action 7: Verified Super Admin QA room moderation
-          isSuperAdmin()
-        );
+      allow update: if canUpdateRoom(roomId);
 
       allow delete: if isVerified() &&
         isValidId(roomId) &&
-        ((existing().hostUid == request.auth.uid && existing().status == 'waiting') || isSuperAdmin());
+        (
+          (existing().hostUid == request.auth.uid && existing().status == 'waiting') ||
+          (existing().playerUids.size() == 1 && request.auth.uid in existing().playerUids) ||
+          isSuperAdmin()
+        );
 
       // =======================================================================
       // 3b. Room Live Chat Subcollection (/rooms/{roomId}/messages/{messageId})
@@ -680,6 +718,7 @@ service cloud.firestore {
 
         allow list: if isSignedIn() &&
           isValidId(roomId) &&
+          isRoomMember(roomId) &&
           (resource.data.visibility == 'public' || request.auth.uid in resource.data.participantUids);
 
         allow create: if isVerified() &&
@@ -687,7 +726,8 @@ service cloud.firestore {
           isValidId(messageId) &&
           isValidChatMessage(incoming(), roomId) &&
           incoming().createdAt == request.time &&
-          isRoomMember(roomId);
+          isRoomMember(roomId) &&
+          incoming().visibility == get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility;
 
         allow update: if false;
         allow delete: if false;

@@ -3,13 +3,22 @@ import path from 'node:path';
 
 const target = (process.argv[2] || 'all').toLowerCase();
 
-const ANDROID_APP_ID =
-  (process.env.ADMOB_ANDROID_APP_ID || '').trim() ||
-  'ca-app-pub-3940256099942544~3347511713';
+const ADMOB_APP_ID_RE = /^ca-app-pub-\d{10,20}~\d{6,16}$/;
+const RAW_ANDROID_APP_ID = (process.env.ADMOB_ANDROID_APP_ID || '').trim();
+const ANDROID_APP_ID = ADMOB_APP_ID_RE.test(RAW_ANDROID_APP_ID)
+  ? RAW_ANDROID_APP_ID
+  : 'ca-app-pub-3940256099942544~3347511713';
+if (RAW_ANDROID_APP_ID && !ADMOB_APP_ID_RE.test(RAW_ANDROID_APP_ID)) {
+  console.warn('WARNING: Ignoring malformed ADMOB_ANDROID_APP_ID; falling back to Google test App ID.');
+}
 
-const IOS_APP_ID =
-  (process.env.ADMOB_IOS_APP_ID || '').trim() ||
-  'ca-app-pub-3940256099942544~1458002511';
+const RAW_IOS_APP_ID = (process.env.ADMOB_IOS_APP_ID || '').trim();
+const IOS_APP_ID = ADMOB_APP_ID_RE.test(RAW_IOS_APP_ID)
+  ? RAW_IOS_APP_ID
+  : 'ca-app-pub-3940256099942544~1458002511';
+if (RAW_IOS_APP_ID && !ADMOB_APP_ID_RE.test(RAW_IOS_APP_ID)) {
+  console.warn('WARNING: Ignoring malformed ADMOB_IOS_APP_ID; falling back to Google test App ID.');
+}
 
 function readFirebaseAppletConfig() {
   try {
@@ -503,7 +512,10 @@ function configureAndroid() {
   }
 
   // Inject Android App Links (HTTPS) + Custom URI Scheme (ludocrown://) intent filters on MainActivity
-  const deepLinkHost = (process.env.DEEP_LINK_HOST || 'gen-lang-client-0829075952.web.app').trim();
+  const rawDeepLinkHost = (process.env.DEEP_LINK_HOST || '').trim().toLowerCase();
+  const deepLinkHost = /^[a-z0-9.-]+$/.test(rawDeepLinkHost) && rawDeepLinkHost.includes('.')
+    ? rawDeepLinkHost
+    : 'gen-lang-client-0829075952.web.app';
   if (!xml.includes('android:scheme="ludocrown"')) {
     const deepLinkFilters = `
             <intent-filter android:autoVerify="true">

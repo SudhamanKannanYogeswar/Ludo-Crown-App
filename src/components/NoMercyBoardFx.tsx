@@ -12,8 +12,13 @@ const POWER_CATEGORY_COLORS: Record<string, { bg: string; glow: string }> = {
 
 const REEL_CYCLE_IDS: NoMercyPowerId[] = [
   'instant_kill',
+  'lucky_six',
   'iron_shield',
+  'wormhole_portal',
+  'landmine_trap',
+  'dont_follow',
   'freeze_all',
+  'pick_power',
   'nitro_boost',
   'cluster_grenade',
   'pin_swap',
@@ -810,6 +815,264 @@ function drawBrickWall(ctx: CanvasRenderingContext2D, palette: HousePalette, sca
   ctx.restore();
 }
 
+function drawLuckySixDie(ctx: CanvasRenderingContext2D, scale = 1, glowPhase = 0) {
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  // Outer radiant gold bevel
+  drawRoundedRectPath(ctx, -20, -20, 40, 40, 9);
+  const grad = ctx.createLinearGradient(-20, -20, 20, 20);
+  grad.addColorStop(0, '#FFFBEB');
+  grad.addColorStop(0.32, '#FDE047');
+  grad.addColorStop(0.75, '#F59E0B');
+  grad.addColorStop(1, '#B45309');
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  // Inner bright face
+  drawRoundedRectPath(ctx, -15, -15, 30, 30, 6);
+  ctx.fillStyle = '#FEF9C3';
+  ctx.fill();
+  ctx.strokeStyle = '#D97706';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // 6 bold crimson-gold casino pips
+  const pips: Array<[number, number]> = [
+    [-8, -9],
+    [8, -9],
+    [-8, 0],
+    [8, 0],
+    [-8, 9],
+    [8, 9],
+  ];
+  pips.forEach(([px, py]) => {
+    ctx.beginPath();
+    ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#B91C1C';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(px - 0.8, py - 0.8, 1.1, 0, Math.PI * 2);
+    ctx.fillStyle = '#FCA5A5';
+    ctx.fill();
+  });
+
+  // Animated diagonal golden sheen sweep
+  const sweep = ((glowPhase * 1.8) % 1.4) - 0.2;
+  ctx.save();
+  drawRoundedRectPath(ctx, -18, -18, 36, 36, 8);
+  ctx.clip();
+  ctx.globalAlpha = 0.45;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.translate(-28 + sweep * 64, 0);
+  ctx.rotate(0.45);
+  ctx.fillRect(-5, -30, 10, 60);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawLandmineDisc(
+  ctx: CanvasRenderingContext2D,
+  palette: HousePalette,
+  pulsePhase = 0,
+  scale = 1
+) {
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  // 6 perimeter pressure prongs
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 4.6;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 10, Math.sin(a) * 10);
+    ctx.lineTo(Math.cos(a) * 19, Math.sin(a) * 19);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 2.4;
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 11, Math.sin(a) * 11);
+    ctx.lineTo(Math.cos(a) * 18.5, Math.sin(a) * 18.5);
+    ctx.stroke();
+  }
+
+  // Heavy metallic casing
+  ctx.beginPath();
+  ctx.arc(0, 0, 15, 0, Math.PI * 2);
+  ctx.fillStyle = '#1E293B';
+  ctx.fill();
+  ctx.strokeStyle = palette.primary;
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  // Inner armor ring
+  ctx.beginPath();
+  ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#334155';
+  ctx.fill();
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Pulsing red proximity sensor LED dome
+  const blink = 0.65 + 0.35 * Math.sin(pulsePhase * 18);
+  ctx.beginPath();
+  ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+  ctx.fillStyle = blink > 0.72 ? '#FF2A55' : '#EF4444';
+  ctx.fill();
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(-1.6, -1.6, 1.8, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawCosmicWormhole(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  rot: number,
+  primaryColor: string,
+  accentColor: string,
+  alpha: number
+) {
+  if (alpha <= 0.01 || r <= 1) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = alpha;
+
+  // Gravitational outer aura
+  const halo = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.45);
+  halo.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
+  halo.addColorStop(0.55, primaryColor);
+  halo.addColorStop(0.82, accentColor);
+  halo.addColorStop(1, 'rgba(139, 92, 246, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 1.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer counter-rotating spiral arms
+  ctx.save();
+  ctx.rotate(rot);
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 3.2;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 4; i++) {
+    const baseA = (Math.PI / 2) * i;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.92, baseA, baseA + 0.95);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Inner fast-spinning spiral ring
+  ctx.save();
+  ctx.rotate(-rot * 1.65);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2.4;
+  ctx.setLineDash([7, 5]);
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.64, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Deep singularity core + rim highlight
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.42, 0, Math.PI * 2);
+  ctx.fillStyle = '#090D1F';
+  ctx.fill();
+  ctx.strokeStyle = '#E9D5FF';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawFlameTrailBarrier(ctx: CanvasRenderingContext2D, phase = 0, scale = 1) {
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  // Outer emerald plasma blaze
+  ctx.beginPath();
+  ctx.moveTo(0, -19);
+  ctx.bezierCurveTo(14, -8, 16, 7, 0, 18);
+  ctx.bezierCurveTo(-16, 7, -14, -8, 0, -19);
+  ctx.closePath();
+  ctx.fillStyle = '#10B981';
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  // Inner cyan-white core
+  const shimmer = 1 + Math.sin(phase * 16) * 0.08;
+  ctx.scale(shimmer, shimmer);
+  ctx.beginPath();
+  ctx.moveTo(0, -10);
+  ctx.bezierCurveTo(7, -2, 8, 7, 0, 12);
+  ctx.bezierCurveTo(-8, 7, -7, -2, 0, -10);
+  ctx.closePath();
+  ctx.fillStyle = '#A7F3D0';
+  ctx.fill();
+
+  // Prohibition bar across center
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2.8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-7, 2);
+  ctx.lineTo(7, 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPowerVaultCards(ctx: CanvasRenderingContext2D, phase = 0, scale = 1) {
+  ctx.save();
+  ctx.scale(scale, scale);
+  const cards = [
+    { angle: -0.34, dx: -8, dy: 2, fill: '#38BDF8' },
+    { angle: 0.34, dx: 8, dy: 2, fill: '#A855F7' },
+    { angle: 0, dx: 0, dy: -2, fill: '#F43F5E' },
+  ];
+  cards.forEach((c) => {
+    ctx.save();
+    ctx.translate(c.dx, c.dy);
+    ctx.rotate(c.angle + Math.sin(phase * 10) * 0.05);
+    drawRoundedRectPath(ctx, -9, -13, 18, 26, 4);
+    ctx.fillStyle = c.fill;
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.2;
+    drawRoundedRectPath(ctx, -6.5, -10.5, 13, 21, 2.5);
+    ctx.stroke();
+    ctx.restore();
+  });
+  drawStarPolygon(ctx, 0, -2, 6.5, 3, 4, phase * 4);
+  ctx.fillStyle = '#FEF08A';
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawTargetReticle(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, rot: number, color: string, alpha: number) {
   if (alpha <= 0.01) return;
   ctx.save();
@@ -963,6 +1226,23 @@ function drawHousePowerEmblem(
       ctx.fillStyle = '#FEF08A';
       ctx.fill();
       break;
+    case 'lucky_six':
+      drawLuckySixDie(ctx, 0.72, t);
+      break;
+    case 'dont_follow':
+      drawFlameTrailBarrier(ctx, t, 0.92);
+      break;
+    case 'landmine_trap':
+    case 'landmine_detonate':
+      drawLandmineDisc(ctx, palette, t, 0.88);
+      break;
+    case 'wormhole_portal':
+    case 'wormhole_warp':
+      drawCosmicWormhole(ctx, 0, 0, 15, t * 5, '#8B5CF6', '#22D3EE', 1);
+      break;
+    case 'pick_power':
+      drawPowerVaultCards(ctx, t, 0.96);
+      break;
     default:
       drawStarPolygon(ctx, 0, 0, 16, 7, 5, t * 3);
       ctx.fillStyle = '#FEF08A';
@@ -1074,7 +1354,22 @@ function drawAcquiredPowerMedallion(
 }
 
 export function getNoMercyFxDurationMs(fx: NoMercyFxEvent): number {
-  if (fx.powerId === 'mystery_pickup') return 1750;
+  if (
+    fx.powerId === 'mystery_pickup' ||
+    fx.powerId === 'landmine_detonate' ||
+    fx.powerId === 'wormhole_portal' ||
+    fx.powerId === 'wormhole_warp' ||
+    fx.powerId === 'pick_power'
+  ) {
+    return 1800;
+  }
+  if (
+    fx.powerId === 'lucky_six' ||
+    fx.powerId === 'dont_follow' ||
+    fx.powerId === 'landmine_trap'
+  ) {
+    return 1650;
+  }
   if (
     fx.powerId === 'iron_shield' ||
     fx.powerId === 'dodge_evade' ||
@@ -1138,7 +1433,9 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
       fx.powerId === 'iron_shield' ||
       fx.powerId === 'dodge_evade' ||
       fx.powerId === 'cleanse_purge' ||
-      fx.powerId === 'nitro_boost';
+      fx.powerId === 'nitro_boost' ||
+      fx.powerId === 'lucky_six' ||
+      fx.powerId === 'pick_power';
 
     const isRangedCast =
       fx.powerId === 'instant_kill' ||
@@ -1149,6 +1446,9 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
       fx.powerId === 'freeze_all' ||
       fx.powerId === 'reverse_turn' ||
       fx.powerId === 'pin_swap' ||
+      fx.powerId === 'dont_follow' ||
+      fx.powerId === 'landmine_trap' ||
+      fx.powerId === 'wormhole_portal' ||
       fx.powerId === 'defense_block';
 
     const particles: Particle[] = [];
@@ -1286,10 +1586,22 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
       if (fx.powerId === 'instant_kill' && anchorTrack) {
         const ctrl = getArcControl(actorYard, anchorTrack, 95);
 
-        // Locking targeting crosshair on victim tile BEFORE rocket arrives
+        // Locking targeting crosshair + orbital sightline beam on victim tile BEFORE rocket arrives
         if (t < 0.6) {
           const lockAlpha = clamp01(t / 0.15) * clamp01((0.6 - t) / 0.12);
           const lockR = 32 - easeOutCubic(clamp01(t / 0.45)) * 10;
+          ctx.save();
+          ctx.globalAlpha = lockAlpha * 0.55;
+          const beamGrad = ctx.createLinearGradient(anchorTrack[0], 0, anchorTrack[0], anchorTrack[1]);
+          beamGrad.addColorStop(0, 'rgba(244,63,94,0)');
+          beamGrad.addColorStop(1, actorPalette.primary);
+          ctx.strokeStyle = beamGrad;
+          ctx.lineWidth = 4 + Math.sin(t * 42) * 1.5;
+          ctx.beginPath();
+          ctx.moveTo(anchorTrack[0], 0);
+          ctx.lineTo(anchorTrack[0], anchorTrack[1]);
+          ctx.stroke();
+          ctx.restore();
           drawTargetReticle(ctx, anchorTrack[0], anchorTrack[1], lockR, t * 5.2, actorPalette.primary, lockAlpha);
         }
 
@@ -1314,35 +1626,53 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
           ctx.restore();
         }
 
-        // Impact Explosion
+        // Impact Explosion (upgraded with blinding flash core, shards, & dual shockwaves)
         if (impactT > 0) {
           if (!impacted) {
             impacted = true;
-            spawnBurst(anchorTrack[0], anchorTrack[1], 28, [actorPalette.primary, '#FACC15', '#FFFFFF', '#F97316'], 'spark', 80, 260, 4, 9, 680);
-            spawnBurst(anchorTrack[0], anchorTrack[1], 10, [actorPalette.bright, '#FEF08A'], 'smoke', 35, 110, 10, 18, 620);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 32, [actorPalette.primary, '#FACC15', '#FFFFFF', '#F97316'], 'spark', 85, 280, 4, 9.5, 700);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 12, [actorPalette.bright, '#FEF08A'], 'smoke', 35, 115, 10, 18, 640);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 10, ['#FEF08A', actorPalette.primary, '#FFFFFF'], 'shard', 95, 220, 5, 9, 580, 180);
           }
           const boomFade = clamp01((1 - impactT) / 0.42);
-          const ringR = 14 + easeOutCubic(impactT) * 64;
+          const ringR = 14 + easeOutCubic(impactT) * 68;
           ctx.save();
-          ctx.globalAlpha = (1 - impactT) * 0.9;
+          // Brief white-hot flash disk
+          if (impactT < 0.24) {
+            const flashAlpha = 1 - impactT / 0.24;
+            ctx.globalAlpha = flashAlpha * 0.85;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(anchorTrack[0], anchorTrack[1], 16 + impactT * 120, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          // Dual concentric shockwaves
+          ctx.globalAlpha = (1 - impactT) * 0.92;
           ctx.strokeStyle = actorPalette.primary;
           ctx.lineWidth = (1 - impactT) * 9 + 2;
           ctx.beginPath();
           ctx.arc(anchorTrack[0], anchorTrack[1], ringR, 0, Math.PI * 2);
           ctx.stroke();
 
+          ctx.globalAlpha = (1 - impactT) * 0.7;
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = (1 - impactT) * 5 + 1;
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], ringR * 0.68, 0, Math.PI * 2);
+          ctx.stroke();
+
           ctx.translate(anchorTrack[0], anchorTrack[1]);
           const starScale = easeOutBack(clamp01(impactT / 0.28)) * (1 - impactT * 0.22);
           ctx.scale(starScale, starScale);
           ctx.globalAlpha = boomFade;
-          drawStarPolygon(ctx, 0, 0, 40, 18, 10, impactT * 1.4);
+          drawStarPolygon(ctx, 0, 0, 42, 19, 10, impactT * 1.4);
           ctx.fillStyle = actorPalette.primary;
           ctx.fill();
           ctx.strokeStyle = '#111827';
           ctx.lineWidth = 3.4;
           ctx.stroke();
 
-          drawStarPolygon(ctx, 0, 0, 24, 11, 10, -impactT * 1.1);
+          drawStarPolygon(ctx, 0, 0, 25, 11, 10, -impactT * 1.1);
           ctx.fillStyle = '#FEF08A';
           ctx.fill();
           ctx.restore();
@@ -1404,21 +1734,29 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
         if (impactT > 0) {
           if (!impacted) {
             impacted = true;
-            spawnBurst(anchorTrack[0], anchorTrack[1], 32, ['#F97316', '#FACC15', actorPalette.primary, '#FFFFFF'], 'spark', 90, 280, 4, 10, 700);
-            spawnBurst(anchorTrack[0], anchorTrack[1], 12, ['#FB923C', '#FEF08A'], 'smoke', 40, 140, 12, 22, 650);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 36, ['#F97316', '#FACC15', actorPalette.primary, '#FFFFFF'], 'spark', 95, 290, 4, 10, 720);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 14, ['#FB923C', '#FEF08A'], 'smoke', 40, 145, 12, 22, 660);
+            spawnBurst(anchorTrack[0], anchorTrack[1], 12, ['#F97316', '#FDE047', '#334155'], 'shard', 90, 240, 5, 10, 620, 210);
             targetPts.slice(1).forEach(([px, py]) => {
-              spawnBurst(px, py, 10, [actorPalette.primary, '#FACC15', '#FFFFFF'], 'spark', 45, 130, 3.5, 7, 520);
+              spawnBurst(px, py, 12, [actorPalette.primary, '#FACC15', '#FFFFFF'], 'spark', 45, 140, 3.5, 7, 540);
             });
           }
 
           const fade = clamp01((1 - impactT) / 0.42);
-          // Outer blast radius ring
+          // Dual blast radius rings
           ctx.save();
-          ctx.globalAlpha = (1 - impactT) * 0.85;
+          ctx.globalAlpha = (1 - impactT) * 0.88;
           ctx.strokeStyle = actorPalette.primary;
           ctx.lineWidth = (1 - impactT) * 10 + 2;
           ctx.beginPath();
-          ctx.arc(anchorTrack[0], anchorTrack[1], 18 + easeOutCubic(impactT) * 70, 0, Math.PI * 2);
+          ctx.arc(anchorTrack[0], anchorTrack[1], 18 + easeOutCubic(impactT) * 74, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.globalAlpha = (1 - impactT) * 0.72;
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = (1 - impactT) * 5 + 1.5;
+          ctx.beginPath();
+          ctx.arc(anchorTrack[0], anchorTrack[1], 10 + easeOutCubic(impactT) * 52, 0, Math.PI * 2);
           ctx.stroke();
 
           // Secondary tile blasts
@@ -1536,6 +1874,20 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
               8,
               boltFlicker,
               16
+            );
+            // Branching side forks for higher voltage realism
+            drawJaggedLightning(
+              ctx,
+              tx,
+              cloudY + (ty - cloudY) * 0.48,
+              tx + (idx % 2 === 0 ? 28 : -28),
+              ty - 8,
+              flickerSeed + 173 + idx * 19,
+              '#38BDF8',
+              '#FFFFFF',
+              3.5,
+              boltFlicker * 0.72,
+              10
             );
 
             // Expanding impact shockwave in caster's color
@@ -1887,9 +2239,14 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
           drawEnergyRibbon(ctx, p1, arcA, p2, Math.max(0, swapProg - 0.45), swapProg, actorPalette, swapFade, '#FFFFFF', 0.9);
           drawEnergyRibbon(ctx, p2, arcB, p1, Math.max(0, swapProg - 0.45), swapProg, targetPalette, swapFade, '#FFFFFF', 0.9);
 
-          // Two glowing cross-flying swap orbs
+          // Two glowing cross-flying swap orbs with live stardust trails
           const orbA = evalQuad(p1, arcA, p2, swapProg);
           const orbB = evalQuad(p2, arcB, p1, swapProg);
+          if (nowMs - lastTrailEmit > 26 && swapProg < 0.96) {
+            lastTrailEmit = nowMs;
+            spawnTrail(orbA[0], orbA[1], actorPalette.bright, 'star', 5.5);
+            spawnTrail(orbB[0], orbB[1], targetPalette.bright, 'star', 5.5);
+          }
           [
             { pos: orbA, pal: actorPalette },
             { pos: orbB, pal: targetPalette },
@@ -1897,7 +2254,7 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
             ctx.save();
             ctx.globalAlpha = swapFade;
             ctx.beginPath();
-            ctx.arc(pos[0], pos[1], 13, 0, Math.PI * 2);
+            ctx.arc(pos[0], pos[1], 13.5, 0, Math.PI * 2);
             ctx.fillStyle = pal.primary;
             ctx.fill();
             ctx.strokeStyle = '#FFFFFF';
@@ -2400,6 +2757,578 @@ export const NoMercyBoardFx = React.memo(function NoMercyBoardFx({ fx }: NoMercy
         ctx.fillStyle = '#F59E0B';
         ctx.fill();
         ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2M. LUCKY 6 — Radiant Golden 6-Die Slams into Caster's House with Twin Orbital Gold Rings!
+      if (fx.powerId === 'lucky_six') {
+        const fade = clamp01((1 - t) / 0.28);
+        if (!impacted && t >= 0.24) {
+          impacted = true;
+          spawnBurst(
+            actorYard[0],
+            actorYard[1],
+            32,
+            ['#FEF08A', '#FACC15', '#F59E0B', '#FFFFFF'],
+            'star',
+            70,
+            235,
+            5,
+            10.5,
+            760
+          );
+        }
+        if (nowMs - lastTrailEmit > 30 && t < 0.76) {
+          lastTrailEmit = nowMs;
+          spawnTrail(
+            actorYard[0] + (Math.random() - 0.5) * 95,
+            actorYard[1] + (Math.random() - 0.5) * 95,
+            '#FEF08A',
+            'star',
+            5.5
+          );
+        }
+
+        ctx.save();
+        ctx.translate(actorYard[0], actorYard[1]);
+        ctx.globalAlpha = fade;
+
+        // Spinning golden sunburst halo
+        ctx.save();
+        ctx.rotate(t * 2.6);
+        drawStarPolygon(ctx, 0, 0, 74 * easeOutCubic(clamp01(t / 0.32)), 36, 12, 0);
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+        ctx.fill();
+        ctx.restore();
+
+        // Twin tilted golden orbital energy rings
+        for (let rIdx = 0; rIdx < 2; rIdx++) {
+          ctx.save();
+          ctx.rotate(rIdx === 0 ? 0.42 + t * 1.4 : -0.42 - t * 1.4);
+          ctx.scale(1, 0.42);
+          ctx.strokeStyle = rIdx === 0 ? '#FACC15' : '#FEF08A';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.arc(0, 0, 62 + easeOutCubic(t) * 28, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Expanding shockwaves on slam
+        if (t >= 0.24) {
+          const slamT = clamp01((t - 0.24) / 0.76);
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = (1 - slamT) * 7 + 1.5;
+          ctx.globalAlpha = (1 - slamT) * 0.9;
+          ctx.beginPath();
+          ctx.arc(0, 0, 24 + easeOutCubic(slamT) * 92, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // 3D Golden Lucky-6 Die dropping in & bouncing
+        const dropT = clamp01(t / 0.28);
+        const dropY = (1 - easeOutCubic(dropT)) * -76;
+        const spinDie = (1 - easeOutCubic(dropT)) * Math.PI * 2.2;
+        const bounceScale =
+          t < 0.28
+            ? 0.8 + dropT * 0.75
+            : 1.48 + Math.sin(clamp01((t - 0.28) / 0.22) * Math.PI) * 0.22;
+        ctx.save();
+        ctx.globalAlpha = fade;
+        ctx.translate(0, dropY);
+        ctx.rotate(spinDie);
+        drawLuckySixDie(ctx, bounceScale, t);
+        ctx.restore();
+
+        ctx.restore();
+      }
+
+      // 2N. DON'T FOLLOW — Emerald Plasma Lance from House -> Pin Ignites Swirling Barrier Trail!
+      if (fx.powerId === 'dont_follow' && anchorTrack) {
+        const ctrl = getArcControl(actorYard, anchorTrack, 72);
+        const emeraldPalette: HousePalette = {
+          primary: '#10B981',
+          bright: '#6EE7B7',
+          deep: '#065F46',
+          rgb: '16, 185, 129',
+        };
+
+        if (flightT > 0 && t < 0.56) {
+          const head = evalQuad(actorYard, ctrl, anchorTrack, easedFlight);
+          drawEnergyRibbon(
+            ctx,
+            actorYard,
+            ctrl,
+            anchorTrack,
+            Math.max(0, easedFlight - 0.45),
+            easedFlight,
+            emeraldPalette,
+            0.96,
+            '#ECFDF5',
+            1.05
+          );
+          if (nowMs - lastTrailEmit > 22) {
+            lastTrailEmit = nowMs;
+            spawnTrail(head[0], head[1], '#34D399', 'spark', 5);
+            spawnTrail(head[0], head[1], '#A7F3D0', 'star', 5.5);
+          }
+          ctx.save();
+          ctx.translate(head[0], head[1]);
+          drawFlameTrailBarrier(ctx, t, 0.95);
+          ctx.restore();
+        }
+
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(
+              anchorTrack[0],
+              anchorTrack[1],
+              26,
+              ['#10B981', '#34D399', '#A7F3D0', '#FEF08A', '#FFFFFF'],
+              'spark',
+              60,
+              210,
+              4,
+              8.5,
+              680
+            );
+          }
+          const fade = clamp01((1 - impactT) / 0.36);
+          ctx.save();
+          ctx.translate(anchorTrack[0], anchorTrack[1]);
+
+          // Expanding blazing emerald hazard ring
+          ctx.globalAlpha = (1 - impactT) * 0.92;
+          ctx.strokeStyle = '#10B981';
+          ctx.lineWidth = (1 - impactT) * 8 + 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, 14 + easeOutCubic(impactT) * 52, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Orbiting emerald plasma barrier shields around guarded pin
+          ctx.globalAlpha = fade;
+          for (let i = 0; i < 4; i++) {
+            const a = impactT * 5.2 + (Math.PI / 2) * i;
+            const ox = Math.cos(a) * 28;
+            const oy = Math.sin(a) * 28;
+            ctx.beginPath();
+            ctx.arc(ox, oy, 5.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#34D399';
+            ctx.fill();
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+          }
+
+          drawFlameTrailBarrier(ctx, impactT, easeOutBack(clamp01(impactT / 0.25)) * 1.15);
+          ctx.restore();
+        }
+      }
+
+      // 2O. LANDMINE DEPLOY — Metallic Proximity Mine Lobs to Tile & Arms with Crimson Radar Sweep!
+      if (fx.powerId === 'landmine_trap' && anchorTrack) {
+        const ctrl = getArcControl(actorYard, anchorTrack, 108);
+
+        if (flightT > 0 && t < 0.54) {
+          const head = evalQuad(actorYard, ctrl, anchorTrack, easedFlight);
+          const groundX = actorYard[0] + (anchorTrack[0] - actorYard[0]) * easedFlight;
+          const groundY = actorYard[1] + (anchorTrack[1] - actorYard[1]) * easedFlight;
+          const liftH = Math.sin(flightT * Math.PI);
+
+          drawEnergyRibbon(
+            ctx,
+            actorYard,
+            ctrl,
+            anchorTrack,
+            Math.max(0, easedFlight - 0.38),
+            easedFlight,
+            actorPalette,
+            0.78,
+            '#FCA5A5',
+            0.8
+          );
+
+          ctx.save();
+          ctx.fillStyle = `rgba(15,23,42,${(0.28 - liftH * 0.1).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.ellipse(groundX, groundY + 7, 14 - liftH * 4, 5.5 - liftH * 2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          ctx.save();
+          ctx.translate(head[0], head[1]);
+          ctx.rotate(flightT * Math.PI * 3);
+          drawLandmineDisc(ctx, actorPalette, t, 0.92 + liftH * 0.32);
+          ctx.restore();
+        }
+
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(
+              anchorTrack[0],
+              anchorTrack[1],
+              16,
+              ['#F43F5E', '#FB923C', '#FEF08A', '#FFFFFF'],
+              'spark',
+              50,
+              155,
+              3,
+              6.5,
+              520
+            );
+            spawnBurst(
+              anchorTrack[0],
+              anchorTrack[1],
+              8,
+              ['#CBD5E1', '#94A3B8'],
+              'smoke',
+              30,
+              90,
+              7,
+              14,
+              500
+            );
+          }
+
+          const fade = clamp01((1 - impactT) / 0.36);
+          ctx.save();
+          ctx.translate(anchorTrack[0], anchorTrack[1]);
+
+          // Pulsing red proximity radar sweep
+          for (let r = 0; r < 2; r++) {
+            const rt = clamp01((impactT - r * 0.18) / 0.72);
+            if (rt > 0 && rt < 1) {
+              ctx.globalAlpha = (1 - rt) * 0.85;
+              ctx.strokeStyle = '#EF4444';
+              ctx.lineWidth = 3.2;
+              ctx.beginPath();
+              ctx.arc(0, 0, 12 + easeOutCubic(rt) * 44, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+
+          ctx.globalAlpha = fade;
+          const squash = impactT < 0.22 ? 1.18 : 1;
+          ctx.scale(squash, 2 - squash);
+          drawLandmineDisc(ctx, actorPalette, t * 2, 1.05);
+          ctx.restore();
+        }
+      }
+
+      // 2P. LANDMINE DETONATE — Massive Multi-Stage Plasma Fireball, Shockwave & Shrapnel!
+      if (fx.powerId === 'landmine_detonate' && anchorTrack) {
+        if (!impacted && t >= 0.08) {
+          impacted = true;
+          spawnBurst(
+            anchorTrack[0],
+            anchorTrack[1],
+            40,
+            ['#EF4444', '#F97316', '#FACC15', '#FFFFFF'],
+            'spark',
+            100,
+            320,
+            4.5,
+            11,
+            820
+          );
+          spawnBurst(
+            anchorTrack[0],
+            anchorTrack[1],
+            16,
+            ['#475569', '#FB923C', '#FEF08A'],
+            'smoke',
+            45,
+            165,
+            13,
+            26,
+            840
+          );
+          spawnBurst(
+            anchorTrack[0],
+            anchorTrack[1],
+            16,
+            ['#334155', '#EF4444', '#FDE047', '#FFFFFF'],
+            'shard',
+            110,
+            275,
+            5.5,
+            11,
+            720,
+            240
+          );
+        }
+
+        const detT = clamp01((t - 0.08) / 0.92);
+        const fade = clamp01((1 - detT) / 0.42);
+        ctx.save();
+        ctx.translate(anchorTrack[0], anchorTrack[1]);
+
+        // Brief sensor warning flash (0 -> 0.12)
+        if (t < 0.14) {
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.45)';
+          ctx.beginPath();
+          ctx.arc(0, 0, 28, 0, Math.PI * 2);
+          ctx.fill();
+          drawLandmineDisc(ctx, actorPalette, t * 8, 1.25);
+        }
+
+        if (detT > 0) {
+          // Blinding core flash
+          if (detT < 0.22) {
+            ctx.globalAlpha = (1 - detT / 0.22) * 0.95;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(0, 0, 22 + detT * 180, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Scorch crater ring
+          ctx.globalAlpha = fade * 0.65;
+          ctx.fillStyle = '#1E293B';
+          ctx.beginPath();
+          ctx.arc(0, 0, 26, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Dual expanding fire shockwaves
+          ctx.globalAlpha = (1 - detT) * 0.95;
+          ctx.strokeStyle = '#EF4444';
+          ctx.lineWidth = (1 - detT) * 12 + 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, 18 + easeOutCubic(detT) * 92, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.globalAlpha = (1 - detT) * 0.85;
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = (1 - detT) * 7 + 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, 12 + easeOutCubic(detT) * 64, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Multi-layered comic explosion starburst
+          const starSc = easeOutBack(clamp01(detT / 0.24)) * (1 - detT * 0.2);
+          ctx.scale(starSc, starSc);
+          ctx.globalAlpha = fade;
+          drawStarPolygon(ctx, 0, 0, 52, 22, 11, detT * 1.2);
+          ctx.fillStyle = '#EA580C';
+          ctx.fill();
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 3.8;
+          ctx.stroke();
+
+          drawStarPolygon(ctx, 0, 0, 32, 14, 11, -detT * 1.6);
+          ctx.fillStyle = '#FACC15';
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 2Q. WORMHOLE RIFT OPEN — Twin Singularity Beams Tear Open Linked Cosmic Portals!
+      if (fx.powerId === 'wormhole_portal' && targetPts.length >= 2) {
+        const pA = targetPts[0];
+        const pB = targetPts[1];
+        const cA = getArcControl(actorYard, pA, 62);
+        const cB = getArcControl(actorYard, pB, 62);
+        const cosmicPalette: HousePalette = {
+          primary: '#8B5CF6',
+          bright: '#C4B5FD',
+          deep: '#4C1D95',
+          rgb: '139, 92, 246',
+        };
+
+        if (flightT > 0 && t < 0.56) {
+          const beamAlpha = clamp01((0.56 - t) / 0.14);
+          drawEnergyRibbon(ctx, actorYard, cA, pA, Math.max(0, easedFlight - 0.5), easedFlight, cosmicPalette, beamAlpha, '#67E8F9', 1);
+          drawEnergyRibbon(ctx, actorYard, cB, pB, Math.max(0, easedFlight - 0.5), easedFlight, cosmicPalette, beamAlpha, '#F0ABFC', 1);
+        }
+
+        if (impactT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(pA[0], pA[1], 22, ['#8B5CF6', '#22D3EE', '#E9D5FF', '#FFFFFF'], 'star', 55, 175, 4, 8.5, 700);
+            spawnBurst(pB[0], pB[1], 22, ['#C084FC', '#22D3EE', '#F0ABFC', '#FFFFFF'], 'star', 55, 175, 4, 8.5, 700);
+          }
+
+          const fade = clamp01((1 - impactT) / 0.34);
+          const tetherCtrl = getArcControl(pA, pB, 68);
+          const tetherProg = easeOutCubic(clamp01(impactT / 0.45));
+
+          // Crackling cosmic tether linking Portal A <-> Portal B
+          drawEnergyRibbon(ctx, pA, tetherCtrl, pB, 0, tetherProg, cosmicPalette, fade * 0.92, '#67E8F9', 1.15);
+
+          // Bidirectional glowing spacetime pulse orbs cruising both directions
+          const pulseA = evalQuad(pA, tetherCtrl, pB, (impactT * 1.9) % 1);
+          const pulseB = evalQuad(pB, tetherCtrl, pA, (impactT * 1.9 + 0.5) % 1);
+          [pulseA, pulseB].forEach(([px, py], i) => {
+            ctx.save();
+            ctx.globalAlpha = fade;
+            ctx.beginPath();
+            ctx.arc(px, py, 7.5, 0, Math.PI * 2);
+            ctx.fillStyle = i === 0 ? '#22D3EE' : '#F0ABFC';
+            ctx.fill();
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+            ctx.restore();
+          });
+
+          const portalR = 26 * easeOutBack(clamp01(impactT / 0.3));
+          drawCosmicWormhole(ctx, pA[0], pA[1], portalR, impactT * 6.5, '#7C3AED', '#22D3EE', fade);
+          drawCosmicWormhole(ctx, pB[0], pB[1], portalR, -impactT * 6.5, '#A855F7', '#F472B6', fade);
+        }
+      }
+
+      // 2R. WORMHOLE WARP — Singularity Implosion -> Hyper-Speed Starlight Tunnel -> Re-Materialize Burst!
+      if (fx.powerId === 'wormhole_warp' && targetPts.length >= 2) {
+        const fromPt = targetPts[0];
+        const toPt = targetPts[1];
+        const warpCtrl = getArcControl(fromPt, toPt, 78);
+        const warpFlight = clamp01((t - 0.14) / 0.44);
+        const easedWarp = easeInOutCubic(warpFlight);
+        const exitT = clamp01((t - 0.56) / 0.44);
+
+        // Implosion vortex at Entry portal
+        if (t < 0.55) {
+          const entryFade = clamp01((0.55 - t) / 0.22);
+          const implodeR = Math.max(8, 34 * (1 - clamp01(t / 0.45) * 0.55));
+          drawCosmicWormhole(ctx, fromPt[0], fromPt[1], implodeR, t * 9, '#7C3AED', '#22D3EE', entryFade);
+        }
+
+        // Hyper-speed comet streaking through spacetime tunnel
+        if (warpFlight > 0 && t < 0.68) {
+          const comet = evalQuad(fromPt, warpCtrl, toPt, easedWarp);
+          const fadeRibbon = clamp01((0.68 - t) / 0.16);
+          drawEnergyRibbon(ctx, fromPt, warpCtrl, toPt, Math.max(0, easedWarp - 0.55), easedWarp, actorPalette, fadeRibbon, '#67E8F9', 1.35);
+
+          if (nowMs - lastTrailEmit > 18 && warpFlight < 0.96) {
+            lastTrailEmit = nowMs;
+            spawnTrail(comet[0], comet[1], '#22D3EE', 'star', 6.5);
+            spawnTrail(comet[0], comet[1], '#E879F9', 'spark', 5);
+          }
+
+          ctx.save();
+          ctx.translate(comet[0], comet[1]);
+          ctx.beginPath();
+          ctx.arc(0, 0, 14, 0, Math.PI * 2);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fill();
+          ctx.strokeStyle = actorPalette.primary;
+          ctx.lineWidth = 4;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Explosive Cosmic Re-Materialization at Exit Portal
+        if (exitT > 0) {
+          if (!impacted) {
+            impacted = true;
+            spawnBurst(
+              toPt[0],
+              toPt[1],
+              30,
+              ['#22D3EE', '#A855F7', actorPalette.primary, '#FEF08A', '#FFFFFF'],
+              'star',
+              65,
+              230,
+              4.5,
+              10,
+              740
+            );
+          }
+          const fade = clamp01((1 - exitT) / 0.36);
+          drawCosmicWormhole(
+            ctx,
+            toPt[0],
+            toPt[1],
+            28 * easeOutBack(clamp01(exitT / 0.25)),
+            -exitT * 8,
+            '#8B5CF6',
+            '#22D3EE',
+            fade
+          );
+
+          ctx.save();
+          ctx.globalAlpha = (1 - exitT) * 0.92;
+          ctx.strokeStyle = '#22D3EE';
+          ctx.lineWidth = (1 - exitT) * 8 + 2;
+          ctx.beginPath();
+          ctx.arc(toPt[0], toPt[1], 14 + easeOutCubic(exitT) * 64, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 2S. PICK YOUR POWER — Prismatic Power Vault Fan -> Chosen Power Summon into House!
+      if (fx.powerId === 'pick_power') {
+        const summonedId = resolveAcquiredPowerId(fx.outcomeTag);
+        const fade = clamp01((1 - t) / 0.28);
+
+        if (!impacted && t >= 0.34) {
+          impacted = true;
+          spawnBurst(
+            actorYard[0],
+            actorYard[1],
+            32,
+            ['#EC4899', '#A855F7', '#38BDF8', '#FACC15', '#FFFFFF'],
+            'star',
+            70,
+            230,
+            5,
+            10.5,
+            780
+          );
+        }
+
+        ctx.save();
+        ctx.translate(actorYard[0], actorYard[1]);
+        ctx.globalAlpha = fade;
+
+        // Prismatic orbiting ring
+        ctx.save();
+        ctx.rotate(t * 3.8);
+        ctx.strokeStyle = '#EC4899';
+        ctx.lineWidth = 5;
+        ctx.setLineDash([14, 8]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 56 + easeOutCubic(t) * 28, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // Phase 1 (0 -> 0.38): Fanned holographic Power Vault cards appear
+        if (t < 0.42) {
+          const cardFade = clamp01((0.42 - t) / 0.14);
+          ctx.save();
+          ctx.globalAlpha = cardFade;
+          drawPowerVaultCards(ctx, t * 2, easeOutBack(clamp01(t / 0.22)) * 1.65);
+          ctx.restore();
+        }
+
+        // Phase 2 (0.32 -> 1.0): Summoned power medallion erupts proudly!
+        if (t >= 0.32 && summonedId) {
+          const sumT = clamp01((t - 0.32) / 0.68);
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = (1 - sumT) * 7 + 1.5;
+          ctx.globalAlpha = (1 - sumT) * 0.9;
+          ctx.beginPath();
+          ctx.arc(0, 0, 22 + easeOutCubic(sumT) * 86, 0, Math.PI * 2);
+          ctx.stroke();
+
+          drawAcquiredPowerMedallion(
+            ctx,
+            summonedId,
+            0,
+            0,
+            easeOutBack(clamp01(sumT / 0.26)) * 1.28,
+            fade,
+            actorPalette,
+            t,
+            false
+          );
+        }
+
         ctx.restore();
       }
 

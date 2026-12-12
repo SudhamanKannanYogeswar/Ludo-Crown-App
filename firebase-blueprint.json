@@ -88,10 +88,10 @@
         "consecutiveSixes": { "type": "number" },
         "winnerColor": { "type": "string", "maxLength": 16 },
         "winnerUid": { "type": "string", "maxLength": 128 },
-        "lastActionText": { "type": "string", "maxLength": 120 },
+        "lastActionText": { "type": "string", "maxLength": 200 },
         "turnCount": { "type": "number" },
         "noMercy": { "type": "object", "description": "Optional Ludo No Mercy mode configuration (variant, enabledPowers, chaseDurationMs)." },
-        "noMercyState": { "type": "object", "description": "Optional Ludo No Mercy runtime board state (walls, mysteryTiles, heldPowers, defenses, scores, lives)." },
+        "noMercyState": { "type": "object", "description": "Optional Ludo No Mercy runtime board state (walls, mysteryTiles, heldPowers, defenses, scores, lives, luckySix, landmines, wormholes, trailGuards)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

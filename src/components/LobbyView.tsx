@@ -868,7 +868,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                   <div className="absolute top-2 inset-x-2.5 z-10 flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FACC15] text-[#111827] border-2 border-[#111827] text-[10px] font-display font-black uppercase tracking-wider shadow-xs whitespace-nowrap">
                       <Zap className="w-3 h-3 fill-current shrink-0" />
-                      12 Powers
+                      {ALL_NO_MERCY_POWER_IDS.length} Powers
                     </span>
 
                     <button
@@ -927,13 +927,13 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                         onClick={() => setNoMercyDeckModalOpen(true)}
                         className="px-2.5 py-0.5 rounded-lg bg-[#FEF08A] border-2 border-[#111827] text-[#111827] text-[10px] font-display font-black cursor-pointer hover:brightness-95"
                       >
-                        Deck ({noMercyConfig.enabledPowers.length}/12) · Edit
+                        Deck ({noMercyConfig.enabledPowers.length}/{ALL_NO_MERCY_POWER_IDS.length}) · Edit
                       </button>
                     ) : (
                       <span className="text-[11px] font-bold text-[#E11D48]">
                         {noMercyConfig.variant === 'battle_royale'
                           ? '4 Lives · Last Standing'
-                          : 'All 12 powers active'}
+                          : `All ${ALL_NO_MERCY_POWER_IDS.length} powers active`}
                       </span>
                     )}
                   </div>
@@ -993,7 +993,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     const spotlightMap = {
                       classic_chaos: {
                         bg: 'bg-[#FFFBEB] border-[#FCD34D]',
-                        title: 'All 12 Powers · Mystery Crates',
+                        title: `All ${ALL_NO_MERCY_POWER_IDS.length} Powers · Mystery Crates`,
                         detail:
                           'Start Turn 1 with 1 Attack + 1 Defense. Smash glowing ? crates on the track to reload.',
                         ctaClass: 'game-btn-crimson',
@@ -1001,7 +1001,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       },
                       custom_draft: {
                         bg: 'bg-[#EFF6FF] border-[#93C5FD]',
-                        title: `Custom Deck (${noMercyConfig.enabledPowers.length}/12 Active)`,
+                        title: `Custom Deck (${noMercyConfig.enabledPowers.length}/${ALL_NO_MERCY_POWER_IDS.length} Active)`,
                         detail:
                           'Only your chosen powers drop in this match. Edit your deck now or fine-tune in the waiting room.',
                         ctaClass: 'game-btn-blue',
@@ -2001,7 +2001,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                   }
                   className="flex-1 min-h-[38px] rounded-xl border-2 border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs font-bold text-[#111827] hover:border-[#111827] cursor-pointer"
                 >
-                  Select All 12
+                  Select All {ALL_NO_MERCY_POWER_IDS.length}
                 </button>
                 <button
                   type="button"

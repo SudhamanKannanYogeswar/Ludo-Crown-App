@@ -31,7 +31,9 @@ import {
   activateNoMercyPower,
   chooseNoMercyBotAction,
   cloneNoMercyState,
+  decrementTrailGuardsOnDryRoll,
   decrementWallsOnTurnEnd,
+  expireStaleTrailGuardsForColor,
   findNextNoMercyTurnIndex,
   getNoMercyMovableTokenIndices,
   maybeTriggerChaseLeaderPhase,
@@ -821,6 +823,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     turnPhase: 'roll' | 'move';
     diceValue: number;
     turnIndex: number;
+    lastFxId: string | null;
+    expiresAtMs: number;
+  } | null>(null);
+  const pendingControlReclaimRef = React.useRef<{
+    roomId: string;
+    enabled: boolean;
+    stampedAtMs: number;
     expiresAtMs: number;
   } | null>(null);
   const gameplayEventFlushTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1337,10 +1346,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const clearTimer = setTimeout(() => setReconnecting(false), 1800);
     const currentRoom = activeRoomRef.current;
     if (user && currentRoom && currentRoom.status === 'playing' && activeTabRef.current === 'play') {
+      // Refresh presence timestamp without overwriting autoPlay — if Auto-Play was enabled
+      // manually or during the disconnect, it stays ON until the player explicitly taps Take Control.
       updateRoomSeatPresence(
         currentRoom.id,
         user.uid,
-        { autoPlay: false, away: false, lastSeenMs: Date.now() },
+        { lastSeenMs: Date.now() },
         `${profileDisplayNameRef.current} reconnected!`
       ).catch(() => {});
       showToast(`Back online! Resumed live table ${currentRoom.roomCode}.`, 'success');
@@ -1479,21 +1490,72 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let receivedSnapshot = false;
 
     const applyIncomingRoomSnapshot = (incoming: RoomDoc, onlyIfChanged: boolean) => {
+      let effectiveIncoming = incoming;
+      const pendingControl = pendingControlReclaimRef.current;
+      if (pendingControl && pendingControl.roomId === incoming.id) {
+        if (Date.now() > pendingControl.expiresAtMs || incoming.status !== 'playing') {
+          pendingControlReclaimRef.current = null;
+        } else {
+          const incomingMySeat = incoming.seats.find((s) => !s.isBot && s.uid === user.uid);
+          if (
+            !incomingMySeat ||
+            incomingMySeat.forfeited ||
+            Boolean(incomingMySeat.autoPlay) === pendingControl.enabled
+          ) {
+            pendingControlReclaimRef.current = null;
+          } else if ((incomingMySeat.lastSeenMs || 0) < pendingControl.stampedAtMs) {
+            // Preserve our in-flight Take Control / Auto-Play toggle while allowing all board/turn updates through
+            effectiveIncoming = {
+              ...incoming,
+              seats: incoming.seats.map((seat) =>
+                !seat.isBot && seat.uid === user.uid && !seat.forfeited
+                  ? {
+                      ...seat,
+                      autoPlay: pendingControl.enabled,
+                      away: pendingControl.enabled,
+                      lastSeenMs: Math.max(seat.lastSeenMs || 0, pendingControl.stampedAtMs),
+                      ...(pendingControl.enabled
+                        ? {}
+                        : { missedTurns: 0, timedOutCurrentTurn: false }),
+                    }
+                  : seat
+              ),
+            };
+          }
+        }
+      }
+
       setActiveRoom((cur) => {
         const pending = pendingOptimisticTurnRef.current;
-        if (pending && pending.roomId === incoming.id) {
+        if (pending && pending.roomId === effectiveIncoming.id) {
           if (Date.now() > pending.expiresAtMs) {
             pendingOptimisticTurnRef.current = null;
           } else {
+            const incomingFxKey =
+              effectiveIncoming.noMercyState?.lastFx?.id != null
+                ? String(effectiveIncoming.noMercyState.lastFx.id)
+                : null;
+            const pendingFxNum = pending.lastFxId ? Number(pending.lastFxId) : NaN;
+            const incomingFxNum = incomingFxKey ? Number(incomingFxKey) : NaN;
+            const incomingPredatesOptimisticPower =
+              Boolean(pending.lastFxId) &&
+              effectiveIncoming.turnCount === pending.turnCount &&
+              effectiveIncoming.turnPhase === pending.turnPhase &&
+              incomingFxKey !== pending.lastFxId &&
+              (!incomingFxKey ||
+                (Number.isFinite(pendingFxNum) &&
+                  (!Number.isFinite(incomingFxNum) || incomingFxNum < pendingFxNum)));
+
             const incomingIsOlderThanOptimistic =
-              incoming.status === 'playing' &&
-              (incoming.turnCount < pending.turnCount ||
-                (incoming.turnCount === pending.turnCount &&
+              effectiveIncoming.status === 'playing' &&
+              (effectiveIncoming.turnCount < pending.turnCount ||
+                (effectiveIncoming.turnCount === pending.turnCount &&
                   pending.turnPhase === 'move' &&
-                  incoming.turnPhase === 'roll'));
-            if (incomingIsOlderThanOptimistic && cur && cur.id === incoming.id) {
-              // Ignore stale intermediate heartbeat snapshots while our local turn is in flight
-              // so the board never rubber-bands backwards or replays a duplicate dice roll.
+                  effectiveIncoming.turnPhase === 'roll') ||
+                incomingPredatesOptimisticPower);
+            if (incomingIsOlderThanOptimistic && cur && cur.id === effectiveIncoming.id) {
+              // Ignore stale intermediate heartbeat snapshots while our local turn or power cast is in flight
+              // so the board never rubber-bands backwards or replays a duplicate power animation / dice roll.
               return cur;
             }
             // Server caught up to or passed our optimistic turn — release guard
@@ -1501,12 +1563,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        if (!cur || cur.id !== incoming.id) return incoming;
-        if (!onlyIfChanged) return incoming;
+        if (!cur || cur.id !== effectiveIncoming.id) return effectiveIncoming;
+        if (!onlyIfChanged) return effectiveIncoming;
 
         const seatsChanged =
-          incoming.seats.length !== cur.seats.length ||
-          incoming.seats.some((s, i) => {
+          effectiveIncoming.seats.length !== cur.seats.length ||
+          effectiveIncoming.seats.some((s, i) => {
             const c = cur.seats[i];
             return (
               !c ||
@@ -1518,17 +1580,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             );
           });
 
-        const hasMeaningfulChange =
-          incoming.status !== cur.status ||
-          incoming.turnCount !== cur.turnCount ||
-          incoming.turnPhase !== cur.turnPhase ||
-          incoming.diceValue !== cur.diceValue ||
-          incoming.turnIndex !== cur.turnIndex ||
-          incoming.lastActionText !== cur.lastActionText ||
-          seatsChanged ||
-          (incoming.updatedAtMs || 0) > (cur.updatedAtMs || 0);
+        const incomingFxSig =
+          effectiveIncoming.noMercyState?.lastFx?.id != null
+            ? String(effectiveIncoming.noMercyState.lastFx.id)
+            : '';
+        const curFxSig =
+          cur.noMercyState?.lastFx?.id != null ? String(cur.noMercyState.lastFx.id) : '';
 
-        return hasMeaningfulChange ? incoming : cur;
+        const hasMeaningfulChange =
+          effectiveIncoming.status !== cur.status ||
+          effectiveIncoming.turnCount !== cur.turnCount ||
+          effectiveIncoming.turnPhase !== cur.turnPhase ||
+          effectiveIncoming.diceValue !== cur.diceValue ||
+          effectiveIncoming.turnIndex !== cur.turnIndex ||
+          effectiveIncoming.lastActionText !== cur.lastActionText ||
+          incomingFxSig !== curFxSig ||
+          seatsChanged ||
+          (effectiveIncoming.updatedAtMs || 0) > (cur.updatedAtMs || 0);
+
+        return hasMeaningfulChange ? effectiveIncoming : cur;
       });
     };
 
@@ -1685,26 +1755,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user, activeRoom?.id, activeRoom?.status, activeRoom?.hostUid]);
 
-  // Tracks whether the player explicitly toggled Auto-Play ON manually for the current match
-  const manualAutoPlayRoomRef = React.useRef<{ roomId: string; enabled: boolean }>({
-    roomId: '',
-    enabled: false,
-  });
-
-  // Playing-room seat presence heartbeat + mobile background/foreground auto-play handover
+  // Playing-room seat presence heartbeat + mobile background auto-play handover.
+  // Once Auto-Play is ON (via manual toggle, 2 missed turns, or >25s backgrounding),
+  // it stays ON until the player explicitly taps Take Control / AUTO / Dice / Rejoin —
+  // heartbeats and window focus NEVER turn Auto-Play off automatically.
   useEffect(() => {
     if (!user || !activeRoom || activeRoom.status !== 'playing' || activeTab !== 'play') {
       return;
     }
     const roomId = activeRoom.id;
     const uid = user.uid;
-    if (manualAutoPlayRoomRef.current.roomId !== roomId) {
-      manualAutoPlayRoomRef.current = { roomId, enabled: false };
-    }
 
     const PLAYING_BG_AUTOPLAY_GRACE_MS = 25_000;
     let backgroundGraceTimer: ReturnType<typeof setTimeout> | null = null;
-    let foregroundRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let appBackgrounded = typeof document !== 'undefined' ? document.hidden : false;
     let disposed = false;
 
@@ -1737,25 +1800,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (appBackgrounded) return;
       const latestRoom = activeRoomRef.current;
       const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
-      const isManuallyAuto =
-        manualAutoPlayRoomRef.current.roomId === roomId && manualAutoPlayRoomRef.current.enabled;
 
-      // Keep heartbeat lightweight on poor networks (turns also refresh lastSeenMs) while still self-healing away seats
+      // Keep heartbeat lightweight on poor networks (turns also refresh lastSeenMs)
       const minGapMs = networkQualityRef.current === 'good' ? 35_000 : 60_000;
-      if (!force && !(mySeatNow && !isManuallyAuto && mySeatNow.away) && Date.now() - lastHeartbeatSentAt < minGapMs) {
+      if (!force && Date.now() - lastHeartbeatSentAt < minGapMs) {
         return;
       }
       lastHeartbeatSentAt = Date.now();
 
-      // Self-heal if player is actively viewing the board and did NOT manually enable Auto-Play
-      if (mySeatNow && !isManuallyAuto && mySeatNow.away) {
-        updateRoomSeatPresence(roomId, uid, {
-          away: false,
-          autoPlay: false,
-          missedTurns: 0,
-          timedOutCurrentTurn: false,
-          lastSeenMs: Date.now(),
-        }).catch(() => {});
+      // Only refresh lastSeenMs (never flip autoPlay/away off automatically while Auto-Play is active)
+      if (mySeatNow?.autoPlay) {
+        updateRoomSeatPresence(roomId, uid, { lastSeenMs: Date.now() }).catch(() => {});
         return;
       }
 
@@ -1771,6 +1826,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (!appBackgrounded && (typeof document === 'undefined' || !document.hidden)) return;
       if (isSeatCompletedOrDone()) return;
+      const mySeatNow = activeRoomRef.current?.seats.find((s) => !s.isBot && s.uid === uid);
+      if (mySeatNow?.autoPlay && mySeatNow?.away) return;
       updateRoomSeatPresence(
         roomId,
         uid,
@@ -1788,50 +1845,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       backgroundGraceTimer = setTimeout(commitBackgrounded, PLAYING_BG_AUTOPLAY_GRACE_MS);
     };
 
-    const markForegrounded = (allowRetry = true) => {
+    const markForegrounded = () => {
       appBackgrounded = false;
       cancelBackgroundGrace();
-      if (foregroundRetryTimer) {
-        clearTimeout(foregroundRetryTimer);
-        foregroundRetryTimer = null;
-      }
       if (disposed) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       reconnectFirestore().catch(() => {});
 
-      const isManuallyAuto =
-        manualAutoPlayRoomRef.current.roomId === roomId && manualAutoPlayRoomRef.current.enabled;
       const latestRoom = activeRoomRef.current;
       const mySeatNow = latestRoom?.seats.find((s) => !s.isBot && s.uid === uid);
-      const shouldRestoreControl = !isManuallyAuto && Boolean(mySeatNow?.autoPlay || mySeatNow?.away);
-
-      const updates = isManuallyAuto
-        ? { away: false, lastSeenMs: Date.now() }
-        : {
-            away: false,
-            autoPlay: false,
-            missedTurns: 0,
-            timedOutCurrentTurn: false,
-            lastSeenMs: Date.now(),
-          };
-
-      const actionText =
-        shouldRestoreControl && !isSeatCompletedOrDone()
-          ? `${profileDisplayNameRef.current} is back in control!`
-          : undefined;
-
-      updateRoomSeatPresence(roomId, uid, updates, actionText)
-        .then((ok) => {
-          // On mobile wake-up, the first Firestore write may race socket resume — retry once cleanly
-          if (!ok && allowRetry && !disposed && shouldRestoreControl) {
-            foregroundRetryTimer = setTimeout(() => {
-              if (!disposed && !appBackgrounded && (typeof document === 'undefined' || !document.hidden)) {
-                markForegrounded(false);
-              }
-            }, 1600);
-          }
-        })
-        .catch(() => {});
+      // Keep Auto-Play ON if it is already active — player taps Take Control / AUTO / Dice when ready
+      const updates = mySeatNow?.autoPlay
+        ? { lastSeenMs: Date.now() }
+        : { away: false, lastSeenMs: Date.now() };
+      updateRoomSeatPresence(roomId, uid, updates).catch(() => {});
     };
 
     const handleUserActivity = () => {
@@ -1846,13 +1873,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         scheduleBackgrounded();
       } else {
         setNetworkOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
-        markForegrounded(true);
+        markForegrounded();
       }
     };
 
     const handleWindowFocus = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      markForegrounded(true);
+      markForegrounded();
     };
 
     const handlePageHide = () => {
@@ -1872,7 +1899,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           scheduleBackgrounded();
         } else {
           setNetworkOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
-          markForegrounded(true);
+          markForegrounded();
         }
       })
         .then((handle) => {
@@ -1884,10 +1911,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       disposed = true;
       cancelBackgroundGrace();
-      if (foregroundRetryTimer) {
-        clearTimeout(foregroundRetryTimer);
-        foregroundRetryTimer = null;
-      }
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleWindowFocus);
@@ -1919,6 +1942,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .map((room) => {
         const currentSeat = room.seats[room.turnIndex] || room.seats[0];
         if (!currentSeat) return `${room.id}:none`;
+        const mySeat = room.seats.find((s) => !s.isBot && s.uid === user.uid);
+        const mySeatAwayOrAuto = Boolean(mySeat?.autoPlay || mySeat?.away);
         const otherHumanActivelyInRoom = room.seats.some(
           (s) => !s.isBot && s.uid !== user.uid && !s.away && !s.autoPlay && !s.forfeited
         );
@@ -1933,6 +1958,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           currentSeat.autoPlay ? '1' : '0',
           currentSeat.away ? '1' : '0',
           currentSeat.timedOutCurrentTurn ? '1' : '0',
+          mySeatAwayOrAuto ? '1' : '0',
           otherHumanActivelyInRoom ? '1' : '0',
         ].join(':');
       })
@@ -1940,9 +1966,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [user, awayPlayingRooms]);
 
   // Background Online Auto-Play Keeper:
-  // If the player left an active online match and stayed online on Home/other tabs,
+  // If the player stepped out of an active online match (autoPlay/away) and stayed online on Home/other tabs,
   // keep the match progressing seamlessly until they tap Rejoin (even if no other human is inside the room).
-  // IMPORTANT: Never use cross-device lastSeenMs wall-clock comparisons to hijack an active human's turn!
+  // IMPORTANT: Never hijack an active manual seat (including our own on another open tab/device!) and never use
+  // cross-device lastSeenMs wall-clock comparisons to steal a live human turn.
   useEffect(() => {
     if (!user || !networkOnline || !awayPlayingRoomsKey) return;
 
@@ -1964,25 +1991,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const currentAlreadyFinishedSnap =
         isSeatFinished(currentSeatSnap, roomSnapshot.tokens) ||
         Boolean(elimSnap?.[currentSeatSnap.color]);
+      const mySeatSnap = roomSnapshot.seats.find((s) => !s.isBot && s.uid === user.uid);
+      const mySeatAwayOrAuto = Boolean(mySeatSnap?.autoPlay || mySeatSnap?.away);
+
+      // Only treat the active seat as immediately auto-eligible if it is genuinely a bot, finished,
+      // timed-out mid-move, or explicitly marked autoPlay/away in Firestore — NEVER hijack a manual
+      // seat just because another tab/device for the same user happens to be sitting on Home/Lobby!
       const isImmediateAutoEligible =
         matchAlreadyDoneSnap ||
         currentAlreadyFinishedSnap ||
         currentSeatSnap.isBot ||
         Boolean(currentSeatSnap.autoPlay) ||
         Boolean(currentSeatSnap.away) ||
-        Boolean(currentSeatSnap.timedOutCurrentTurn) ||
-        currentSeatSnap.uid === user.uid;
+        Boolean(currentSeatSnap.timedOutCurrentTurn);
 
-      const otherHumanActivelyInRoom = roomSnapshot.seats.some(
-        (s) => !s.isBot && s.uid !== user.uid && !s.away && !s.autoPlay && !s.forfeited
-      );
+      // If any human (including ourselves on another open tab/device!) is actively in the room
+      // with autoPlay/away OFF, yield so that active MatchArena drives turns & animations first.
+      const anyHumanActivelyInRoom =
+        !mySeatAwayOrAuto ||
+        roomSnapshot.seats.some(
+          (s) => !s.isBot && s.uid !== user.uid && !s.away && !s.autoPlay && !s.forfeited
+        );
 
-      // If it is another active present human's turn, NEVER hijack it quickly from the background:
+      // If it is an active present human's turn, NEVER hijack it quickly from the background:
       // give them a 26s local stall window (safely above the 15s/19s active turn clock) so active table drivers act first!
       const delayMs = !isImmediateAutoEligible
         ? 26_000
-        : otherHumanActivelyInRoom
-          ? 7500
+        : anyHumanActivelyInRoom
+          ? 8500
           : roomSnapshot.hostUid === user.uid
             ? 1500
             : 3200;
@@ -2093,7 +2129,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
           const isGraceMoveTimeout = room.turnPhase === 'move' && Boolean(currentSeat.timedOutCurrentTurn);
           const shouldEnablePersistentAuto =
-            currentSeat.uid === user.uid ||
             Boolean(currentSeat.autoPlay) ||
             Boolean(currentSeat.away) ||
             (!isGraceMoveTimeout && (currentSeat.missedTurns || 0) >= 1);
@@ -2197,7 +2232,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 workingTokens,
                 rollSeatRes.seats,
                 workingNm,
-                currentSeat.color
+                currentSeat.color,
+                room.noMercy
               );
               if (botPower) {
                 const powerRes = activateNoMercyPower({
@@ -2249,15 +2285,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               }
             }
 
-            const rolled = rollDiceWithPity(workingTokens, currentSeat.color, currentSeat.dryRolls || 0);
-            const nextSixes = rolled === 6 ? room.consecutiveSixes + 1 : 0;
+            const hasLuckySixBg = Boolean(isNoMercy && workingNm?.luckySix?.[currentSeat.color]);
+            if (workingNm) {
+              expireStaleTrailGuardsForColor(workingNm, currentSeat.color);
+              if (hasLuckySixBg && workingNm.luckySix) {
+                workingNm.luckySix[currentSeat.color] = false;
+              }
+            }
+            const rolled = hasLuckySixBg
+              ? 6
+              : rollDiceWithPity(workingTokens, currentSeat.color, currentSeat.dryRolls || 0);
+            const nextSixes =
+              rolled === 6
+                ? hasLuckySixBg
+                  ? Math.min(2, room.consecutiveSixes + 1)
+                  : room.consecutiveSixes + 1
+                : 0;
             const nitro = isNoMercy && workingNm ? workingNm.nitroBonus[currentSeat.color] || 0 : 0;
             const effectiveSteps = rolled + nitro;
 
-            if (nextSixes >= 3) {
+            if (nextSixes >= 3 && !hasLuckySixBg) {
               const dryReset = updateSeatDryRolls(rollSeatRes.seats, currentSeat, 0);
               if (workingNm) {
                 workingNm.nitroBonus[currentSeat.color] = 0;
+                decrementTrailGuardsOnDryRoll(workingNm, currentSeat.color);
                 decrementWallsOnTurnEnd(workingNm);
               }
               const nextIdx = pickNextIndex(dryReset.seats, workingTokens, workingNm);
@@ -2280,7 +2331,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
 
             const legal = isNoMercy && workingNm
-              ? getNoMercyMovableTokenIndices(workingTokens, currentSeat.color, effectiveSteps, workingNm.walls, rolled)
+              ? getNoMercyMovableTokenIndices(
+                  workingTokens,
+                  currentSeat.color,
+                  effectiveSteps,
+                  workingNm.walls,
+                  rolled,
+                  workingNm.trailGuards || []
+                )
               : getMovableTokenIndices(workingTokens, currentSeat.color, rolled);
             if (legal.length === 0) {
               const dryInc = updateSeatDryRolls(
@@ -2290,6 +2348,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               );
               if (workingNm) {
                 workingNm.nitroBonus[currentSeat.color] = 0;
+                decrementTrailGuardsOnDryRoll(workingNm, currentSeat.color);
                 decrementWallsOnTurnEnd(workingNm);
               }
               const nextIdx = pickNextIndex(dryInc.seats, workingTokens, workingNm);
@@ -2343,7 +2402,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             const effectiveSteps = room.diceValue + nitro;
             const legalNow =
               isNoMercy && nmState
-                ? getNoMercyMovableTokenIndices(room.tokens, currentSeat.color, effectiveSteps, nmState.walls, room.diceValue)
+                ? getNoMercyMovableTokenIndices(
+                    room.tokens,
+                    currentSeat.color,
+                    effectiveSteps,
+                    nmState.walls,
+                    room.diceValue,
+                    nmState.trailGuards || []
+                  )
                 : getMovableTokenIndices(room.tokens, currentSeat.color, room.diceValue);
             let chosen =
               legalNow.length > 0
@@ -2362,6 +2428,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               const nextNm = nmState ? cloneNoMercyState(nmState) : undefined;
               if (nextNm) {
                 nextNm.nitroBonus[currentSeat.color] = 0;
+                decrementTrailGuardsOnDryRoll(nextNm, currentSeat.color);
                 decrementWallsOnTurnEnd(nextNm);
               }
               const nextIdx = pickNextIndex(moveSeatRes.seats, room.tokens, nextNm);
@@ -2717,6 +2784,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         localStorage.removeItem(GUEST_WALLET_KEY);
         localStorage.removeItem(LAST_ACTIVE_ROOM_KEY);
         localStorage.removeItem(`${LAST_ACTIVE_ROOM_KEY}_${uid}`);
+        localStorage.removeItem('ludo_crown_fcm_token_v1');
+        localStorage.removeItem('ludo_crown_notif_prefs_v1');
       } catch {
         // ignore storage errors
       }
@@ -3789,10 +3858,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       replacePinnedActiveRoomId(user.uid, roomId);
       forfeitAllBlockingActiveRooms(roomId).catch(() => {});
       setOfflineMatch(null);
-      setActiveRoom(freshRoom);
-      setActiveRoomId(roomId);
-      setActiveTab('play');
-      notifiedActiveRoomIdsRef.current.add(roomId);
       const mySeatInTarget = freshRoom.seats.find((s) => !s.isBot && s.uid === user.uid);
       const elimInTarget = freshRoom.noMercy?.enabled
         ? freshRoom.noMercyState?.eliminated
@@ -3802,11 +3867,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (isSeatFinished(mySeatInTarget, freshRoom.tokens) ||
             Boolean(elimInTarget?.[mySeatInTarget.color]))
       );
+      const rejoinNowMs = Date.now();
+      const shouldReclaimOnRejoin =
+        freshRoom.status === 'playing' && !alreadyFinished && !mySeatInTarget?.forfeited;
+      const initialRejoinRoom: RoomDoc = shouldReclaimOnRejoin
+        ? {
+            ...freshRoom,
+            seats: freshRoom.seats.map((seat) =>
+              !seat.isBot && seat.uid === user.uid && !seat.forfeited
+                ? {
+                    ...seat,
+                    autoPlay: false,
+                    away: false,
+                    missedTurns: 0,
+                    timedOutCurrentTurn: false,
+                    lastSeenMs: Math.max(seat.lastSeenMs || 0, rejoinNowMs),
+                  }
+                : seat
+            ),
+          }
+        : freshRoom;
+      if (shouldReclaimOnRejoin) {
+        pendingControlReclaimRef.current = {
+          roomId,
+          enabled: false,
+          stampedAtMs: rejoinNowMs,
+          expiresAtMs: rejoinNowMs + 7000,
+        };
+      }
+      setActiveRoom(initialRejoinRoom);
+      setActiveRoomId(roomId);
+      setActiveTab('play');
+      notifiedActiveRoomIdsRef.current.add(roomId);
       if (freshRoom.status === 'playing') {
         await updateRoomSeatPresence(
           roomId,
           user.uid,
-          { autoPlay: false, away: false, lastSeenMs: Date.now(), missedTurns: 0, timedOutCurrentTurn: false },
+          { autoPlay: false, away: false, lastSeenMs: rejoinNowMs, missedTurns: 0, timedOutCurrentTurn: false },
           alreadyFinished ? undefined : `${profile.displayName} rejoined the table!`
         ).catch(() => {});
       }
@@ -3836,7 +3933,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!currentRoom || !user || currentRoom.status !== 'playing') return;
       const roomId = currentRoom.id;
       const nowMs = Date.now();
-      manualAutoPlayRoomRef.current = { roomId, enabled };
+      const controlEntry = {
+        roomId,
+        enabled,
+        stampedAtMs: nowMs,
+        expiresAtMs: nowMs + 7000,
+      };
+      pendingControlReclaimRef.current = controlEntry;
 
       // Optimistically update local seat state immediately so the player feels instant Take Control response
       // and local Auto-Play timers stop right away while Firestore transaction commits.
@@ -3876,11 +3979,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (ok) {
+        if (pendingControlReclaimRef.current === controlEntry) {
+          pendingControlReclaimRef.current = {
+            ...controlEntry,
+            expiresAtMs: Date.now() + 2500,
+          };
+        }
         showToast(
           enabled ? 'Auto-Play enabled for your turns.' : "You're back in manual control!",
           enabled ? 'info' : 'success'
         );
         return;
+      }
+
+      if (pendingControlReclaimRef.current === controlEntry) {
+        pendingControlReclaimRef.current = null;
       }
 
       // Sync fresh server doc to verify whether another device/retry already applied our state
@@ -4010,6 +4123,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         turnPhase: payload.turnPhase,
         diceValue: payload.diceValue,
         turnIndex: payload.turnIndex,
+        lastFxId:
+          payload.noMercyState?.lastFx?.id != null
+            ? String(payload.noMercyState.lastFx.id)
+            : null,
         expiresAtMs: Date.now() + 18_000,
       };
       pendingOptimisticTurnRef.current = optimisticEntry;
@@ -4111,6 +4228,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (myWaitingSeat?.bonusPowerId && !pendingNoMercyBonusPowerRef.current) {
             setPendingNoMercyBonusPower(myWaitingSeat.bonusPowerId);
           }
+          forfeitingRoomIdsRef.current.add(roomToExit.id);
           unpinActiveRoomId(currentUser.uid, roomToExit.id);
           setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
           if (blockingActiveRoomRef.current?.id === roomToExit.id) {
@@ -4144,6 +4262,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           );
 
           if (matchAlreadyCompleted) {
+            forfeitingRoomIdsRef.current.add(roomToExit.id);
             unpinActiveRoomId(currentUser.uid, roomToExit.id);
             setSubscribedActiveRooms((prev) => prev.filter((r) => r.id !== roomToExit.id));
             if (blockingActiveRoomRef.current?.id === roomToExit.id) {
@@ -4175,7 +4294,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               winnerUid: finalized.winnerUid,
               lastActionText: 'Match complete!',
               turnCount: Math.min(10000, (roomToExit.turnCount || 0) + 1),
-              ...(roomToExit.noMercyState ? { noMercyState: roomToExit.noMercyState } : {}),
             }).catch(() => {});
             return;
           }

@@ -4,17 +4,22 @@ import {
   ArrowLeftRight,
   Bomb,
   BrickWall,
+  CircleDot,
   Crosshair,
   Crown,
+  Dice6,
   Flame,
   Ghost,
   HelpCircle,
+  Orbit,
   RefreshCw,
   Shield,
+  ShieldOff,
   Skull,
   Snowflake,
   Sparkles,
   Timer,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -31,10 +36,26 @@ import {
   TokenPositions,
 } from '../types';
 
+import { getGlobalTrackIndex, SAFE_TRACK_INDICES } from '../game/ludoEngine';
+
+const PIN_CHIP_HEX: Record<PlayerColor, string> = {
+  red: '#E11D48',
+  green: '#16A34A',
+  yellow: '#EAB308',
+  blue: '#2563EB',
+};
+
 export interface ActivePowerTargeting {
   powerId: NoMercyPowerId;
-  stage: 'pick_enemy_pin' | 'pick_own_pin' | 'pick_track_tile';
+  stage:
+    | 'pick_enemy_pin'
+    | 'pick_own_pin'
+    | 'pick_track_tile'
+    | 'pick_wormhole_start'
+    | 'pick_wormhole_end'
+    | 'pick_deck_power';
   ownTokenIdx?: number;
+  wormholeStartIdx?: number;
 }
 
 interface NoMercyPowerDockProps {
@@ -44,8 +65,11 @@ interface NoMercyPowerDockProps {
   canCastNow: boolean;
   targeting: ActivePowerTargeting | null;
   tokens?: TokenPositions;
+  enabledPowers?: NoMercyPowerId[];
   newlyAcquiredPower?: { powerId: NoMercyPowerId; key: number } | null;
   onSelectPower: (powerId: NoMercyPowerId) => void;
+  onSelectPinTarget?: (color: PlayerColor, tokenIdx: number) => void;
+  onPickDeckPower?: (chosenPowerId: NoMercyPowerId) => void;
   onCancelTarget: () => void;
 }
 
@@ -53,39 +77,44 @@ const POWER_COUNTER_INFO: Record<
   NoMercyPowerId,
   { counter: string; safeStar: string }
 > = {
-  instant_kill: { counter: 'Blocked by Shield / Dodge', safeStar: 'Pierces ★' },
-  cluster_grenade: { counter: 'Blocked by Shield / Dodge', safeStar: 'Safe ★ protects' },
-  knockback_5: { counter: 'Blocked by Shield / Dodge', safeStar: 'Pierces ★' },
-  lightning_strike: { counter: 'Blocked by Shield / Dodge', safeStar: 'Safe ★ protects' },
-  iron_shield: { counter: 'Blocks 1 capture, strike, swap or freeze', safeStar: 'Self buff' },
-  dodge_evade: { counter: 'Evades 1 capture, strike, swap or freeze', safeStar: 'Self buff' },
-  blocker_wall: { counter: 'Blocks enemy path for 4 turns', safeStar: 'Non-★ tiles' },
+  instant_kill: { counter: 'Blocked by Shield / Dodge', safeStar: 'Safe ★ protects' },
+  cluster_grenade: { counter: 'Blocked by Shield / Dodge · ±2 tile splash', safeStar: 'Safe ★ protects' },
+  knockback_5: { counter: 'Chains into Landmines & Wormholes!', safeStar: 'Safe ★ protects' },
+  lightning_strike: { counter: 'Blocked by Shield / Dodge · 2 bolts', safeStar: 'Safe ★ protects' },
+  landmine_trap: { counter: 'Triggers when crossed OR landed on · Shield/Dodge blocks', safeStar: 'Pass-Through' },
+  iron_shield: { counter: 'Holds ground & blocks 1 capture, strike, mine, swap or freeze', safeStar: 'Self buff' },
+  dodge_evade: { counter: 'Evades 1 hit & ninja-sidesteps +2 steps forward!', safeStar: 'Dodge +2' },
+  blocker_wall: { counter: 'Blocks enemy path (pass-through & landing) for 7 turns', safeStar: '7 Turns' },
   cleanse_purge: { counter: 'Instantly thaws Ice + grants +1 Shield', safeStar: 'Usable frozen' },
+  dont_follow: { counter: 'Paints 3-tile trail immediately · Lasts 2 moves of that pin', safeStar: '2 Moves' },
   freeze_all: { counter: 'Resisted by Shield / Dodge · Thawed by Cleanse', safeStar: '1-turn cap' },
-  reverse_turn: { counter: 'Flips CW ↔ CCW (Skips foe in 2P)', safeStar: 'Global' },
-  pin_swap: { counter: 'Blocked by Shield / Dodge', safeStar: 'Pierces ★' },
-  nitro_boost: { counter: 'Adds +4 steps to next roll (blocked by Walls)', safeStar: 'Next roll' },
+  reverse_turn: { counter: 'Flips CW ↔ CCW (Skips foe in 2P unless Shielded)', safeStar: 'Global' },
+  pin_swap: { counter: 'Blocked by Shield / Dodge', safeStar: 'Safe ★ protects' },
+  wormhole_portal: { counter: 'Triggers when crossed OR landed on (A ↔ B, 9 turns)', safeStar: 'Pass-Through' },
+  nitro_boost: { counter: 'Adds +4 steps to next roll (needs pin on track)', safeStar: 'Next roll' },
+  lucky_six: { counter: 'Guaranteed 6 — never triggers Triple-6 forfeit!', safeStar: 'Safe 6!' },
+  pick_power: { counter: 'Choose any active power from the match Power Vault', safeStar: 'Wild Card' },
 };
 
 const COUNTER_MATRIX = [
   {
-    attack: 'Sniper / Bomb / Lightning / Push -5',
-    defense: 'Iron Shield or Shadow Dodge (absorbs 1 hit)',
+    attack: 'Strike / Grenade / Bolt / Push -5 / Pass-Through Landmine',
+    defense: 'Iron Shield holds ground · Shadow Dodge evades & sidesteps +2 forward!',
     tone: 'bg-[#FFF1F2] border-[#FDA4AF]',
   },
   {
-    attack: 'Cryo Freeze (Freezes enemies 1 turn)',
-    defense: 'Iron Shield / Dodge resists · Cryo Cleanse thaws + Shields',
+    attack: 'Cryo Freeze / 2P Reverse Skip',
+    defense: 'Iron Shield / Dodge resists · Aegis Cleanse thaws + grants Shield',
     tone: 'bg-[#ECFEFF] border-[#67E8F9]',
   },
   {
-    attack: 'Quantum Pin Swap',
-    defense: 'Iron Shield or Shadow Dodge blocks the swap',
+    attack: 'Quantum Swap / Rival Chasers',
+    defense: "Shield / Dodge blocks Swap · Don't Follow paints a 3-tile barrier behind your pin",
     tone: 'bg-[#FAF5FF] border-[#D8B4FE]',
   },
   {
-    attack: 'Nitro +4 / High-Roll Rush',
-    defense: 'Barricade Wall blocks path · Shockwave -5 shoves back',
+    attack: 'Pass-Through Wormhole / Nitro +4 / Safe Lucky 6',
+    defense: 'Cross ? Crates to loot powers · Push -5 chains rivals into Mines & Wormholes!',
     tone: 'bg-[#FFFBEB] border-[#FCD34D]',
   },
 ];
@@ -106,6 +135,8 @@ export function NoMercyPowerIcon({
       return <ArrowLeftCircle className={className} />;
     case 'lightning_strike':
       return <Zap className={className} />;
+    case 'landmine_trap':
+      return <CircleDot className={className} />;
     case 'iron_shield':
       return <Shield className={className} />;
     case 'dodge_evade':
@@ -114,14 +145,22 @@ export function NoMercyPowerIcon({
       return <BrickWall className={className} />;
     case 'cleanse_purge':
       return <Sparkles className={className} />;
+    case 'dont_follow':
+      return <ShieldOff className={className} />;
     case 'freeze_all':
       return <Snowflake className={className} />;
     case 'reverse_turn':
       return <RefreshCw className={className} />;
     case 'pin_swap':
       return <ArrowLeftRight className={className} />;
+    case 'wormhole_portal':
+      return <Orbit className={className} />;
     case 'nitro_boost':
       return <Flame className={className} />;
+    case 'lucky_six':
+      return <Dice6 className={className} />;
+    case 'pick_power':
+      return <Wand2 className={className} />;
   }
 }
 
@@ -132,8 +171,11 @@ export function NoMercyPowerDock({
   canCastNow,
   targeting,
   tokens,
+  enabledPowers,
   newlyAcquiredPower,
   onSelectPower,
+  onSelectPinTarget,
+  onPickDeckPower,
   onCancelTarget,
 }: NoMercyPowerDockProps) {
   const held = noMercyState?.heldPowers?.[actorColor] || [];
@@ -141,10 +183,15 @@ export function NoMercyPowerDock({
   const nitro = noMercyState?.nitroBonus?.[actorColor] || 0;
   const shields = noMercyState?.shields?.[actorColor] || 0;
   const dodges = noMercyState?.dodges?.[actorColor] || 0;
+  const luckySixPrimed = Boolean(noMercyState?.luckySix?.[actorColor]);
+  const myActiveTrails = (noMercyState?.trailGuards || []).filter(
+    (tg) => tg.ownerColor === actorColor
+  );
 
   const [inspectedPowerId, setInspectedPowerId] = useState<NoMercyPowerId | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [guideTab, setGuideTab] = useState<'all' | 'attack' | 'defense' | 'control' | 'counters'>('all');
+  const [guideTab, setGuideTab] = useState<'all' | 'attack' | 'defense' | 'control' | 'utility' | 'counters'>('all');
+  const [vaultTab, setVaultTab] = useState<'all' | 'attack' | 'defense' | 'control' | 'utility'>('all');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTriggeredRef = useRef(false);
@@ -175,13 +222,109 @@ export function NoMercyPowerDock({
     if (guideTab === 'all') return allPowerDefs;
     if (guideTab === 'attack') return allPowerDefs.filter((p) => p.category === 'attack');
     if (guideTab === 'defense') return allPowerDefs.filter((p) => p.category === 'defense');
-    if (guideTab === 'control') {
-      return allPowerDefs.filter((p) => p.category === 'control' || p.category === 'utility');
-    }
+    if (guideTab === 'control') return allPowerDefs.filter((p) => p.category === 'control');
+    if (guideTab === 'utility') return allPowerDefs.filter((p) => p.category === 'utility');
     return [];
   }, [guideTab, allPowerDefs]);
 
-  // Smart Turn Hint: gently pulse the highest-value tactical power when it is your turn
+  // Quick 1-tap target pin chips so crowded pins on small mobile screens are ALWAYS effortless to select
+  const quickPinTargets = useMemo(() => {
+    if (!targeting || !tokens) return [];
+    if (targeting.stage !== 'pick_own_pin' && targeting.stage !== 'pick_enemy_pin') return [];
+    const list: Array<{
+      color: PlayerColor;
+      tokenIdx: number;
+      label: string;
+      hasShield: boolean;
+      hasDodge: boolean;
+    }> = [];
+
+    if (targeting.stage === 'pick_own_pin') {
+      (tokens[actorColor] || []).forEach((step, idx) => {
+        if (step >= 0 && step <= 50) {
+          list.push({
+            color: actorColor,
+            tokenIdx: idx,
+            label: `Your #${idx + 1}`,
+            hasShield: false,
+            hasDodge: false,
+          });
+        }
+      });
+      return list;
+    }
+
+    const ownSwapG =
+      targeting.powerId === 'pin_swap' && targeting.ownTokenIdx !== undefined
+        ? getGlobalTrackIndex(actorColor, tokens[actorColor]?.[targeting.ownTokenIdx] ?? -1)
+        : null;
+
+    const colors: PlayerColor[] =
+      seats.length > 0 ? seats.map((s) => s.color) : ['red', 'green', 'yellow', 'blue'];
+    colors.forEach((c) => {
+      if (c === actorColor || noMercyState?.eliminated?.[c]) return;
+      const seatLabel =
+        seats.find((s) => s.color === c)?.name.replace(/\s*\(Bot\)\s*/i, '').split(' ')[0] ||
+        c.charAt(0).toUpperCase() + c.slice(1);
+      const hasShield = (noMercyState?.shields?.[c] || 0) > 0;
+      const hasDodge = (noMercyState?.dodges?.[c] || 0) > 0;
+      (tokens[c] || []).forEach((step, idx) => {
+        if (step < 0 || step > 50) return;
+        const gIdx = getGlobalTrackIndex(c, step);
+        if (gIdx === null || SAFE_TRACK_INDICES.has(gIdx)) return;
+        if (ownSwapG !== null && ownSwapG === gIdx) return;
+        list.push({
+          color: c,
+          tokenIdx: idx,
+          label: `${seatLabel} #${idx + 1}`,
+          hasShield,
+          hasDodge,
+        });
+      });
+    });
+    return list;
+  }, [targeting, tokens, actorColor, seats, noMercyState]);
+
+  // Live readiness state so players can see at a glance which held powers have valid targets right now
+  const boardReadiness = useMemo(() => {
+    const ownSteps = tokens?.[actorColor] || [];
+    const hasOwnOnOuter = ownSteps.some((s) => s >= 0 && s <= 50);
+    const hasOwnAnyTrack = ownSteps.some((s) => s >= 0 && s < 56);
+    const hasOwnNearHome = ownSteps.some((s) => s >= 34 && s <= 50);
+    let maxExposedEnemyStep = -1;
+    let hasExposedEnemy = false;
+    if (tokens) {
+      (['red', 'green', 'yellow', 'blue'] as PlayerColor[]).forEach((c) => {
+        if (c === actorColor || noMercyState?.eliminated?.[c]) return;
+        (tokens[c] || []).forEach((s) => {
+          const g = getGlobalTrackIndex(c, s);
+          if (g !== null && !SAFE_TRACK_INDICES.has(g)) {
+            hasExposedEnemy = true;
+            if (s > maxExposedEnemyStep) maxExposedEnemyStep = s;
+          }
+        });
+      });
+    }
+    return { hasOwnOnOuter, hasOwnAnyTrack, hasOwnNearHome, hasExposedEnemy, maxExposedEnemyStep };
+  }, [tokens, actorColor, noMercyState?.eliminated]);
+
+  const isPowerReadyNow = (powerId: NoMercyPowerId): boolean => {
+    if (powerId === 'lucky_six') return !luckySixPrimed;
+    if (powerId === 'nitro_boost') return nitro === 0 && (boardReadiness.hasOwnAnyTrack || luckySixPrimed);
+    if (
+      powerId === 'instant_kill' ||
+      powerId === 'knockback_5' ||
+      powerId === 'cluster_grenade' ||
+      powerId === 'lightning_strike'
+    ) {
+      return boardReadiness.hasExposedEnemy;
+    }
+    if (powerId === 'pin_swap') return boardReadiness.hasOwnOnOuter && boardReadiness.hasExposedEnemy;
+    if (powerId === 'dont_follow') return boardReadiness.hasOwnOnOuter;
+    return true;
+  };
+
+  // Smart Turn Hint: gently pulse the highest-value READY tactical power when it is your turn
   const recommendedPowerId = useMemo<NoMercyPowerId | null>(() => {
     if (!canCastNow || held.length === 0) return null;
 
@@ -189,38 +332,45 @@ export function NoMercyPowerDock({
       return held.includes('cleanse_purge') ? 'cleanse_purge' : null;
     }
 
-    const ownSteps = tokens?.[actorColor] || [];
-    const hasOwnNearHome = ownSteps.some((s) => s >= 34 && s <= 50);
-    const hasOwnOnOuter = ownSteps.some((s) => s >= 0 && s <= 50);
-
-    const enemySteps: number[] = [];
-    if (tokens) {
-      (['red', 'green', 'yellow', 'blue'] as PlayerColor[]).forEach((c) => {
-        if (c === actorColor || noMercyState?.eliminated?.[c]) return;
-        (tokens[c] || []).forEach((s) => {
-          if (s >= 0 && s <= 50) enemySteps.push(s);
-        });
-      });
+    if (held.includes('pick_power')) {
+      return 'pick_power';
     }
-    const maxEnemyStep = enemySteps.length > 0 ? Math.max(...enemySteps) : -1;
-
-    if (hasOwnNearHome && nitro === 0 && held.includes('nitro_boost')) {
+    if (!luckySixPrimed && held.includes('lucky_six')) {
+      return 'lucky_six';
+    }
+    if (boardReadiness.hasOwnNearHome && nitro === 0 && held.includes('nitro_boost')) {
       return 'nitro_boost';
     }
-    if (maxEnemyStep >= 28) {
-      for (const atk of ['instant_kill', 'cluster_grenade', 'knockback_5', 'lightning_strike'] as NoMercyPowerId[]) {
+    if (boardReadiness.hasExposedEnemy && boardReadiness.maxExposedEnemyStep >= 24) {
+      for (const atk of [
+        'instant_kill',
+        'cluster_grenade',
+        'landmine_trap',
+        'knockback_5',
+        'lightning_strike',
+      ] as NoMercyPowerId[]) {
         if (held.includes(atk)) return atk;
       }
     }
-    if (hasOwnOnOuter && shields === 0 && dodges === 0) {
-      if (held.includes('iron_shield')) return 'iron_shield';
+    if (boardReadiness.hasOwnOnOuter && shields === 0 && dodges === 0) {
       if (held.includes('dodge_evade')) return 'dodge_evade';
+      if (held.includes('iron_shield')) return 'iron_shield';
+      if (held.includes('dont_follow')) return 'dont_follow';
     }
-    if (hasOwnOnOuter && nitro === 0 && held.includes('nitro_boost')) {
+    if (boardReadiness.hasOwnAnyTrack && nitro === 0 && held.includes('nitro_boost')) {
       return 'nitro_boost';
     }
     return null;
-  }, [canCastNow, held, frozen, tokens, actorColor, noMercyState?.eliminated, nitro, shields, dodges]);
+  }, [
+    canCastNow,
+    held,
+    frozen,
+    boardReadiness,
+    nitro,
+    shields,
+    dodges,
+    luckySixPrimed,
+  ]);
 
   const startLongPress = (powerId: NoMercyPowerId) => {
     longPressTriggeredRef.current = false;
@@ -331,27 +481,67 @@ export function NoMercyPowerDock({
         )}
 
         {targeting ? (
-          <div className="flex min-h-[32px] items-center justify-between gap-2 rounded-lg border border-[#111827] bg-[#FEF9C3] px-2 py-0.5">
-            <div className="min-w-0 flex items-center gap-1.5">
-              <span className="text-[10px] font-display font-black uppercase text-[#B45309] shrink-0">
-                {getNoMercyPowerDef(targeting.powerId).shortName}:
-              </span>
-              <span className="truncate text-[11px] font-extrabold text-[#111827]">
-                {targeting.stage === 'pick_own_pin'
-                  ? 'Tap YOUR track pin'
-                  : targeting.stage === 'pick_enemy_pin'
-                    ? 'Tap ENEMY track pin'
-                    : 'Tap highlighted tile'}
-              </span>
+          <div className="flex flex-col gap-1 rounded-lg border border-[#111827] bg-[#FEF9C3] px-2 py-1">
+            <div className="flex min-h-[26px] items-center justify-between gap-2">
+              <div className="min-w-0 flex items-center gap-1.5">
+                <span className="text-[10px] font-display font-black uppercase text-[#B45309] shrink-0">
+                  {getNoMercyPowerDef(targeting.powerId).shortName}:
+                </span>
+                <span className="truncate text-[11px] font-extrabold text-[#111827]">
+                  {targeting.stage === 'pick_own_pin'
+                    ? targeting.powerId === 'dont_follow'
+                      ? 'Tap YOUR pin — paints 3-tile trail for 2 moves'
+                      : 'Step 1/2: Tap YOUR track pin'
+                    : targeting.stage === 'pick_enemy_pin'
+                      ? targeting.powerId === 'pin_swap'
+                        ? 'Step 2/2: Tap ENEMY pin to swap'
+                        : 'Tap ENEMY track pin'
+                      : targeting.stage === 'pick_wormhole_start'
+                        ? 'Step 1/2: Tap Portal A (warps on crossing!)'
+                        : targeting.stage === 'pick_wormhole_end'
+                          ? 'Step 2/2: Tap Portal B (linked warp exit!)'
+                          : targeting.stage === 'pick_deck_power'
+                            ? 'Choose a power from the Vault'
+                            : targeting.powerId === 'landmine_trap'
+                              ? 'Tap any non-★ square (blasts rivals crossing it!)'
+                              : targeting.powerId === 'blocker_wall'
+                                ? 'Tap any non-★ square (7-turn barrier)'
+                                : 'Tap any highlighted square'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onCancelTarget}
+                className="flex min-h-[26px] shrink-0 items-center gap-0.5 rounded-lg border-2 border-[#111827] bg-white px-2 text-[10px] font-display font-extrabold text-[#111827] hover:bg-[#FEE2E2] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+                Cancel
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onCancelTarget}
-              className="flex min-h-[26px] shrink-0 items-center gap-0.5 rounded-lg border-2 border-[#111827] bg-white px-2 text-[10px] font-display font-extrabold text-[#111827] hover:bg-[#FEE2E2] cursor-pointer"
-            >
-              <X className="h-3 w-3" />
-              Cancel
-            </button>
+            {quickPinTargets.length > 0 && onSelectPinTarget && (
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
+                {quickPinTargets.map((item) => (
+                  <button
+                    key={`qt-${item.color}-${item.tokenIdx}`}
+                    type="button"
+                    onClick={() => onSelectPinTarget(item.color, item.tokenIdx)}
+                    className="shrink-0 inline-flex items-center gap-1 rounded-md border border-[#111827] bg-white hover:bg-[#FFFBEB] active:scale-95 px-2 py-1 text-[10px] font-display font-extrabold text-[#111827] shadow-[0_1px_0_#111827] cursor-pointer"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full border border-[#111827] shrink-0"
+                      style={{ backgroundColor: PIN_CHIP_HEX[item.color] }}
+                    />
+                    <span>{item.label}</span>
+                    {item.hasShield && (
+                      <Shield className="w-2.5 h-2.5 text-[#0284C7] shrink-0" aria-label="Shielded" />
+                    )}
+                    {!item.hasShield && item.hasDodge && (
+                      <Ghost className="w-2.5 h-2.5 text-[#0D9488] shrink-0" aria-label="Dodge active" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex items-center gap-1 min-h-[32px]">
@@ -398,6 +588,23 @@ export function NoMercyPowerDock({
             )}
 
             {/* Active Self-Buffs */}
+            {luckySixPrimed && (
+              <span
+                className="shrink-0 inline-flex items-center gap-0.5 rounded-md bg-[#FEF08A] border border-[#CA8A04] px-1 py-0.5 text-[9px] font-display font-black text-[#854D0E] leading-none"
+                title="Lucky 6 primed — next roll is guaranteed 6!"
+              >
+                <Dice6 className="h-2.5 w-2.5" />6!
+              </span>
+            )}
+            {myActiveTrails.length > 0 && (
+              <span
+                className="shrink-0 inline-flex items-center gap-0.5 rounded-md bg-[#D1FAE5] border border-[#059669] px-1 py-0.5 text-[9px] font-display font-black text-[#065F46] leading-none"
+                title="Don't Follow trail active"
+              >
+                <ShieldOff className="h-2.5 w-2.5" />
+                {Math.max(...myActiveTrails.map((t) => t.rollsRemaining)) || '★'}
+              </span>
+            )}
             {nitro > 0 && (
               <span className="shrink-0 inline-flex items-center gap-0.5 rounded-md bg-[#FEF3C7] border border-[#F59E0B] px-1 py-0.5 text-[9px] font-display font-black text-[#B45309] leading-none">
                 <Flame className="h-2.5 w-2.5" />+{nitro}
@@ -413,7 +620,7 @@ export function NoMercyPowerDock({
             {/* Inline Power Slots */}
             {held.length === 0 ? (
               <div className="flex-1 min-w-0 flex items-center justify-center rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2 h-[30px] text-[10px] font-bold text-[#64748B] truncate">
-                Hit <span className="mx-1 text-[#B45309] font-black">? Crates</span> (0/3)
+                Cross <span className="mx-1 text-[#B45309] font-black">? Crates</span> to loot (0/3)
               </div>
             ) : (
               <div className="flex-1 min-w-0 grid grid-cols-3 gap-1">
@@ -422,7 +629,8 @@ export function NoMercyPowerDock({
                   const cat = NO_MERCY_CATEGORY_META[def.category];
                   const allowedWhenFrozen = powerId === 'cleanse_purge';
                   const usable = canCastNow && (frozen === 0 || allowedWhenFrozen);
-                  const isHinted = usable && recommendedPowerId === powerId;
+                  const readyNow = isPowerReadyNow(powerId);
+                  const isHinted = usable && readyNow && recommendedPowerId === powerId;
                   const isNewlyEquipped =
                     Boolean(newlyAcquiredPower) && idx === acquiredSlotIdx;
                   return (
@@ -450,8 +658,8 @@ export function NoMercyPowerDock({
                       className={`relative overflow-hidden flex h-[30px] items-center justify-between gap-1 rounded-lg border-2 px-1.5 text-left transition-all ${
                         usable
                           ? `bg-gradient-to-br ${def.bgGradient} border-[#111827] text-white shadow-[0_2px_0_#111827] active:translate-y-0.5 cursor-pointer ${
-                              isHinted ? 'animate-nm-hint-pulse ring-2 ring-[#FACC15]' : ''
-                            }`
+                              !readyNow ? 'opacity-75 saturate-75' : ''
+                            } ${isHinted ? 'animate-nm-hint-pulse ring-2 ring-[#FACC15]' : ''}`
                           : isNewlyEquipped
                             ? `bg-gradient-to-br ${def.bgGradient} border-[#111827] text-white opacity-95 cursor-not-allowed`
                             : 'border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B] cursor-not-allowed'
@@ -549,10 +757,11 @@ export function NoMercyPowerDock({
             <div className="shrink-0 px-3 pt-2.5 pb-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar border-b border-[#E2E8F0]">
               {(
                 [
-                  { id: 'all', label: 'All (12)' },
+                  { id: 'all', label: `All (${ALL_NO_MERCY_POWER_IDS.length})` },
                   { id: 'attack', label: 'Attack' },
                   { id: 'defense', label: 'Defense' },
                   { id: 'control', label: 'Control' },
+                  { id: 'utility', label: 'Special' },
                   { id: 'counters', label: 'Counters' },
                 ] as const
               ).map((tab) => (
@@ -586,7 +795,7 @@ export function NoMercyPowerDock({
                     </div>
                   ))}
                   <div className="rounded-2xl border-2 border-[#CBD5E1] bg-[#F8FAFC] p-2.5 text-[11px] font-bold text-[#334155]">
-                    Safe Stars (★) block normal captures, Cluster Bombs, and Sky Lightning. Orbital Strike, Shockwave -5, and Quantum Swap pierce Safe Stars unless you hold Shield or Dodge.
+                    Safe Stars (★) protect pins from normal captures, Orbital Strike, Cluster Grenades, Shockwave -5, Sky Lightning, and Quantum Swap. Barricade Walls, Landmines, and Wormholes can only be placed on non-Safe track squares.
                   </div>
                 </div>
               ) : (
@@ -632,6 +841,122 @@ export function NoMercyPowerDock({
           </div>
         </div>
       )}
+
+      {/* Interactive Power Vault Modal ("Pick Your Power" Wild Card Selector) */}
+      {targeting?.stage === 'pick_deck_power' && onPickDeckPower && (() => {
+        const sourceIds = (
+          enabledPowers && enabledPowers.length > 0 ? enabledPowers : ALL_NO_MERCY_POWER_IDS
+        ).filter((id) => id !== 'pick_power');
+        const deckDefs = (
+          sourceIds.length > 0
+            ? sourceIds
+            : ALL_NO_MERCY_POWER_IDS.filter((id) => id !== 'pick_power')
+        ).map((id) => getNoMercyPowerDef(id));
+        const visibleVaultPowers =
+          vaultTab === 'all' ? deckDefs : deckDefs.filter((p) => p.category === vaultTab);
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pick Your Power Vault"
+            onClick={onCancelTarget}
+            className="fixed inset-0 z-50 bg-[#090D1F]/70 backdrop-blur-xs flex items-center justify-center p-3"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg max-h-[84dvh] flex flex-col rounded-3xl bg-white border-2 border-[#111827] shadow-[0_8px_0_#111827,0_22px_50px_rgba(236,72,153,0.35)] overflow-hidden text-[#111827] animate-nm-vault-pop"
+            >
+              {/* Radiant Vault Header */}
+              <div className="shrink-0 px-4 py-3 bg-gradient-to-r from-[#FDF2F8] via-[#F5F3FF] to-[#FEF9C3] border-b-2 border-[#111827] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-9 h-9 rounded-2xl bg-gradient-to-br from-[#EC4899] to-[#7C3AED] border-2 border-[#111827] text-white flex items-center justify-center shrink-0 shadow-[0_2px_0_#111827]">
+                    <Wand2 className="w-4.5 h-4.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="font-display text-base font-black text-[#111827] leading-tight">
+                      Power Vault — Pick Any Power!
+                    </h2>
+                    <p className="text-[11px] font-bold text-[#475569] truncate">
+                      Tap a card to summon it into your slot immediately
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onCancelTarget}
+                  aria-label="Cancel power pick"
+                  className="w-9 h-9 rounded-xl bg-white border-2 border-[#111827] flex items-center justify-center cursor-pointer hover:bg-[#FEE2E2] shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Category Filter Bar */}
+              <div className="shrink-0 px-3 pt-2.5 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[#E2E8F0] bg-[#F8FAFC]">
+                {(
+                  [
+                    { id: 'all', label: `All (${deckDefs.length})` },
+                    { id: 'attack', label: 'Attack' },
+                    { id: 'defense', label: 'Defense' },
+                    { id: 'control', label: 'Control' },
+                    { id: 'utility', label: 'Special' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setVaultTab(tab.id)}
+                    className={`px-3 py-1.5 rounded-xl font-display text-[11px] font-extrabold whitespace-nowrap cursor-pointer border-2 transition ${
+                      vaultTab === tab.id
+                        ? 'bg-[#7C3AED] text-white border-[#111827] shadow-[0_2px_0_#111827]'
+                        : 'bg-white text-[#475569] border-[#CBD5E1] hover:border-[#111827]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Interactive Deck Card Grid */}
+              <div className="flex-1 overflow-y-auto p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 no-scrollbar">
+                {visibleVaultPowers.map((power) => {
+                  const cat = NO_MERCY_CATEGORY_META[power.category];
+                  return (
+                    <button
+                      key={power.id}
+                      type="button"
+                      onClick={() => onPickDeckPower(power.id)}
+                      className="group text-left rounded-2xl border-2 border-[#111827] bg-white hover:bg-[#FFFBEB] p-2.5 shadow-[0_3px_0_#111827] active:translate-y-0.5 active:shadow-[0_1px_0_#111827] transition-all cursor-pointer flex items-start gap-2.5 min-h-[68px]"
+                    >
+                      <div
+                        className={`w-10 h-10 rounded-xl border-2 border-[#111827] bg-gradient-to-br ${power.bgGradient} text-white flex items-center justify-center shrink-0 shadow-[0_2px_0_#111827] group-hover:scale-105 transition-transform`}
+                      >
+                        <NoMercyPowerIcon powerId={power.id} className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-display text-xs font-black text-[#111827] truncate">
+                            {power.name}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[8px] font-display font-black uppercase shrink-0 border border-[#111827]/15 ${cat.pillBg} ${cat.pillText}`}
+                          >
+                            {power.badgeText}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] font-semibold text-[#475569] leading-snug mt-0.5 line-clamp-2">
+                          {power.description}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </>
   );
 }

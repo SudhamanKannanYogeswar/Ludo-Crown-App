@@ -7,9 +7,12 @@ import {
 import {
   NoMercyConfig,
   NoMercyFxEvent,
+  NoMercyLandmine,
   NoMercyPowerId,
   NoMercyRoomState,
+  NoMercyTrailGuard,
   NoMercyWall,
+  NoMercyWormhole,
   PlayerColor,
   RoomSeat,
   TokenPositions,
@@ -26,8 +29,8 @@ import {
 
 const ALL_COLORS: PlayerColor[] = ['red', 'green', 'yellow', 'blue'];
 const MAX_HELD_POWERS = 3;
-const MYSTERY_CRATE_TARGET_COUNT = 6;
-const WALL_DEFAULT_TURNS = 4;
+const MYSTERY_CRATE_TARGET_COUNT = 7;
+const WALL_DEFAULT_TURNS = 7;
 const BATTLE_ROYALE_STARTING_LIVES = 4;
 
 function emptyNumberRecord(defaultVal = 0): Record<PlayerColor, number> {
@@ -46,6 +49,29 @@ function emptyBoolRecord(defaultVal = false): Record<PlayerColor, boolean> {
     yellow: defaultVal,
     blue: defaultVal,
   };
+}
+
+const WORMHOLE_DEFAULT_TURNS = 9;
+const MAX_LANDMINES = 6;
+const MAX_WORMHOLES = 2;
+const MAX_TRAIL_GUARDS = 6;
+const MAX_TRAIL_TILES = 7;
+
+// Lightweight per-match shuffle-bag tracker (zero Firestore payload overhead!) so Mystery Crates
+// cycle cleanly through EVERY enabled power before repeating the same powers over and over.
+const matchPowerBags = new Map<number, Set<NoMercyPowerId>>();
+
+function getOrResetMatchBag(matchKey: number): Set<NoMercyPowerId> {
+  let bag = matchPowerBags.get(matchKey);
+  if (!bag) {
+    if (matchPowerBags.size > 12) {
+      const oldestKey = matchPowerBags.keys().next().value;
+      if (oldestKey !== undefined) matchPowerBags.delete(oldestKey);
+    }
+    bag = new Set<NoMercyPowerId>();
+    matchPowerBags.set(matchKey, bag);
+  }
+  return bag;
 }
 
 export function cloneNoMercyState(state: NoMercyRoomState): NoMercyRoomState {
@@ -69,6 +95,15 @@ export function cloneNoMercyState(state: NoMercyRoomState): NoMercyRoomState {
     lives: { ...emptyNumberRecord(0), ...(state?.lives || {}) },
     eliminated: { ...emptyBoolRecord(false), ...(state?.eliminated || {}) },
     nitroBonus: { ...emptyNumberRecord(0), ...(state?.nitroBonus || {}) },
+    luckySix: { ...emptyBoolRecord(false), ...(state?.luckySix || {}) },
+    landmines: Array.isArray(state?.landmines) ? state.landmines.map((m) => ({ ...m })) : [],
+    wormholes: Array.isArray(state?.wormholes) ? state.wormholes.map((w) => ({ ...w })) : [],
+    trailGuards: Array.isArray(state?.trailGuards)
+      ? state.trailGuards.map((tg) => ({
+          ...tg,
+          trailTiles: Array.isArray(tg.trailTiles) ? [...tg.trailTiles] : [],
+        }))
+      : [],
     lastFx: state?.lastFx
       ? {
           ...state.lastFx,
@@ -83,10 +118,19 @@ export function cloneNoMercyState(state: NoMercyRoomState): NoMercyRoomState {
 function getAllValidMysteryTrackIndices(
   tokens: TokenPositions,
   walls: NoMercyWall[],
-  existingBoxes: number[]
+  existingBoxes: number[],
+  landmines: NoMercyLandmine[] = [],
+  wormholes: NoMercyWormhole[] = [],
+  trailGuards: NoMercyTrailGuard[] = []
 ): number[] {
   const occupied = new Set<number>(existingBoxes);
   walls.forEach((w) => occupied.add(w.trackIdx));
+  landmines.forEach((m) => occupied.add(m.trackIdx));
+  wormholes.forEach((wh) => {
+    occupied.add(wh.entryIdx);
+    occupied.add(wh.exitIdx);
+  });
+  trailGuards.forEach((tg) => tg.trailTiles.forEach((idx) => occupied.add(idx)));
   ALL_COLORS.forEach((c) => {
     (tokens[c] || []).forEach((pos) => {
       const g = getGlobalTrackIndex(c, pos);
@@ -107,11 +151,21 @@ export function replenishMysteryBoxes(
   tokens: TokenPositions,
   walls: NoMercyWall[],
   currentBoxes: number[],
-  targetCount = MYSTERY_CRATE_TARGET_COUNT
+  targetCount = MYSTERY_CRATE_TARGET_COUNT,
+  landmines: NoMercyLandmine[] = [],
+  wormholes: NoMercyWormhole[] = [],
+  trailGuards: NoMercyTrailGuard[] = []
 ): number[] {
   const next = [...currentBoxes].slice(0, targetCount);
   if (next.length >= targetCount) return next;
-  const pool = getAllValidMysteryTrackIndices(tokens, walls, next);
+  const pool = getAllValidMysteryTrackIndices(
+    tokens,
+    walls,
+    next,
+    landmines,
+    wormholes,
+    trailGuards
+  );
   while (next.length < targetCount && pool.length > 0) {
     const pickIdx = Math.floor(Math.random() * pool.length);
     const chosen = pool.splice(pickIdx, 1)[0];
@@ -146,10 +200,30 @@ export function pickRandomPowerForSeat(
   color: PlayerColor
 ): NoMercyPowerId {
   const pool = getPowerPoolForSeat(config, state, color);
-  const held = new Set(state.heldPowers[color] || []);
-  const unheld = pool.filter((id) => !held.has(id));
-  const source = unheld.length > 0 ? unheld : pool;
-  return source[Math.floor(Math.random() * source.length)];
+  const myHeld = new Set(state.heldPowers[color] || []);
+  const tableHeld = new Set<NoMercyPowerId>();
+  ALL_COLORS.forEach((c) => {
+    (state.heldPowers[c] || []).forEach((id) => tableHeld.add(id));
+  });
+
+  const bagKey = state.startedAtMs || 1;
+  const dealtBag = getOrResetMatchBag(bagKey);
+
+  // Tier 1: Never dealt yet in this shuffle cycle AND not currently held by anyone at the table
+  let candidates = pool.filter((id) => !dealtBag.has(id) && !tableHeld.has(id));
+  // Tier 2: Never dealt yet in this cycle AND not held by this player
+  if (candidates.length === 0) {
+    candidates = pool.filter((id) => !dealtBag.has(id) && !myHeld.has(id));
+  }
+  // Tier 3: Entire pool was dealt — reset the shuffle bag and prefer powers not held by this player
+  if (candidates.length === 0) {
+    dealtBag.clear();
+    candidates = pool.filter((id) => !myHeld.has(id));
+  }
+  const source = candidates.length > 0 ? candidates : pool;
+  const chosen = source[Math.floor(Math.random() * source.length)] || 'instant_kill';
+  dealtBag.add(chosen);
+  return chosen;
 }
 
 export function createInitialNoMercyState(
@@ -171,6 +245,10 @@ export function createInitialNoMercyState(
     lives: emptyNumberRecord(config.variant === 'battle_royale' ? BATTLE_ROYALE_STARTING_LIVES : 0),
     eliminated: emptyBoolRecord(false),
     nitroBonus: emptyNumberRecord(0),
+    luckySix: emptyBoolRecord(false),
+    landmines: [],
+    wormholes: [],
+    trailGuards: [],
     startedAtMs: nowMs,
     chaseDurationMs: Math.max(180_000, Math.min(300_000, config.chaseDurationMs || 240_000)),
     leaderPhaseActive: false,
@@ -179,41 +257,69 @@ export function createInitialNoMercyState(
 
   base.mysteryTiles = replenishMysteryBoxes(tokens, [], []);
 
-  // Give each seated player a starting power pack so action starts Turn 1!
-  const allowedPool =
-    config.variant === 'custom_draft' && config.enabledPowers.length > 0
+  // Draw Turn-1 starting hands from the FULL enabled pool (1 Offense/Control + 1 Defense/Utility),
+  // avoiding duplicates across players so the match immediately showcases a rich variety of all 17 powers!
+  const allowedPool: NoMercyPowerId[] =
+    (config.variant === 'custom_draft' || config.variant === 'classic_chaos') &&
+    config.enabledPowers.length > 0
       ? config.enabledPowers
       : ALL_NO_MERCY_POWER_IDS;
 
-  seats.forEach((seat, idx) => {
+  const dealtBag = getOrResetMatchBag(nowMs);
+  dealtBag.clear();
+  const tablePicked = new Set<NoMercyPowerId>();
+
+  const pickBalancedStarter = (
+    primaryPool: NoMercyPowerId[],
+    fallbackPool: NoMercyPowerId[],
+    seatExclude: Set<NoMercyPowerId>
+  ): NoMercyPowerId => {
+    const freshPrimary = primaryPool.filter((id) => !seatExclude.has(id) && !tablePicked.has(id));
+    if (freshPrimary.length > 0) {
+      return freshPrimary[Math.floor(Math.random() * freshPrimary.length)];
+    }
+    const freshFallback = fallbackPool.filter((id) => !seatExclude.has(id) && !tablePicked.has(id));
+    if (freshFallback.length > 0) {
+      return freshFallback[Math.floor(Math.random() * freshFallback.length)];
+    }
+    const anyPrimary = primaryPool.filter((id) => !seatExclude.has(id));
+    if (anyPrimary.length > 0) {
+      return anyPrimary[Math.floor(Math.random() * anyPrimary.length)];
+    }
+    const anyFallback = fallbackPool.filter((id) => !seatExclude.has(id));
+    if (anyFallback.length > 0) {
+      return anyFallback[Math.floor(Math.random() * anyFallback.length)];
+    }
+    return fallbackPool[Math.floor(Math.random() * fallbackPool.length)] || 'instant_kill';
+  };
+
+  const activeCategoryPool = allowedPool.filter((id) => {
+    const cat = getNoMercyPowerDef(id).category;
+    return cat === 'attack' || cat === 'control';
+  });
+  const supportCategoryPool = allowedPool.filter((id) => {
+    const cat = getNoMercyPowerDef(id).category;
+    return cat === 'defense' || cat === 'utility';
+  });
+
+  seats.forEach((seat) => {
     const c = seat.color;
+    const seatPicked = new Set<NoMercyPowerId>();
     if (config.variant === 'battle_royale') {
       base.shields[c] = 1;
-      const starter: NoMercyPowerId = idx % 2 === 0 ? 'cluster_grenade' : 'instant_kill';
-      base.heldPowers[c] = [starter, 'dodge_evade'];
-    } else if (config.variant === 'chase_leader') {
-      base.heldPowers[c] = ['nitro_boost', 'knockback_5'];
-    } else if (config.variant === 'custom_draft') {
-      const p1 = allowedPool[idx % allowedPool.length];
-      const p2 = allowedPool[(idx + 1) % allowedPool.length];
-      base.heldPowers[c] = p1 === p2 ? [p1] : [p1, p2];
-    } else {
-      // Classic No Mercy: balanced randomized starter (1 Offense/Utility + 1 Defense) so every seat starts fair!
-      const offensePool = allowedPool.filter((id) => {
-        const cat = getNoMercyPowerDef(id).category;
-        return cat === 'attack' || cat === 'utility' || cat === 'control';
-      });
-      const defensePool = allowedPool.filter((id) => getNoMercyPowerDef(id).category === 'defense');
-      const p1 =
-        offensePool.length > 0
-          ? offensePool[Math.floor(Math.random() * offensePool.length)]
-          : allowedPool[idx % allowedPool.length];
-      const p2 =
-        defensePool.length > 0
-          ? defensePool[Math.floor(Math.random() * defensePool.length)]
-          : allowedPool[(idx + 1) % allowedPool.length];
-      base.heldPowers[c] = p1 === p2 ? [p1] : [p1, p2];
     }
+
+    const p1 = pickBalancedStarter(activeCategoryPool, allowedPool, seatPicked);
+    seatPicked.add(p1);
+    tablePicked.add(p1);
+    dealtBag.add(p1);
+
+    const p2 = pickBalancedStarter(supportCategoryPool, allowedPool, seatPicked);
+    seatPicked.add(p2);
+    tablePicked.add(p2);
+    dealtBag.add(p2);
+
+    base.heldPowers[c] = p1 === p2 ? [p1] : [p1, p2];
 
     // Optional pre-match rewarded ad bonus power-up (fills Slot 3/3 cleanly)
     if (
@@ -229,6 +335,7 @@ export function createInitialNoMercyState(
         }
       }
       base.heldPowers[c] = [...base.heldPowers[c], granted].slice(0, MAX_HELD_POWERS);
+      dealtBag.add(granted);
     }
   });
 
@@ -267,21 +374,35 @@ export function isStepBlockedByOpponentWall(
   color: PlayerColor,
   fromStep: number,
   diceValue: number,
-  walls: NoMercyWall[]
+  walls: NoMercyWall[],
+  trailGuards: NoMercyTrailGuard[] = []
 ): boolean {
-  if (!walls || walls.length === 0) return false;
-  const enemyWalls = new Set(
-    walls.filter((w) => w.ownerColor !== color && w.turnsRemaining > 0).map((w) => w.trackIdx)
-  );
-  if (enemyWalls.size === 0) return false;
+  const blockedTiles = new Set<number>();
+  if (walls && walls.length > 0) {
+    for (const w of walls) {
+      if (w.ownerColor !== color && w.turnsRemaining > 0) {
+        blockedTiles.add(w.trackIdx);
+      }
+    }
+  }
+  if (trailGuards && trailGuards.length > 0) {
+    for (const tg of trailGuards) {
+      if (tg.ownerColor !== color && Array.isArray(tg.trailTiles)) {
+        for (const tileIdx of tg.trailTiles) {
+          blockedTiles.add(tileIdx);
+        }
+      }
+    }
+  }
+  if (blockedTiles.size === 0) return false;
 
   if (fromStep === -1) {
-    return enemyWalls.has(START_TRACK_INDEX[color]);
+    return blockedTiles.has(START_TRACK_INDEX[color]);
   }
   const targetStep = fromStep + diceValue;
   for (let step = fromStep + 1; step <= Math.min(targetStep, 50); step++) {
     const g = getGlobalTrackIndex(color, step);
-    if (g !== null && enemyWalls.has(g)) {
+    if (g !== null && blockedTiles.has(g)) {
       return true;
     }
   }
@@ -303,7 +424,8 @@ export function getNoMercyMovableTokenIndices(
   color: PlayerColor,
   diceValue: number,
   walls: NoMercyWall[] = [],
-  rawDiceValue?: number
+  rawDiceValue?: number,
+  trailGuards: NoMercyTrailGuard[] = []
 ): number[] {
   const positions = tokens[color] || [-1, -1, -1, -1];
   const effectiveRawDice = rawDiceValue ?? diceValue;
@@ -312,13 +434,16 @@ export function getNoMercyMovableTokenIndices(
   for (let i = 0; i < 4; i++) {
     const step = positions[i];
     if (step === -1) {
-      if (effectiveRawDice === 6 && !isStepBlockedByOpponentWall(color, step, diceValue, walls)) {
+      if (
+        effectiveRawDice === 6 &&
+        !isStepBlockedByOpponentWall(color, step, diceValue, walls, trailGuards)
+      ) {
         movable.push(i);
       }
     } else if (
       step < 56 &&
       step + diceValue <= 56 &&
-      !isStepBlockedByOpponentWall(color, step, diceValue, walls)
+      !isStepBlockedByOpponentWall(color, step, diceValue, walls, trailGuards)
     ) {
       movable.push(i);
     }
@@ -327,14 +452,59 @@ export function getNoMercyMovableTokenIndices(
 }
 
 export function decrementWallsOnTurnEnd(state: NoMercyRoomState): void {
-  state.walls = state.walls
+  state.walls = (state.walls || [])
     .map((w) => ({ ...w, turnsRemaining: w.turnsRemaining - 1 }))
     .filter((w) => w.turnsRemaining > 0);
+  state.wormholes = (state.wormholes || [])
+    .map((wh) => ({ ...wh, turnsRemaining: wh.turnsRemaining - 1 }))
+    .filter((wh) => wh.turnsRemaining > 0);
+}
+
+/**
+ * Expires any Don't Follow trails belonging to `color` whose 2 rolls have finished
+ * (called at the start of `color`'s next roll so the 2nd roll's blazing trail stays active
+ * throughout opponents' turns in between).
+ */
+export function expireStaleTrailGuardsForColor(
+  state: NoMercyRoomState,
+  color: PlayerColor
+): boolean {
+  const guards = state.trailGuards || [];
+  const next = guards.filter((tg) => !(tg.ownerColor === color && tg.rollsRemaining <= 0));
+  if (next.length !== guards.length) {
+    state.trailGuards = next;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Decrements rollsRemaining for `color`'s active Don't Follow trails on a dry roll or triple-6
+ * (no token move), preserving the trail through opponents' turns if it just hit 0.
+ */
+export function decrementTrailGuardsOnDryRoll(
+  state: NoMercyRoomState,
+  color: PlayerColor
+): boolean {
+  const guards = state.trailGuards || [];
+  let changed = false;
+  state.trailGuards = guards.map((tg) => {
+    if (tg.ownerColor === color && tg.rollsRemaining > 0) {
+      changed = true;
+      return { ...tg, rollsRemaining: Math.max(0, tg.rollsRemaining - 1) };
+    }
+    return tg;
+  });
+  return changed;
 }
 
 export function getGlobalStepFromTrack(color: PlayerColor, targetGlobalIdx: number): number {
   const start = START_TRACK_INDEX[color];
-  return (targetGlobalIdx - start + 52) % 52;
+  const raw = (targetGlobalIdx - start + 52) % 52;
+  // Outer track steps are strictly 0..50 (step 51 enters the Home Column).
+  // If a swap/wormhole targets the square immediately behind `color`'s start (raw === 51),
+  // clamp safely to step 50 (the final outer-track square before Home Column) so pins stay on the outer track!
+  return raw >= 51 ? 50 : raw;
 }
 
 export function getBattleRoyaleSurvivors(
@@ -372,14 +542,22 @@ export function maybeTriggerChaseLeaderPhase(
 
   state.leaderPhaseActive = true;
   state.leaderColor = bestSeat.color;
-  // Leader switches to strict Defense loadout (only defense & 1 shield boost), challengers switch to Attack-only!
+  // Leader switches to Defense/Escape loadout (+1 shield boost), challengers switch to Hunter Attack loadout!
+  const shufflePick3 = (pool: NoMercyPowerId[], guaranteed: NoMercyPowerId): NoMercyPowerId[] => {
+    const rest = pool.filter((id) => id !== guaranteed);
+    for (let i = rest.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [rest[i], rest[j]] = [rest[j], rest[i]];
+    }
+    return [guaranteed, ...rest.slice(0, 2)];
+  };
   seats.forEach((s) => {
     const c = s.color;
     if (c === bestSeat.color) {
       state.shields[c] = Math.max(1, state.shields[c] || 0);
-      state.heldPowers[c] = ['iron_shield', 'dodge_evade', 'blocker_wall'];
+      state.heldPowers[c] = shufflePick3(LEADER_DEFENSE_POOL, 'iron_shield');
     } else {
-      state.heldPowers[c] = ['instant_kill', 'cluster_grenade', 'knockback_5'];
+      state.heldPowers[c] = shufflePick3(HUNTER_ATTACK_POOL, 'instant_kill');
     }
   });
 
@@ -436,6 +614,7 @@ export function resolveNoMercyTokenMove(params: {
   const nextNoMercy = cloneNoMercyState(noMercyState);
   nextNoMercy.nitroBonus[actorColor] = 0;
 
+  const oldPos = tokens[actorColor][tokenIndex];
   const activeColors = seats.map((s) => s.color);
   const baseMove = applyTokenMove(
     tokens,
@@ -451,117 +630,414 @@ export function resolveNoMercyTokenMove(params: {
   const knockedOutColors: PlayerColor[] = [];
   let pickedMysteryPower: NoMercyPowerId | undefined;
   let extraMessage = '';
+  let detonatedLandmine = false;
 
-  const movedPos = nextTokens[actorColor][tokenIndex];
-  const landedGlobal = getGlobalTrackIndex(actorColor, movedPos);
+  // Build ordered outer-track tiles traversed during this move (for Landmines & Don't Follow trail)
+  const traversedGlobals: number[] = [];
+  if (oldPos === -1) {
+    traversedGlobals.push(START_TRACK_INDEX[actorColor]);
+  } else {
+    const targetStep = Math.min(oldPos + effectiveSteps, 50);
+    for (let s = oldPos + 1; s <= targetStep; s++) {
+      const g = getGlobalTrackIndex(actorColor, s);
+      if (g !== null) traversedGlobals.push(g);
+    }
+  }
 
-  // Check if capture happened against players holding Dodge or Iron Shield
-  if (baseMove.capturedColors.length > 0) {
-    const uniqueTargets = Array.from(new Set(baseMove.capturedColors));
-    for (const targetColor of uniqueTargets) {
-      const targetHitCount = baseMove.capturedColors.filter((c) => c === targetColor).length;
-      if ((nextNoMercy.dodges[targetColor] || 0) > 0) {
-        nextNoMercy.dodges[targetColor] -= 1;
-        for (let t = 0; t < 4; t++) {
-          if (tokens[targetColor][t] !== nextTokens[targetColor][t]) {
-            nextTokens[targetColor][t] = tokens[targetColor][t];
+  // 1) Check enemy Landmines along traversed outer-track squares (first mine hit detonates!)
+  const activeMines = nextNoMercy.landmines || [];
+  let triggeredMine: NoMercyLandmine | undefined;
+  if (activeMines.length > 0 && traversedGlobals.length > 0) {
+    for (const stepG of traversedGlobals) {
+      const found = activeMines.find((m) => m.ownerColor !== actorColor && m.trackIdx === stepG);
+      if (found) {
+        triggeredMine = found;
+        break;
+      }
+    }
+  }
+
+  if (triggeredMine) {
+    // Disarm/consume the detonated mine
+    nextNoMercy.landmines = activeMines.filter((m) => m.id !== triggeredMine!.id);
+    const mineBlocked = tryAbsorbPowerHit(nextNoMercy, actorColor);
+    if (mineBlocked) {
+      blockedByDefense = mineBlocked;
+      nextNoMercy.lastFx = {
+        id: nowMs,
+        powerId: 'defense_block',
+        actorColor,
+        targetColor: actorColor,
+        targetTokenIdx: tokenIndex,
+        trackIndices: [triggeredMine.trackIdx],
+        outcomeTag: mineBlocked === 'dodge' ? 'MINE DODGED!' : 'MINE SHIELDED!',
+      };
+      extraMessage += ` ${actorName} ${mineBlocked === 'dodge' ? 'Shadow-Dodged' : 'Iron-Shielded'} ${triggeredMine.ownerColor.toUpperCase()}'s Landmine!`;
+    } else {
+      detonatedLandmine = true;
+      // Undo any baseMove captures (pin exploded before reaching destination) and blast actor pin to yard
+      ALL_COLORS.forEach((c) => {
+        nextTokens[c] = [...tokens[c]];
+      });
+      nextTokens[actorColor][tokenIndex] = -1;
+      // Clear any Don't Follow guard on the destroyed pin
+      nextNoMercy.trailGuards = (nextNoMercy.trailGuards || []).filter(
+        (tg) => !(tg.ownerColor === actorColor && tg.tokenIdx === tokenIndex)
+      );
+      const mineOwner = triggeredMine.ownerColor;
+      nextNoMercy.scores[mineOwner] = (nextNoMercy.scores[mineOwner] || 0) + 15;
+      if (
+        nextNoMercy.variant === 'chase_leader' &&
+        nextNoMercy.leaderPhaseActive &&
+        actorColor === nextNoMercy.leaderColor
+      ) {
+        nextNoMercy.scores[mineOwner] = (nextNoMercy.scores[mineOwner] || 0) + 20;
+        extraMessage += ` LEADER MINED! +20 Hunter Bonus!`;
+      }
+      if (nextNoMercy.variant === 'battle_royale') {
+        nextNoMercy.lives[actorColor] = Math.max(0, (nextNoMercy.lives[actorColor] || 0) - 1);
+        if (nextNoMercy.lives[actorColor] <= 0) {
+          nextNoMercy.eliminated[actorColor] = true;
+          nextTokens[actorColor] = [-1, -1, -1, -1];
+          knockedOutColors.push(actorColor);
+          extraMessage += ` ${actorColor.toUpperCase()} ELIMINATED!`;
+        }
+      }
+      nextNoMercy.lastFx = {
+        id: nowMs,
+        powerId: 'landmine_detonate',
+        actorColor: mineOwner,
+        targetColor: actorColor,
+        targetTokenIdx: tokenIndex,
+        trackIndices: [triggeredMine.trackIdx],
+        outcomeTag: 'KA-BOOM!',
+      };
+      extraMessage = ` BOOM! Stepped on ${mineOwner.toUpperCase()}'s Plasma Landmine and blasted back to yard!${extraMessage}`;
+    }
+  }
+
+  let movedPos = nextTokens[actorColor][tokenIndex];
+  let landedGlobal = getGlobalTrackIndex(actorColor, movedPos);
+
+  // 2) Normal captures, Don't Follow trail update, Wormhole warp, & Mystery Box (only if pin survived)
+  if (!detonatedLandmine) {
+    // Check if capture happened against players holding Dodge or Iron Shield
+    if (baseMove.capturedColors.length > 0) {
+      const uniqueTargets = Array.from(new Set(baseMove.capturedColors));
+      for (const targetColor of uniqueTargets) {
+        const targetHitCount = baseMove.capturedColors.filter((c) => c === targetColor).length;
+        if ((nextNoMercy.dodges[targetColor] || 0) > 0) {
+          nextNoMercy.dodges[targetColor] -= 1;
+          let sidestepped = false;
+          for (let t = 0; t < 4; t++) {
+            if (tokens[targetColor][t] !== nextTokens[targetColor][t]) {
+              nextTokens[targetColor][t] = tokens[targetColor][t];
+              if (applyShadowDodgeSidestep(nextTokens, nextNoMercy, targetColor, t)) {
+                sidestepped = true;
+              }
+            }
+          }
+          blockedByDefense = 'dodge';
+          nextNoMercy.lastFx = {
+            id: nowMs,
+            powerId: 'defense_block',
+            actorColor: targetColor,
+            targetColor,
+            trackIndices: landedGlobal !== null ? [landedGlobal] : [],
+            outcomeTag: sidestepped ? 'DODGED +2!' : 'DODGED!',
+          };
+          extraMessage += sidestepped
+            ? ` ${targetColor.toUpperCase()} Shadow-Dodged & sidestepped forward!`
+            : ` ${targetColor.toUpperCase()} Shadow-Dodged the capture!`;
+        } else if ((nextNoMercy.shields[targetColor] || 0) > 0) {
+          nextNoMercy.shields[targetColor] -= 1;
+          for (let t = 0; t < 4; t++) {
+            if (tokens[targetColor][t] !== nextTokens[targetColor][t]) {
+              nextTokens[targetColor][t] = tokens[targetColor][t];
+            }
+          }
+          blockedByDefense = 'shield';
+          nextNoMercy.lastFx = {
+            id: nowMs,
+            powerId: 'defense_block',
+            actorColor: targetColor,
+            targetColor,
+            trackIndices: landedGlobal !== null ? [landedGlobal] : [],
+            outcomeTag: 'SHIELDED!',
+          };
+          extraMessage += ` ${targetColor.toUpperCase()}'s Iron Shield blocked the hit!`;
+        } else {
+          // Capture succeeded — remove any Don't Follow guards on captured pins
+          for (let t = 0; t < 4; t++) {
+            if (tokens[targetColor][t] !== -1 && nextTokens[targetColor][t] === -1) {
+              nextNoMercy.trailGuards = (nextNoMercy.trailGuards || []).filter(
+                (tg) => !(tg.ownerColor === targetColor && tg.tokenIdx === t)
+              );
+            }
+          }
+          capturedCountTotal += targetHitCount;
+          nextNoMercy.scores[actorColor] =
+            (nextNoMercy.scores[actorColor] || 0) + 15 * targetHitCount;
+          if (nextNoMercy.variant === 'battle_royale') {
+            nextNoMercy.lives[targetColor] = Math.max(
+              0,
+              (nextNoMercy.lives[targetColor] || 0) - targetHitCount
+            );
+            if (nextNoMercy.lives[targetColor] <= 0) {
+              nextNoMercy.eliminated[targetColor] = true;
+              nextTokens[targetColor] = [-1, -1, -1, -1];
+              knockedOutColors.push(targetColor);
+              extraMessage += ` ${targetColor.toUpperCase()} ELIMINATED!`;
+            }
+          }
+          if (
+            nextNoMercy.variant === 'chase_leader' &&
+            nextNoMercy.leaderPhaseActive &&
+            targetColor === nextNoMercy.leaderColor
+          ) {
+            nextNoMercy.scores[actorColor] += 25;
+            extraMessage += ` LEADER HIT! +25 Hunter Bonus!`;
           }
         }
-        blockedByDefense = 'dodge';
-        nextNoMercy.lastFx = {
-          id: nowMs,
-          powerId: 'defense_block',
-          actorColor: targetColor,
-          targetColor,
-          trackIndices: landedGlobal !== null ? [landedGlobal] : [],
-          outcomeTag: 'DODGED!',
-        };
-        extraMessage += ` ${targetColor.toUpperCase()} Shadow-Dodged the capture!`;
-      } else if ((nextNoMercy.shields[targetColor] || 0) > 0) {
-        nextNoMercy.shields[targetColor] -= 1;
-        for (let t = 0; t < 4; t++) {
-          if (tokens[targetColor][t] !== nextTokens[targetColor][t]) {
-            nextTokens[targetColor][t] = tokens[targetColor][t];
-          }
+      }
+    }
+
+    // Update Don't Follow trails: ONLY decrement the guarded pin's charge when THAT guarded pin moves
+    // (moving a different pin never wastes your Don't Follow charges!).
+    if ((nextNoMercy.trailGuards || []).length > 0) {
+      const oldGlobal = getGlobalTrackIndex(actorColor, oldPos);
+      const updatedGuards: NoMercyTrailGuard[] = [];
+      for (const tg of nextNoMercy.trailGuards || []) {
+        if (tg.ownerColor !== actorColor || tg.tokenIdx !== tokenIndex) {
+          updatedGuards.push(tg);
+          continue;
         }
-        blockedByDefense = 'shield';
-        nextNoMercy.lastFx = {
-          id: nowMs,
-          powerId: 'defense_block',
-          actorColor: targetColor,
-          targetColor,
-          trackIndices: landedGlobal !== null ? [landedGlobal] : [],
-          outcomeTag: 'SHIELDED!',
+        const nextRolls = Math.max(0, tg.rollsRemaining - 1);
+        if (movedPos < 0 || movedPos > 50) {
+          // Pin entered safe home column or yard — dissolve trail guard
+          continue;
+        }
+        const trailSet: number[] = [];
+        const pushTile = (tile: number | null) => {
+          if (tile === null || SAFE_TRACK_INDICES.has(tile)) return;
+          const existing = trailSet.indexOf(tile);
+          if (existing !== -1) trailSet.splice(existing, 1);
+          trailSet.push(tile);
         };
-        extraMessage += ` ${targetColor.toUpperCase()}'s Iron Shield blocked the hit!`;
-      } else {
-        // Capture succeeded!
-        capturedCountTotal += targetHitCount;
-        nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 15 * targetHitCount;
-        if (nextNoMercy.variant === 'battle_royale') {
-          nextNoMercy.lives[targetColor] = Math.max(
-            0,
-            (nextNoMercy.lives[targetColor] || 0) - targetHitCount
+        pushTile(oldGlobal);
+        for (const g of traversedGlobals) pushTile(g);
+        if (trailSet.length === 0 && oldGlobal !== null) trailSet.push(oldGlobal);
+        updatedGuards.push({
+          ...tg,
+          rollsRemaining: nextRolls,
+          trailTiles: trailSet.slice(-MAX_TRAIL_TILES),
+        });
+      }
+      nextNoMercy.trailGuards = updatedGuards;
+    }
+
+    // Bidirectional Pass-Through Wormhole Warp: triggers whenever a pin CROSSES OR LANDS ON
+    // either Portal A or Portal B along its path (at most 1 warp per move so zero infinite loops!).
+    const activeWormholes = (nextNoMercy.wormholes || []).filter((wh) => wh.turnsRemaining > 0);
+    let portalMatch: { portal: NoMercyWormhole; fromGlobal: number } | undefined;
+    if (activeWormholes.length > 0 && traversedGlobals.length > 0) {
+      for (const stepG of traversedGlobals) {
+        const found = activeWormholes.find(
+          (wh) => wh.entryIdx === stepG || wh.exitIdx === stepG
+        );
+        if (found) {
+          portalMatch = { portal: found, fromGlobal: stepG };
+          break;
+        }
+      }
+    }
+    if (portalMatch) {
+      const { portal, fromGlobal } = portalMatch;
+      const destGlobal = portal.entryIdx === fromGlobal ? portal.exitIdx : portal.entryIdx;
+      const warpedStep = getGlobalStepFromTrack(actorColor, destGlobal);
+      const isForwardWarp = warpedStep >= movedPos;
+      nextTokens[actorColor][tokenIndex] = warpedStep;
+      movedPos = warpedStep;
+      landedGlobal = destGlobal;
+
+      // Extend guarded pin's trail to include warped destination
+      nextNoMercy.trailGuards = (nextNoMercy.trailGuards || []).map((tg) => {
+        if (tg.ownerColor === actorColor && tg.tokenIdx === tokenIndex) {
+          const tiles = [...tg.trailTiles.filter((t) => t !== destGlobal), destGlobal].slice(
+            -MAX_TRAIL_TILES
           );
-          if (nextNoMercy.lives[targetColor] <= 0) {
-            nextNoMercy.eliminated[targetColor] = true;
-            nextTokens[targetColor] = [-1, -1, -1, -1];
-            knockedOutColors.push(targetColor);
-            extraMessage += ` ${targetColor.toUpperCase()} ELIMINATED!`;
+          return { ...tg, trailTiles: tiles };
+        }
+        return tg;
+      });
+
+      // Check if an enemy Landmine is armed on the Wormhole exit square!
+      const exitMine = (nextNoMercy.landmines || []).find(
+        (m) => m.ownerColor !== actorColor && m.trackIdx === destGlobal
+      );
+      if (exitMine) {
+        nextNoMercy.landmines = (nextNoMercy.landmines || []).filter((m) => m.id !== exitMine.id);
+        const exitMineBlocked = tryAbsorbPowerHit(nextNoMercy, actorColor);
+        if (exitMineBlocked) {
+          blockedByDefense = exitMineBlocked;
+          if (exitMineBlocked === 'dodge') {
+            applyShadowDodgeSidestep(nextTokens, nextNoMercy, actorColor, tokenIndex);
+            movedPos = nextTokens[actorColor][tokenIndex];
+            landedGlobal = getGlobalTrackIndex(actorColor, movedPos);
+          }
+          extraMessage += ` Warped & ${exitMineBlocked === 'dodge' ? 'Shadow-Dodged' : 'Iron-Shielded'} ${exitMine.ownerColor.toUpperCase()}'s exit Landmine!`;
+        } else {
+          detonatedLandmine = true;
+          nextTokens[actorColor][tokenIndex] = -1;
+          movedPos = -1;
+          landedGlobal = null;
+          nextNoMercy.trailGuards = (nextNoMercy.trailGuards || []).filter(
+            (tg) => !(tg.ownerColor === actorColor && tg.tokenIdx === tokenIndex)
+          );
+          nextNoMercy.scores[exitMine.ownerColor] = (nextNoMercy.scores[exitMine.ownerColor] || 0) + 15;
+          if (nextNoMercy.variant === 'battle_royale') {
+            nextNoMercy.lives[actorColor] = Math.max(0, (nextNoMercy.lives[actorColor] || 0) - 1);
+            if (nextNoMercy.lives[actorColor] <= 0) {
+              nextNoMercy.eliminated[actorColor] = true;
+              nextTokens[actorColor] = [-1, -1, -1, -1];
+              knockedOutColors.push(actorColor);
+              extraMessage += ` ${actorColor.toUpperCase()} ELIMINATED!`;
+            }
+          }
+          nextNoMercy.lastFx = {
+            id: nowMs + 2,
+            powerId: 'landmine_detonate',
+            actorColor: exitMine.ownerColor,
+            targetColor: actorColor,
+            targetTokenIdx: tokenIndex,
+            trackIndices: [destGlobal],
+            outcomeTag: 'WARP MINE!',
+          };
+          extraMessage += ` Warped straight into ${exitMine.ownerColor.toUpperCase()}'s Landmine — KA-BOOM!`;
+        }
+      }
+
+      if (!detonatedLandmine) {
+        // Resolve captures at warped destination (wormholes are never on Safe Zones)
+        if (!SAFE_TRACK_INDICES.has(destGlobal)) {
+          for (const c of activeColors) {
+            if (c === actorColor || nextNoMercy.eliminated[c]) continue;
+            const enemyIndices: number[] = [];
+            (nextTokens[c] || []).forEach((ePos, eIdx) => {
+              if (getGlobalTrackIndex(c, ePos) === destGlobal) enemyIndices.push(eIdx);
+            });
+            if (enemyIndices.length > 0) {
+              const warpBlocked = tryAbsorbPowerHit(nextNoMercy, c);
+              if (warpBlocked) {
+                blockedByDefense = warpBlocked;
+                if (warpBlocked === 'dodge') {
+                  enemyIndices.forEach((eIdx) => {
+                    applyShadowDodgeSidestep(nextTokens, nextNoMercy, c, eIdx);
+                  });
+                }
+                extraMessage += ` ${c.toUpperCase()} ${warpBlocked === 'dodge' ? 'dodged' : 'shielded'} the warp ambush!`;
+              } else {
+                for (const eIdx of enemyIndices) {
+                  nextTokens[c][eIdx] = -1;
+                  nextNoMercy.trailGuards = (nextNoMercy.trailGuards || []).filter(
+                    (tg) => !(tg.ownerColor === c && tg.tokenIdx === eIdx)
+                  );
+                }
+                capturedCountTotal += enemyIndices.length;
+                nextNoMercy.scores[actorColor] =
+                  (nextNoMercy.scores[actorColor] || 0) + 15 * enemyIndices.length;
+                if (nextNoMercy.variant === 'battle_royale') {
+                  nextNoMercy.lives[c] = Math.max(
+                    0,
+                    (nextNoMercy.lives[c] || 0) - enemyIndices.length
+                  );
+                  if (nextNoMercy.lives[c] <= 0) {
+                    nextNoMercy.eliminated[c] = true;
+                    nextTokens[c] = [-1, -1, -1, -1];
+                    knockedOutColors.push(c);
+                    extraMessage += ` ${c.toUpperCase()} ELIMINATED!`;
+                  }
+                }
+              }
+            }
           }
         }
-        if (
-          nextNoMercy.variant === 'chase_leader' &&
-          nextNoMercy.leaderPhaseActive &&
-          targetColor === nextNoMercy.leaderColor
-        ) {
-          nextNoMercy.scores[actorColor] += 25;
-          extraMessage += ` LEADER HIT! +25 Hunter Bonus!`;
+
+        nextNoMercy.lastFx = {
+          id: nowMs + 2,
+          powerId: 'wormhole_warp',
+          actorColor,
+          targetColor: actorColor,
+          targetTokenIdx: tokenIndex,
+          trackIndices: [fromGlobal, destGlobal],
+          outcomeTag: isForwardWarp ? 'WARP FWD!' : 'WARP BACK!',
+        };
+        extraMessage += isForwardWarp
+          ? ` Warped FORWARD through the Wormhole!`
+          : ` Warped BACKWARD through the Wormhole!`;
+      }
+    }
+
+    // Score for movement & Home Finish
+    if (!detonatedLandmine) {
+      nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + effectiveSteps;
+      if (baseMove.reachedHome && !portalMatch) {
+        nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 40;
+      }
+
+      // Pass-Through Mystery ? Crate pickup: scoop the first ? crate crossed or landed on (max 1 per move!)
+      const crateSearchPath = [...traversedGlobals];
+      if (landedGlobal !== null && !crateSearchPath.includes(landedGlobal)) {
+        crateSearchPath.push(landedGlobal);
+      }
+      let lootedCrateTile: number | null = null;
+      for (const tileG of crateSearchPath) {
+        if (nextNoMercy.mysteryTiles.includes(tileG)) {
+          lootedCrateTile = tileG;
+          break;
+        }
+      }
+      if (lootedCrateTile !== null) {
+        const boxIdx = nextNoMercy.mysteryTiles.indexOf(lootedCrateTile);
+        if (boxIdx !== -1) {
+          nextNoMercy.mysteryTiles.splice(boxIdx, 1);
+          nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 6;
+          const granted = pickRandomPowerForSeat(config, nextNoMercy, actorColor);
+          const currentHeld = nextNoMercy.heldPowers[actorColor] || [];
+          if (currentHeld.length < MAX_HELD_POWERS) {
+            currentHeld.push(granted);
+          } else {
+            currentHeld.shift();
+            currentHeld.push(granted);
+          }
+          nextNoMercy.heldPowers[actorColor] = currentHeld;
+          pickedMysteryPower = granted;
+          // Preserve Wormhole Warp FX if warped this same move, otherwise show Crate Pickup FX
+          if (!portalMatch) {
+            nextNoMercy.lastFx = {
+              id: nowMs + 3,
+              powerId: 'mystery_pickup',
+              actorColor,
+              trackIndices: [lootedCrateTile],
+              outcomeTag: `+${getNoMercyPowerDef(granted).shortName.toUpperCase()}`,
+            };
+          }
+          nextNoMercy.mysteryTiles = replenishMysteryBoxes(
+            nextTokens,
+            nextNoMercy.walls,
+            nextNoMercy.mysteryTiles,
+            MYSTERY_CRATE_TARGET_COUNT,
+            nextNoMercy.landmines,
+            nextNoMercy.wormholes,
+            nextNoMercy.trailGuards
+          );
+          extraMessage += ` Looted ? Box: ${getNoMercyPowerDef(granted).name}!`;
         }
       }
     }
   }
 
   const captured = capturedCountTotal > 0;
-
-  // Score for movement & Home Finish
-  nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + effectiveSteps;
-  if (baseMove.reachedHome) {
-    nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 40;
-  }
-
-  // Mystery Box pickup on landed track square
-  if (landedGlobal !== null) {
-    const boxIdx = nextNoMercy.mysteryTiles.indexOf(landedGlobal);
-    if (boxIdx !== -1) {
-      nextNoMercy.mysteryTiles.splice(boxIdx, 1);
-      nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 6;
-      const granted = pickRandomPowerForSeat(config, nextNoMercy, actorColor);
-      const currentHeld = nextNoMercy.heldPowers[actorColor] || [];
-      if (currentHeld.length < MAX_HELD_POWERS) {
-        currentHeld.push(granted);
-      } else {
-        // Replace oldest power so crate pickups always feel rewarding
-        currentHeld.shift();
-        currentHeld.push(granted);
-      }
-      nextNoMercy.heldPowers[actorColor] = currentHeld;
-      pickedMysteryPower = granted;
-      nextNoMercy.lastFx = {
-        id: nowMs + 1,
-        powerId: 'mystery_pickup',
-        actorColor,
-        trackIndices: [landedGlobal],
-        outcomeTag: `+${getNoMercyPowerDef(granted).shortName.toUpperCase()}`,
-      };
-      nextNoMercy.mysteryTiles = replenishMysteryBoxes(
-        nextTokens,
-        nextNoMercy.walls,
-        nextNoMercy.mysteryTiles
-      );
-      extraMessage += ` Looted ? Box: ${getNoMercyPowerDef(granted).name}!`;
-    }
-  }
 
   // Check Battle Royale survivor winner
   let survivorWinner: RoomSeat | undefined;
@@ -574,9 +1050,10 @@ export function resolveNoMercyTokenMove(params: {
 
   const actorWonNow = isColorFinished(nextTokens, actorColor);
   const bonusRollReason =
-    !actorWonNow && (diceRolled === 6 || captured || baseMove.reachedHome);
-  const moveLabel =
-    effectiveSteps > diceRolled
+    !detonatedLandmine && !actorWonNow && (diceRolled === 6 || captured || baseMove.reachedHome);
+  const moveLabel = detonatedLandmine
+    ? `${actorName} rolled ${diceRolled} —`
+    : effectiveSteps > diceRolled
       ? `${actorName} surged ${diceRolled}+${effectiveSteps - diceRolled} steps!`
       : `${actorName} moved with ${diceRolled}.`;
 
@@ -585,7 +1062,7 @@ export function resolveNoMercyTokenMove(params: {
     nextNoMercy,
     captured,
     blockedByDefense,
-    reachedHome: baseMove.reachedHome,
+    reachedHome: !detonatedLandmine && baseMove.reachedHome,
     earnedBonusTurn: bonusRollReason,
     pickedMysteryPower,
     knockedOutColors,
@@ -606,6 +1083,8 @@ export interface ActivatePowerParams {
   targetTokenIdx?: number;
   ownTokenIdx?: number;
   targetTrackIdx?: number;
+  secondaryTrackIdx?: number;
+  chosenPowerId?: NoMercyPowerId;
   nowMs?: number;
 }
 
@@ -633,13 +1112,51 @@ function tryAbsorbPowerHit(
   return null;
 }
 
+/**
+ * Shadow Dodge signature ninja sidestep: when evading an attack or capture on the outer track,
+ * cleanly dashes the defending pin +2 (or +1) steps forward if those squares are safe from
+ * opponent walls, trails, and landmines!
+ */
+function applyShadowDodgeSidestep(
+  nextTokens: TokenPositions,
+  nextNoMercy: NoMercyRoomState,
+  color: PlayerColor,
+  tokenIdx: number
+): boolean {
+  const curStep = nextTokens[color]?.[tokenIdx];
+  if (curStep === undefined || curStep < 0 || curStep >= 50) return false;
+  for (const delta of [2, 1]) {
+    const candidateStep = curStep + delta;
+    if (candidateStep > 50) continue;
+    if (
+      isStepBlockedByOpponentWall(
+        color,
+        curStep,
+        delta,
+        nextNoMercy.walls || [],
+        nextNoMercy.trailGuards || []
+      )
+    ) {
+      continue;
+    }
+    const g = getGlobalTrackIndex(color, candidateStep);
+    const hasEnemyMine =
+      g !== null &&
+      (nextNoMercy.landmines || []).some((m) => m.ownerColor !== color && m.trackIdx === g);
+    if (hasEnemyMine) continue;
+    nextTokens[color][tokenIdx] = candidateStep;
+    return true;
+  }
+  return false;
+}
+
 function applyPinStrikeToYard(
   nextTokens: TokenPositions,
   nextNoMercy: NoMercyRoomState,
   actorColor: PlayerColor,
   targetColor: PlayerColor,
   tokenIdx: number
-): { hit: boolean; blockedBy?: 'dodge' | 'shield'; eliminated: boolean } {
+): { hit: boolean; blockedBy?: 'dodge' | 'shield'; sidestepped?: boolean; eliminated: boolean } {
   // Unconditional Safe Zone & Home Column immunity guard — no power or strike may ever KO a protected pin!
   const targetStep = nextTokens[targetColor]?.[tokenIdx];
   if (targetStep === undefined || !isPinExposedOnOuterTrack(targetColor, targetStep)) {
@@ -647,9 +1164,16 @@ function applyPinStrikeToYard(
   }
   const blocked = tryAbsorbPowerHit(nextNoMercy, targetColor);
   if (blocked) {
-    return { hit: false, blockedBy: blocked, eliminated: false };
+    const sidestepped =
+      blocked === 'dodge'
+        ? applyShadowDodgeSidestep(nextTokens, nextNoMercy, targetColor, tokenIdx)
+        : false;
+    return { hit: false, blockedBy: blocked, sidestepped, eliminated: false };
   }
   nextTokens[targetColor][tokenIdx] = -1;
+  nextNoMercy.trailGuards = (nextNoMercy.trailGuards || []).filter(
+    (tg) => !(tg.ownerColor === targetColor && tg.tokenIdx === tokenIdx)
+  );
   nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 15;
   if (
     nextNoMercy.variant === 'chase_leader' &&
@@ -675,6 +1199,7 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
   const {
     tokens,
     seats,
+    config,
     noMercyState,
     actorColor,
     actorName,
@@ -683,6 +1208,8 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     targetTokenIdx,
     ownTokenIdx,
     targetTrackIdx,
+    secondaryTrackIdx,
+    chosenPowerId,
     nowMs = Date.now(),
   } = params;
 
@@ -729,7 +1256,7 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     const res = applyPinStrikeToYard(nextTokens, nextNoMercy, actorColor, targetColor, targetTokenIdx);
     fxEvent = {
       id: nowMs,
-      powerId,
+      powerId: res.blockedBy ? 'defense_block' : powerId,
       actorColor,
       targetColor,
       targetTokenIdx,
@@ -737,7 +1264,7 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
       outcomeTag: res.blockedBy === 'dodge' ? 'DODGED!' : res.blockedBy === 'shield' ? 'SHIELDED!' : 'VAPORIZED!',
     };
     message = res.blockedBy
-      ? `${actorName} fired Orbital Strike, but ${targetColor.toUpperCase()} ${res.blockedBy === 'dodge' ? 'dodged' : 'shielded'} it!`
+      ? `${actorName}'s Orbital Strike was ${res.blockedBy === 'dodge' ? 'dodged' : 'shielded'} by ${targetColor.toUpperCase()}!`
       : `${actorName} vaporized ${targetColor.toUpperCase()}'s pin!${res.eliminated ? ` ${targetColor.toUpperCase()} KNOCKED OUT!` : ''}`;
   } else if (powerId === 'cluster_grenade') {
     if (targetTrackIdx === undefined || targetTrackIdx < 0 || targetTrackIdx >= 52) {
@@ -793,31 +1320,108 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     }
     const blocked = tryAbsorbPowerHit(nextNoMercy, targetColor);
     if (blocked) {
+      const sidestepped =
+        blocked === 'dodge'
+          ? applyShadowDodgeSidestep(nextTokens, nextNoMercy, targetColor, targetTokenIdx)
+          : false;
       fxEvent = {
         id: nowMs,
-        powerId,
+        powerId: 'defense_block',
         actorColor,
         targetColor,
         targetTokenIdx,
         trackIndices: [gIdx],
-        outcomeTag: blocked === 'dodge' ? 'DODGED!' : 'SHIELDED!',
+        outcomeTag:
+          blocked === 'dodge' ? (sidestepped ? 'DODGED +2!' : 'DODGED!') : 'SHIELDED!',
       };
-      message = `${targetColor.toUpperCase()} ${blocked === 'dodge' ? 'dodged' : 'shielded'} ${actorName}'s Shockwave -5!`;
+      message = `${targetColor.toUpperCase()} ${blocked === 'dodge' ? 'Shadow-Dodged' : 'shielded'} ${actorName}'s Shockwave -5!`;
     } else {
       const pushedPos = Math.max(0, pos - 5);
-      nextTokens[targetColor][targetTokenIdx] = pushedPos;
-      const newG = getGlobalTrackIndex(targetColor, pushedPos);
-      nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 8;
-      fxEvent = {
-        id: nowMs,
-        powerId,
-        actorColor,
-        targetColor,
-        targetTokenIdx,
-        trackIndices: newG !== null ? [gIdx, newG] : [gIdx],
-        outcomeTag: '-5 STEPS!',
-      };
-      message = `${actorName} shoved ${targetColor.toUpperCase()}'s pin back 5 steps!`;
+      // Check backward traversed tiles for Landmine / Wormhole chain reactions!
+      const pushedBackGlobals: number[] = [];
+      for (let s = pos - 1; s >= pushedPos; s--) {
+        const bg = getGlobalTrackIndex(targetColor, s);
+        if (bg !== null) pushedBackGlobals.push(bg);
+      }
+      let pushMine: NoMercyLandmine | undefined;
+      for (const bg of pushedBackGlobals) {
+        const m = (nextNoMercy.landmines || []).find(
+          (mine) => mine.ownerColor !== targetColor && mine.trackIdx === bg
+        );
+        if (m) {
+          pushMine = m;
+          break;
+        }
+      }
+      if (pushMine) {
+        nextNoMercy.landmines = (nextNoMercy.landmines || []).filter((m) => m.id !== pushMine!.id);
+        nextTokens[targetColor][targetTokenIdx] = -1;
+        nextNoMercy.trailGuards = (nextNoMercy.trailGuards || []).filter(
+          (tg) => !(tg.ownerColor === targetColor && tg.tokenIdx === targetTokenIdx)
+        );
+        nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 18;
+        if (nextNoMercy.variant === 'battle_royale') {
+          nextNoMercy.lives[targetColor] = Math.max(0, (nextNoMercy.lives[targetColor] || 0) - 1);
+          if (nextNoMercy.lives[targetColor] <= 0) {
+            nextNoMercy.eliminated[targetColor] = true;
+            nextTokens[targetColor] = [-1, -1, -1, -1];
+          }
+        }
+        fxEvent = {
+          id: nowMs,
+          powerId: 'landmine_detonate',
+          actorColor,
+          targetColor,
+          targetTokenIdx,
+          trackIndices: [pushMine.trackIdx],
+          outcomeTag: 'MINE COMBO!',
+        };
+        message = `${actorName} shoved ${targetColor.toUpperCase()} straight into a Landmine — BOOM!`;
+      } else {
+        let pushPortal: { portal: NoMercyWormhole; fromG: number } | undefined;
+        for (const bg of pushedBackGlobals) {
+          const wh = (nextNoMercy.wormholes || []).find(
+            (w) => w.turnsRemaining > 0 && (w.entryIdx === bg || w.exitIdx === bg)
+          );
+          if (wh) {
+            pushPortal = { portal: wh, fromG: bg };
+            break;
+          }
+        }
+        if (pushPortal) {
+          const destG =
+            pushPortal.portal.entryIdx === pushPortal.fromG
+              ? pushPortal.portal.exitIdx
+              : pushPortal.portal.entryIdx;
+          const warpedStep = getGlobalStepFromTrack(targetColor, destG);
+          nextTokens[targetColor][targetTokenIdx] = warpedStep;
+          nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 12;
+          fxEvent = {
+            id: nowMs,
+            powerId: 'wormhole_warp',
+            actorColor,
+            targetColor,
+            targetTokenIdx,
+            trackIndices: [pushPortal.fromG, destG],
+            outcomeTag: 'WARP SHOVE!',
+          };
+          message = `${actorName} shoved ${targetColor.toUpperCase()} straight into a Wormhole!`;
+        } else {
+          nextTokens[targetColor][targetTokenIdx] = pushedPos;
+          const newG = getGlobalTrackIndex(targetColor, pushedPos);
+          nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 8;
+          fxEvent = {
+            id: nowMs,
+            powerId,
+            actorColor,
+            targetColor,
+            targetTokenIdx,
+            trackIndices: newG !== null ? [gIdx, newG] : [gIdx],
+            outcomeTag: '-5 STEPS!',
+          };
+          message = `${actorName} shoved ${targetColor.toUpperCase()}'s pin back 5 steps!`;
+        }
+      }
     }
   } else if (powerId === 'lightning_strike') {
     const enemyTrackSpots: Array<{ color: PlayerColor; tokenIdx: number; gIdx: number }> = [];
@@ -929,7 +1533,7 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
       trackIndices: [targetTrackIdx],
       outcomeTag: 'BARRICADE!',
     };
-    message = `${actorName} built a Barricade Wall (4 turns)!`;
+    message = `${actorName} built a Barricade Wall (${WALL_DEFAULT_TURNS} turns)!`;
   } else if (powerId === 'freeze_all') {
     let frozenCount = 0;
     let resistedCount = 0;
@@ -959,10 +1563,18 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
   } else if (powerId === 'reverse_turn') {
     const activeCount = seats.filter((s) => isNoMercySeatActive(s, nextTokens, nextNoMercy)).length;
     if (activeCount <= 2) {
-      // In 2-player matches, Reverse freezes/skips the lone opponent once just like UNO Reverse!
+      // In 2-player matches, Reverse skips the lone opponent once (respecting Shield/Dodge consistently!)
+      let skipped = 0;
+      let resisted = 0;
       seats.forEach((s) => {
         if (s.color !== actorColor && isNoMercySeatActive(s, nextTokens, nextNoMercy)) {
-          nextNoMercy.frozenTurns[s.color] = Math.min(2, (nextNoMercy.frozenTurns[s.color] || 0) + 1);
+          const blocked = tryAbsorbPowerHit(nextNoMercy, s.color);
+          if (blocked) {
+            resisted += 1;
+          } else {
+            nextNoMercy.frozenTurns[s.color] = 1;
+            skipped += 1;
+          }
         }
       });
       nextNoMercy.turnDirection = nextNoMercy.turnDirection === 1 ? -1 : 1;
@@ -971,9 +1583,14 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
         powerId,
         actorColor,
         trackIndices: [],
-        outcomeTag: 'REVERSE SKIP!',
+        outcomeTag: skipped > 0 ? 'REVERSE SKIP!' : 'RESISTED!',
       };
-      message = `${actorName} played Uno Reverse (Opponent Skipped)!`;
+      message =
+        skipped > 0
+          ? `${actorName} played Uno Reverse (Opponent Skipped)!`
+          : resisted > 0
+            ? `${actorName}'s Uno Reverse skip was blocked by enemy defenses!`
+            : `${actorName} reversed turn order!`;
     } else {
       nextNoMercy.turnDirection = nextNoMercy.turnDirection === 1 ? -1 : 1;
       fxEvent = {
@@ -996,6 +1613,14 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     if (ownG === null || enemyG === null) {
       return { applied: false, nextTokens: tokens, nextNoMercy: noMercyState, message: 'Both pins must be on the outer track!' };
     }
+    if (ownG === enemyG) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Those two pins are already on the same square — pick a different pin!',
+      };
+    }
     if (SAFE_TRACK_INDICES.has(enemyG)) {
       return {
         applied: false,
@@ -1008,17 +1633,33 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
     if (blocked) {
       fxEvent = {
         id: nowMs,
-        powerId,
+        powerId: 'defense_block',
         actorColor,
         targetColor,
         targetTokenIdx,
-        trackIndices: [ownG, enemyG],
+        trackIndices: [enemyG],
         outcomeTag: blocked === 'dodge' ? 'DODGED!' : 'SHIELDED!',
       };
       message = `${targetColor.toUpperCase()} ${blocked === 'dodge' ? 'dodged' : 'shielded'} ${actorName}'s Quantum Swap!`;
     } else {
-      nextTokens[actorColor][ownTokenIdx] = getGlobalStepFromTrack(actorColor, enemyG);
-      nextTokens[targetColor][targetTokenIdx] = getGlobalStepFromTrack(targetColor, ownG);
+      const nextOwnStep = getGlobalStepFromTrack(actorColor, enemyG);
+      const nextEnemyStep = getGlobalStepFromTrack(targetColor, ownG);
+      nextTokens[actorColor][ownTokenIdx] = nextOwnStep;
+      nextTokens[targetColor][targetTokenIdx] = nextEnemyStep;
+      const resolvedOwnG = getGlobalTrackIndex(actorColor, nextOwnStep);
+      const resolvedEnemyG = getGlobalTrackIndex(targetColor, nextEnemyStep);
+      // Keep any active Don't Follow trail guard synced to swapped pin coordinates
+      if (nextNoMercy.trailGuards && nextNoMercy.trailGuards.length > 0) {
+        nextNoMercy.trailGuards = nextNoMercy.trailGuards.map((tg) => {
+          if (tg.ownerColor === actorColor && tg.tokenIdx === ownTokenIdx && resolvedOwnG !== null) {
+            return { ...tg, trailTiles: [resolvedOwnG] };
+          }
+          if (tg.ownerColor === targetColor && tg.tokenIdx === targetTokenIdx && resolvedEnemyG !== null) {
+            return { ...tg, trailTiles: [resolvedEnemyG] };
+          }
+          return tg;
+        });
+      }
       nextNoMercy.scores[actorColor] = (nextNoMercy.scores[actorColor] || 0) + 12;
       fxEvent = {
         id: nowMs,
@@ -1043,6 +1684,231 @@ export function activateNoMercyPower(params: ActivatePowerParams): ActivatePower
       outcomeTag: 'NITRO +4!',
     };
     message = `${actorName} primed Nitro Overdrive (+4 steps on next roll)!`;
+  } else if (powerId === 'lucky_six') {
+    if (!nextNoMercy.luckySix) nextNoMercy.luckySix = emptyBoolRecord(false);
+    nextNoMercy.luckySix[actorColor] = true;
+    fxEvent = {
+      id: nowMs,
+      powerId,
+      actorColor,
+      targetColor: actorColor,
+      trackIndices: [],
+      outcomeTag: 'LUCKY 6!',
+    };
+    message = `${actorName} charged Lucky 6 — next dice roll is guaranteed 6!`;
+  } else if (powerId === 'dont_follow') {
+    if (ownTokenIdx === undefined) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Pick one of your outer-track pins!',
+      };
+    }
+    const ownPos = nextTokens[actorColor][ownTokenIdx];
+    const ownG = getGlobalTrackIndex(actorColor, ownPos);
+    if (ownG === null) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Choose one of your pins on the outer track!',
+      };
+    }
+    const existingGuards = (nextNoMercy.trailGuards || []).filter(
+      (tg) => !(tg.ownerColor === actorColor && tg.tokenIdx === ownTokenIdx)
+    );
+    if (existingGuards.length >= MAX_TRAIL_GUARDS) {
+      existingGuards.shift();
+    }
+    // Immediately paint up to 3 trailing tiles (pin's square + 2 steps behind, excluding Safe Zones)
+    // so rivals behind this pin are blocked RIGHT AWAY without waiting for the next move!
+    const initialTrail: number[] = [];
+    for (let offset = 2; offset >= 0; offset--) {
+      const stepBack = ownPos - offset;
+      if (stepBack < 0) continue;
+      const gBack = getGlobalTrackIndex(actorColor, stepBack);
+      if (gBack !== null && !SAFE_TRACK_INDICES.has(gBack) && !initialTrail.includes(gBack)) {
+        initialTrail.push(gBack);
+      }
+    }
+    if (initialTrail.length === 0) {
+      initialTrail.push(ownG);
+    }
+    existingGuards.push({
+      id: `trail_${actorColor}_${ownTokenIdx}_${nowMs}`,
+      ownerColor: actorColor,
+      tokenIdx: ownTokenIdx,
+      rollsRemaining: 2,
+      trailTiles: initialTrail,
+    });
+    nextNoMercy.trailGuards = existingGuards;
+    fxEvent = {
+      id: nowMs,
+      powerId,
+      actorColor,
+      targetColor: actorColor,
+      targetTokenIdx: ownTokenIdx,
+      trackIndices: initialTrail,
+      outcomeTag: 'NO FOLLOW (2)!',
+    };
+    message = `${actorName} ignited Don't Follow! Blazing trail blocks rivals for 2 moves!`;
+  } else if (powerId === 'landmine_trap') {
+    if (
+      targetTrackIdx === undefined ||
+      targetTrackIdx < 0 ||
+      targetTrackIdx >= 52 ||
+      SAFE_TRACK_INDICES.has(targetTrackIdx)
+    ) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Choose a non-safe track square to plant your Landmine!',
+      };
+    }
+    const mines = [...(nextNoMercy.landmines || [])];
+    const existingOwnMine = mines.find(
+      (m) => m.trackIdx === targetTrackIdx && m.ownerColor === actorColor
+    );
+    if (existingOwnMine) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'You already have a Landmine armed on that square!',
+      };
+    }
+
+    // If an exposed opponent pin is ALREADY standing on this square, trigger immediate proximity detonation!
+    let immediateHits = 0;
+    let immediateBlocked: 'dodge' | 'shield' | undefined;
+    let immediateTargetColor: PlayerColor | undefined;
+    ALL_COLORS.forEach((c) => {
+      if (c === actorColor || nextNoMercy.eliminated?.[c]) return;
+      (nextTokens[c] || []).forEach((pos, tIdx) => {
+        const g = getGlobalTrackIndex(c, pos);
+        if (g === targetTrackIdx) {
+          immediateTargetColor = c;
+          const strikeRes = applyPinStrikeToYard(nextTokens, nextNoMercy, actorColor, c, tIdx);
+          if (strikeRes.hit) {
+            immediateHits += 1;
+          } else if (strikeRes.blockedBy) {
+            immediateBlocked = strikeRes.blockedBy;
+          }
+        }
+      });
+    });
+
+    if (immediateHits > 0 || immediateBlocked) {
+      // Remove any rival mine that was on this tile too since the tile just exploded
+      nextNoMercy.landmines = mines.filter((m) => m.trackIdx !== targetTrackIdx);
+      fxEvent = {
+        id: nowMs,
+        powerId: immediateHits > 0 ? 'landmine_detonate' : 'defense_block',
+        actorColor,
+        targetColor: immediateTargetColor,
+        trackIndices: [targetTrackIdx],
+        outcomeTag:
+          immediateHits > 0
+            ? immediateHits > 1
+              ? `BOOM x${immediateHits}!`
+              : 'MINE BLAST!'
+            : immediateBlocked === 'dodge'
+              ? 'DODGED!'
+              : 'SHIELDED!',
+      };
+      message =
+        immediateHits > 0
+          ? `${actorName}'s Landmine detonated instantly — blasted ${immediateHits} enemy pin${immediateHits > 1 ? 's' : ''}!`
+          : `${actorName}'s Landmine was ${immediateBlocked === 'dodge' ? 'dodged' : 'shielded'}!`;
+    } else {
+      const existingIdx = mines.findIndex((m) => m.trackIdx === targetTrackIdx);
+      const newMine: NoMercyLandmine = {
+        id: `mine_${targetTrackIdx}_${nowMs}`,
+        trackIdx: targetTrackIdx,
+        ownerColor: actorColor,
+      };
+      if (existingIdx !== -1) {
+        mines[existingIdx] = newMine;
+      } else {
+        if (mines.length >= MAX_LANDMINES) mines.shift();
+        mines.push(newMine);
+      }
+      nextNoMercy.landmines = mines;
+      fxEvent = {
+        id: nowMs,
+        powerId,
+        actorColor,
+        trackIndices: [targetTrackIdx],
+        outcomeTag: 'MINE ARMED!',
+      };
+      message = `${actorName} planted a Plasma Landmine on the track!`;
+    }
+  } else if (powerId === 'wormhole_portal') {
+    if (
+      targetTrackIdx === undefined ||
+      secondaryTrackIdx === undefined ||
+      targetTrackIdx < 0 ||
+      targetTrackIdx >= 52 ||
+      secondaryTrackIdx < 0 ||
+      secondaryTrackIdx >= 52 ||
+      targetTrackIdx === secondaryTrackIdx ||
+      SAFE_TRACK_INDICES.has(targetTrackIdx) ||
+      SAFE_TRACK_INDICES.has(secondaryTrackIdx)
+    ) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Pick two distinct non-safe track squares for Start & End portals!',
+      };
+    }
+    const holes = [...(nextNoMercy.wormholes || [])];
+    if (holes.length >= MAX_WORMHOLES) holes.shift();
+    holes.push({
+      id: `wh_${targetTrackIdx}_${secondaryTrackIdx}_${nowMs}`,
+      entryIdx: targetTrackIdx,
+      exitIdx: secondaryTrackIdx,
+      ownerColor: actorColor,
+      turnsRemaining: WORMHOLE_DEFAULT_TURNS,
+    });
+    nextNoMercy.wormholes = holes;
+    fxEvent = {
+      id: nowMs,
+      powerId,
+      actorColor,
+      trackIndices: [targetTrackIdx, secondaryTrackIdx],
+      outcomeTag: 'WORMHOLE OPEN!',
+    };
+    message = `${actorName} tore open a Wormhole Rift (${WORMHOLE_DEFAULT_TURNS} turns — warps on crossing)!`;
+  } else if (powerId === 'pick_power') {
+    const baseEnabled =
+      config.enabledPowers && config.enabledPowers.length > 0
+        ? config.enabledPowers
+        : ALL_NO_MERCY_POWER_IDS;
+    const validPool = baseEnabled.filter((id) => id !== 'pick_power');
+    const finalPool =
+      validPool.length > 0 ? validPool : ALL_NO_MERCY_POWER_IDS.filter((id) => id !== 'pick_power');
+    if (!chosenPowerId || chosenPowerId === 'pick_power' || !finalPool.includes(chosenPowerId)) {
+      return {
+        applied: false,
+        nextTokens: tokens,
+        nextNoMercy: noMercyState,
+        message: 'Pick a power from the Power Vault!',
+      };
+    }
+    nextNoMercy.heldPowers[actorColor].push(chosenPowerId);
+    const chosenDef = getNoMercyPowerDef(chosenPowerId);
+    fxEvent = {
+      id: nowMs,
+      powerId,
+      actorColor,
+      targetColor: actorColor,
+      trackIndices: [],
+      outcomeTag: `+${chosenDef.shortName.toUpperCase()}`,
+    };
+    message = `${actorName} summoned ${chosenDef.name} from the Power Vault!`;
   }
 
   nextNoMercy.lastFx = fxEvent;
@@ -1142,7 +2008,8 @@ export function chooseNoMercyBotAction(
   tokens: TokenPositions,
   seats: RoomSeat[],
   state: NoMercyRoomState,
-  botColor: PlayerColor
+  botColor: PlayerColor,
+  config?: NoMercyConfig
 ): Omit<ActivatePowerParams, 'tokens' | 'seats' | 'config' | 'noMercyState' | 'actorColor' | 'actorName'> | null {
   const held = state.heldPowers[botColor] || [];
   if (held.length === 0) return null;
@@ -1166,10 +2033,47 @@ export function chooseNoMercyBotAction(
     const g = getGlobalTrackIndex(botColor, pos);
     if (g !== null) ownOuter.push({ tokenIdx: idx, pos, gIdx: g });
   });
-  ownOuter.sort((a, b) => a.pos - b.pos); // lagging pin
+  ownOuter.sort((a, b) => a.pos - b.pos); // lagging pin first
 
   for (const powerId of held) {
     if (powerId === 'cleanse_purge' && (state.frozenTurns[botColor] || 0) > 0) {
+      return { powerId };
+    }
+    if (powerId === 'pick_power') {
+      const pool: NoMercyPowerId[] = (
+        config
+          ? getPowerPoolForSeat(config, state, botColor)
+          : ALL_NO_MERCY_POWER_IDS
+      ).filter((id) => id !== 'pick_power');
+      const preferred: NoMercyPowerId[] =
+        exposedEnemies.length > 0
+          ? [
+              'instant_kill',
+              'landmine_trap',
+              'cluster_grenade',
+              'wormhole_portal',
+              'pin_swap',
+              'lucky_six',
+              'dont_follow',
+              'iron_shield',
+            ]
+          : [
+              'lucky_six',
+              'wormhole_portal',
+              'dont_follow',
+              'dodge_evade',
+              'iron_shield',
+              'nitro_boost',
+              'freeze_all',
+            ];
+      const availablePreferred = preferred.filter((id) => pool.includes(id));
+      const pick =
+        availablePreferred.length > 0
+          ? availablePreferred[Math.floor(Math.random() * Math.min(4, availablePreferred.length))]
+          : pool[0];
+      if (pick) return { powerId, chosenPowerId: pick };
+    }
+    if (powerId === 'lucky_six' && !state.luckySix?.[botColor]) {
       return { powerId };
     }
     if ((powerId === 'instant_kill' || powerId === 'knockback_5') && exposedEnemies.length > 0) {
@@ -1179,8 +2083,38 @@ export function chooseNoMercyBotAction(
     if (powerId === 'cluster_grenade' && exposedEnemies.length > 0) {
       return { powerId, targetTrackIdx: exposedEnemies[0].gIdx };
     }
+    if (powerId === 'landmine_trap' && exposedEnemies.length > 0) {
+      const mineSpot = (exposedEnemies[0].gIdx + 3) % 52;
+      if (
+        !SAFE_TRACK_INDICES.has(mineSpot) &&
+        !(state.landmines || []).some((m) => m.trackIdx === mineSpot)
+      ) {
+        return { powerId, targetTrackIdx: mineSpot };
+      }
+    }
     if (powerId === 'lightning_strike' && exposedEnemies.length > 0) {
       return { powerId };
+    }
+    if (powerId === 'dont_follow' && ownOuter.length > 0) {
+      const leadPin = ownOuter[ownOuter.length - 1];
+      const alreadyGuarded = (state.trailGuards || []).some(
+        (tg) => tg.ownerColor === botColor && tg.tokenIdx === leadPin.tokenIdx
+      );
+      if (!alreadyGuarded) {
+        return { powerId, ownTokenIdx: leadPin.tokenIdx };
+      }
+    }
+    if (powerId === 'wormhole_portal' && ownOuter.length > 0) {
+      const lagging = ownOuter[0];
+      const startG = (lagging.gIdx + 3) % 52;
+      const endG = (lagging.gIdx + 17) % 52;
+      if (
+        startG !== endG &&
+        !SAFE_TRACK_INDICES.has(startG) &&
+        !SAFE_TRACK_INDICES.has(endG)
+      ) {
+        return { powerId, targetTrackIdx: startG, secondaryTrackIdx: endG };
+      }
     }
     if (powerId === 'pin_swap' && exposedEnemies.length > 0 && ownOuter.length > 0) {
       if (exposedEnemies[0].pos > ownOuter[0].pos + 6) {

@@ -775,6 +775,7 @@ export const LudoBoard = React.memo(function LudoBoard({
   const theme = getBoardThemeById(boardThemeId);
 
   const [hoveredTokenIdx, setHoveredTokenIdx] = useState<number | null>(null);
+  const [hoveredTrackIdx, setHoveredTrackIdx] = useState<number | null>(null);
   const [animSession, setAnimSession] = useState<AnimSession | null>(null);
   const [nmFxActive, setNmFxActive] = useState<NoMercyFxEvent | null>(null);
 
@@ -782,12 +783,15 @@ export const LudoBoard = React.memo(function LudoBoard({
   const tokenDomRefs = useRef<Map<string, TokenDomHandle>>(new Map());
   const transientFxRef = useRef<TransientSvgFxHandle | null>(null);
 
-  const lastNmFxIdRef = useRef<number | null>(noMercyState?.lastFx?.id ?? null);
+  const incomingNmFxKey =
+    noMercyState?.lastFx?.id != null ? String(noMercyState.lastFx.id) : null;
+  const playedNmFxIdsRef = useRef<Set<string>>(
+    new Set(incomingNmFxKey ? [incomingNmFxKey] : [])
+  );
   const nmFxClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nmFxShakeTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const latestNmFxRef = useRef<NoMercyFxEvent | undefined>(noMercyState?.lastFx);
   latestNmFxRef.current = noMercyState?.lastFx;
-  const incomingNmFxId = noMercyState?.lastFx?.id ?? null;
 
   const tokensRef = useRef<TokenPositions>(tokens);
   tokensRef.current = tokens;
@@ -850,11 +854,18 @@ export const LudoBoard = React.memo(function LudoBoard({
     [tokens]
   );
 
-  // Trigger No Mercy FX strictly on NEW primitive fx.id so intermediate Firestore snapshots NEVER cancel auto-expire!
+  // Trigger No Mercy FX strictly ONCE per unseen normalized fx.id so optimistic echoes,
+  // intermediate Firestore snapshots, or out-of-order updates NEVER replay or cancel an animation!
   useEffect(() => {
     const fx = latestNmFxRef.current;
-    if (!fx || incomingNmFxId === null || incomingNmFxId === lastNmFxIdRef.current) return;
-    lastNmFxIdRef.current = incomingNmFxId;
+    if (!fx || incomingNmFxKey === null) return;
+    if (playedNmFxIdsRef.current.has(incomingNmFxKey)) return;
+
+    playedNmFxIdsRef.current.add(incomingNmFxKey);
+    if (playedNmFxIdsRef.current.size > 60) {
+      const recent = Array.from(playedNmFxIdsRef.current).slice(-30);
+      playedNmFxIdsRef.current = new Set(recent);
+    }
 
     if (nmFxClearTimerRef.current) {
       clearTimeout(nmFxClearTimerRef.current);
@@ -871,33 +882,46 @@ export const LudoBoard = React.memo(function LudoBoard({
       fx.powerId === 'lightning_strike' ||
       fx.powerId === 'storm_strike' ||
       fx.powerId === 'instant_kill' ||
-      fx.powerId === 'cluster_grenade'
+      fx.powerId === 'cluster_grenade' ||
+      fx.powerId === 'landmine_detonate' ||
+      fx.powerId === 'wormhole_warp'
     ) {
       const impactDelayMs =
-        fx.powerId === 'storm_strike'
-          ? Math.round(durationMs * 0.24)
-          : fx.powerId === 'lightning_strike'
-            ? Math.round(durationMs * 0.44)
-            : Math.round(durationMs * 0.51);
+        fx.powerId === 'landmine_detonate'
+          ? Math.round(durationMs * 0.09)
+          : fx.powerId === 'wormhole_warp'
+            ? Math.round(durationMs * 0.56)
+            : fx.powerId === 'storm_strike'
+              ? Math.round(durationMs * 0.24)
+              : fx.powerId === 'lightning_strike'
+                ? Math.round(durationMs * 0.44)
+                : Math.round(durationMs * 0.51);
+      const mag = fx.powerId === 'landmine_detonate' ? 4.8 : fx.powerId === 'wormhole_warp' ? 2.8 : 3.5;
       nmFxShakeTimersRef.current.push(
-        setTimeout(() => applyBoardShakeDom(-3.5, 2.5), impactDelayMs),
-        setTimeout(() => applyBoardShakeDom(3.5, -2.5), impactDelayMs + 55),
-        setTimeout(() => applyBoardShakeDom(-2.2, 1.4), impactDelayMs + 110),
+        setTimeout(() => applyBoardShakeDom(-mag, mag * 0.72), impactDelayMs),
+        setTimeout(() => applyBoardShakeDom(mag, -mag * 0.72), impactDelayMs + 55),
+        setTimeout(() => applyBoardShakeDom(-mag * 0.62, mag * 0.4), impactDelayMs + 110),
         setTimeout(() => applyBoardShakeDom(0, 0), impactDelayMs + 175)
       );
     }
 
     nmFxClearTimerRef.current = setTimeout(() => {
-      setNmFxActive((prev) => (prev?.id === fx.id ? null : prev));
+      setNmFxActive((prev) => (prev && String(prev.id) === incomingNmFxKey ? null : prev));
       nmFxClearTimerRef.current = null;
     }, durationMs + 60);
-  }, [incomingNmFxId]);
+  }, [incomingNmFxKey]);
 
   useEffect(() => {
     if (!canInteract) {
       setHoveredTokenIdx(null);
     }
   }, [canInteract, currentTurnColor, movableTokenIndices]);
+
+  useEffect(() => {
+    if (!activeTargeting) {
+      setHoveredTrackIdx(null);
+    }
+  }, [activeTargeting]);
 
   // Cancel any stray RAF / FX timers and clear animating lock when the board component unmounts
   useEffect(() => {
@@ -944,9 +968,35 @@ export const LudoBoard = React.memo(function LudoBoard({
       return;
     }
 
-    if (totalChanged > 4 || movers.length !== 1 || movers[0].to - movers[0].from > 12) {
+    const activeFxKind = latestNmFxRef.current?.powerId;
+    const isPowerWarpOrBlastFx =
+      activeFxKind === 'pin_swap' ||
+      activeFxKind === 'wormhole_warp' ||
+      activeFxKind === 'knockback_5' ||
+      activeFxKind === 'instant_kill' ||
+      activeFxKind === 'cluster_grenade' ||
+      activeFxKind === 'lightning_strike' ||
+      activeFxKind === 'landmine_detonate';
+    const hasNonCaptureBackward = totalChanged > movers.length + captured.length;
+
+    if (
+      hasNonCaptureBackward ||
+      isPowerWarpOrBlastFx ||
+      totalChanged > 4 ||
+      movers.length !== 1 ||
+      movers[0].to - movers[0].from > 12
+    ) {
       animRunIdRef.current++;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      tokenDomRefs.current.forEach((h) => {
+        if (h.lift) h.lift.setAttribute('transform', 'translate(0, 0)');
+        if (h.shadow) {
+          h.shadow.setAttribute('rx', '14.5');
+          h.shadow.setAttribute('ry', '6.2');
+          h.shadow.setAttribute('fill', 'rgba(12, 20, 45, 0.42)');
+        }
+        if (h.baseRing) h.baseRing.style.opacity = '0.75';
+      });
       setAnimSession(null);
       transientFxRef.current?.clearAll();
       applyBoardShakeDom(0, 0);
@@ -1537,13 +1587,51 @@ export const LudoBoard = React.memo(function LudoBoard({
       });
     });
 
+    const isTokenPowerTargetable = (item: RenderedToken): boolean => {
+      if (!activeTargeting) return false;
+      const onOuter = item.step >= 0 && item.step <= 50;
+      if (!onOuter) return false;
+      if (activeTargeting.stage === 'pick_own_pin') {
+        return item.color === currentTurnColor;
+      }
+      if (activeTargeting.stage === 'pick_enemy_pin') {
+        if (item.color === currentTurnColor || noMercyState?.eliminated?.[item.color]) return false;
+        const gIdx = getGlobalTrackIndex(item.color, item.step);
+        if (gIdx === null || SAFE_TRACK_INDICES.has(gIdx)) return false;
+        if (
+          activeTargeting.powerId === 'pin_swap' &&
+          activeTargeting.ownTokenIdx !== undefined
+        ) {
+          const ownG = getGlobalTrackIndex(
+            currentTurnColor,
+            tokens[currentTurnColor]?.[activeTargeting.ownTokenIdx] ?? -1
+          );
+          if (ownG !== null && ownG === gIdx) return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
     result.sort((a, b) => {
+      const aTarget = isTokenPowerTargetable(a);
+      const bTarget = isTokenPowerTargetable(b);
+      if (aTarget !== bTarget) return Number(aTarget) - Number(bTarget);
       if (a.isAnimating !== b.isAnimating) return Number(a.isAnimating) - Number(b.isAnimating);
       if (a.isMovable !== b.isMovable) return Number(a.isMovable) - Number(b.isMovable);
       return a.row + a.offsetY - (b.row + b.offsetY);
     });
     return result;
-  }, [tokens, activeColors, animSession, canInteract, currentTurnColor, movableTokenIndices]);
+  }, [
+    tokens,
+    activeColors,
+    animSession,
+    canInteract,
+    currentTurnColor,
+    movableTokenIndices,
+    activeTargeting,
+    noMercyState?.eliminated,
+  ]);
 
   return (
     <div
@@ -1752,40 +1840,233 @@ export const LudoBoard = React.memo(function LudoBoard({
                   );
                 })}
 
-                {activeTargeting?.stage === 'pick_track_tile' &&
-                  onNoMercyTrackSelect &&
-                  MAIN_TRACK.map(([r, c], idx) => {
-                    const disabledForWall =
-                      activeTargeting.powerId === 'blocker_wall' && SAFE_TRACK_INDICES.has(idx);
-                    if (disabledForWall) return null;
-                    const cx = (c + 0.5) * CELL;
-                    const cy = (r + 0.5) * CELL;
+                {/* Don't Follow Blazing Plasma Trails (blocks opponents from following or crossing) */}
+                {(Array.isArray(noMercyState.trailGuards) ? noMercyState.trailGuards : []).map(
+                  (tg) => {
+                    if (!tg || !Array.isArray(tg.trailTiles)) return null;
+                    const guardMeta = PLAYER_COLOR_META[tg.ownerColor] || PLAYER_COLOR_META.green;
+                    return (
+                      <g key={tg.id} className="pointer-events-none">
+                        {tg.trailTiles.map((tileIdx, stepOrder) => {
+                          const coord = MAIN_TRACK[tileIdx];
+                          if (!coord) return null;
+                          const cx = (coord[1] + 0.5) * CELL;
+                          const cy = (coord[0] + 0.5) * CELL;
+                          const isHead = stepOrder === tg.trailTiles.length - 1;
+                          return (
+                            <g key={`${tg.id}-${tileIdx}`} transform={`translate(${cx}, ${cy})`}>
+                              <g className="animate-nm-trail-glow">
+                                <rect
+                                  x={-17}
+                                  y={-17}
+                                  width={34}
+                                  height={34}
+                                  rx={8}
+                                  fill="rgba(16, 185, 129, 0.24)"
+                                  stroke="#10B981"
+                                  strokeWidth={isHead ? 2.6 : 2}
+                                  strokeDasharray={isHead ? undefined : '4 3'}
+                                />
+                                <rect
+                                  x={-11}
+                                  y={-11}
+                                  width={22}
+                                  height={22}
+                                  rx={5}
+                                  fill="rgba(52, 211, 153, 0.28)"
+                                  stroke={guardMeta.fill}
+                                  strokeWidth={1.2}
+                                />
+                                {/* Plasma flame chevron */}
+                                <path
+                                  d="M 0 -7 C 4.5 -2.5 5 3.5 0 7.5 C -5 3.5 -4.5 -2.5 0 -7 Z"
+                                  fill="#34D399"
+                                  stroke="#064E3B"
+                                  strokeWidth={1.1}
+                                />
+                              </g>
+                            </g>
+                          );
+                        })}
+                      </g>
+                    );
+                  }
+                )}
+
+                {/* Armed Plasma Landmines */}
+                {(Array.isArray(noMercyState.landmines) ? noMercyState.landmines : []).map(
+                  (mine) => {
+                    if (!mine) return null;
+                    const coord = MAIN_TRACK[mine.trackIdx];
+                    if (!coord) return null;
+                    const cx = (coord[1] + 0.5) * CELL;
+                    const cy = (coord[0] + 0.5) * CELL;
+                    const mineMeta = PLAYER_COLOR_META[mine.ownerColor] || PLAYER_COLOR_META.red;
                     return (
                       <g
-                        key={`nm-target-tile-${idx}`}
+                        key={mine.id}
                         transform={`translate(${cx}, ${cy})`}
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => onNoMercyTrackSelect(idx)}
+                        className="pointer-events-none"
                       >
                         <circle
                           cx={0}
                           cy={0}
                           r={16}
-                          fill={
-                            activeTargeting.powerId === 'cluster_grenade'
-                              ? 'rgba(249,115,22,0.28)'
-                              : 'rgba(56,189,248,0.28)'
-                          }
-                          stroke={
-                            activeTargeting.powerId === 'cluster_grenade' ? '#F97316' : '#38BDF8'
-                          }
-                          strokeWidth={2.2}
-                          strokeDasharray="4 3"
-                          className="animate-nm-reticle"
+                          fill="none"
+                          stroke="#EF4444"
+                          strokeWidth={2}
+                          className="animate-nm-mine-pulse"
+                        />
+                        {[0, 60, 120, 180, 240, 300].map((deg) => (
+                          <line
+                            key={deg}
+                            x1={0}
+                            y1={-10}
+                            x2={0}
+                            y2={-15.5}
+                            stroke="#475569"
+                            strokeWidth={2.6}
+                            strokeLinecap="round"
+                            transform={`rotate(${deg})`}
+                          />
+                        ))}
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={12.5}
+                          fill="#1E293B"
+                          stroke={mineMeta.fill}
+                          strokeWidth={2.5}
+                        />
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={8.2}
+                          fill="#334155"
+                          stroke="#0F172A"
+                          strokeWidth={1.2}
+                        />
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={4.2}
+                          fill="#FF2A55"
+                          stroke="#FEF08A"
+                          strokeWidth={1.2}
+                          className="animate-nm-mine-led"
                         />
                       </g>
                     );
-                  })}
+                  }
+                )}
+
+                {/* Bidirectional Wormhole Rifts (Dual Counter-Rotating Portals + Curved Spacetime Tether) */}
+                {(Array.isArray(noMercyState.wormholes) ? noMercyState.wormholes : []).map(
+                  (wh) => {
+                    if (!wh) return null;
+                    const cA = MAIN_TRACK[wh.entryIdx];
+                    const cB = MAIN_TRACK[wh.exitIdx];
+                    if (!cA || !cB) return null;
+                    const ax = (cA[1] + 0.5) * CELL;
+                    const ay = (cA[0] + 0.5) * CELL;
+                    const bx = (cB[1] + 0.5) * CELL;
+                    const by = (cB[0] + 0.5) * CELL;
+                    const midX = (ax + bx) / 2;
+                    const midY = (ay + by) / 2;
+                    const dx = bx - ax;
+                    const dy = by - ay;
+                    const dist = Math.hypot(dx, dy) || 1;
+                    const lift = Math.min(58, dist * 0.28);
+                    const ctrlX = midX + (-dy / dist) * lift;
+                    const ctrlY = midY + (dx / dist) * lift;
+                    const pathD = `M ${ax} ${ay} Q ${ctrlX} ${ctrlY} ${bx} ${by}`;
+                    const ownerMeta = PLAYER_COLOR_META[wh.ownerColor] || PLAYER_COLOR_META.blue;
+
+                    return (
+                      <g key={wh.id} className="pointer-events-none">
+                        {/* Soft cosmic glow tether */}
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke="rgba(139, 92, 246, 0.34)"
+                          strokeWidth={7}
+                          strokeLinecap="round"
+                        />
+                        {/* Animated flowing spacetime energy strand */}
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke="#22D3EE"
+                          strokeWidth={2.5}
+                          strokeDasharray="7 5"
+                          strokeLinecap="round"
+                          className="animate-nm-tether-flow"
+                        />
+                        {[
+                          { x: ax, y: ay, tag: 'A', ring: '#22D3EE', rim: '#8B5CF6' },
+                          { x: bx, y: by, tag: 'B', ring: '#F472B6', rim: '#A855F7' },
+                        ].map((portal) => (
+                          <g
+                            key={`${wh.id}-${portal.tag}`}
+                            transform={`translate(${portal.x}, ${portal.y})`}
+                          >
+                            <circle
+                              cx={0}
+                              cy={0}
+                              r={17.5}
+                              fill="rgba(76, 29, 149, 0.38)"
+                              stroke={portal.rim}
+                              strokeWidth={2.4}
+                              strokeDasharray="7 4"
+                              className="animate-nm-portal-spin"
+                            />
+                            <circle
+                              cx={0}
+                              cy={0}
+                              r={12.5}
+                              fill="#0F172A"
+                              stroke={portal.ring}
+                              strokeWidth={2.2}
+                              strokeDasharray="5 3"
+                              className="animate-nm-portal-spin-rev"
+                            />
+                            <circle cx={0} cy={0} r={7.2} fill="#1E1B4B" />
+                            <text
+                              x={0}
+                              y={3.2}
+                              textAnchor="middle"
+                              fill="#E0F2FE"
+                              fontSize="9.5"
+                              fontWeight="900"
+                              fontFamily="Outfit, system-ui, sans-serif"
+                            >
+                              ⇄
+                            </text>
+                            <circle
+                              cx={13}
+                              cy={-13}
+                              r={6.8}
+                              fill={ownerMeta.fill}
+                              stroke="#0F172A"
+                              strokeWidth={1.3}
+                            />
+                            <text
+                              x={13}
+                              y={-10}
+                              textAnchor="middle"
+                              fill="#FFFFFF"
+                              fontSize="8"
+                              fontWeight="900"
+                            >
+                              {wh.turnsRemaining}
+                            </text>
+                          </g>
+                        ))}
+                      </g>
+                    );
+                  }
+                )}
+
               </g>
             )}
 
@@ -1796,15 +2077,47 @@ export const LudoBoard = React.memo(function LudoBoard({
               const x = (token.col + 0.5 + token.offsetX) * CELL;
               const y = (token.row + 0.5 + token.offsetY) * CELL;
 
+              const isTileTargeting = Boolean(
+                activeTargeting &&
+                  (activeTargeting.stage === 'pick_track_tile' ||
+                    activeTargeting.stage === 'pick_wormhole_start' ||
+                    activeTargeting.stage === 'pick_wormhole_end')
+              );
+              const isPinTargeting = Boolean(
+                activeTargeting &&
+                  (activeTargeting.stage === 'pick_own_pin' ||
+                    activeTargeting.stage === 'pick_enemy_pin')
+              );
+
               const isOuterTrackPin = token.step >= 0 && token.step <= 50;
               const tokenGlobalIdx = getGlobalTrackIndex(token.color, token.step);
               const isPinOnSafeSquare =
                 tokenGlobalIdx !== null && SAFE_TRACK_INDICES.has(tokenGlobalIdx);
+              const ownSwapGlobalIdx =
+                activeTargeting?.powerId === 'pin_swap' &&
+                activeTargeting.stage === 'pick_enemy_pin' &&
+                activeTargeting.ownTokenIdx !== undefined
+                  ? getGlobalTrackIndex(
+                      currentTurnColor,
+                      tokens[currentTurnColor]?.[activeTargeting.ownTokenIdx] ?? -1
+                    )
+                  : null;
+              const isSameTileAsOwnSwap =
+                ownSwapGlobalIdx !== null &&
+                tokenGlobalIdx !== null &&
+                ownSwapGlobalIdx === tokenGlobalIdx;
+              const isSelectedOwnSwapPin = Boolean(
+                activeTargeting?.powerId === 'pin_swap' &&
+                  activeTargeting.stage === 'pick_enemy_pin' &&
+                  token.color === currentTurnColor &&
+                  token.tokenIndex === activeTargeting.ownTokenIdx
+              );
               const isEnemyTargetPin = Boolean(
                 activeTargeting?.stage === 'pick_enemy_pin' &&
                   token.color !== currentTurnColor &&
                   isOuterTrackPin &&
                   !isPinOnSafeSquare &&
+                  !isSameTileAsOwnSwap &&
                   !noMercyState?.eliminated?.[token.color]
               );
               const isEnemySafeProtectedDuringTarget = Boolean(
@@ -1820,7 +2133,16 @@ export const LudoBoard = React.memo(function LudoBoard({
                   isOuterTrackPin
               );
               const isPowerTargetable = isEnemyTargetPin || isOwnSwapTargetPin;
-              const isPinClickable = token.isMovable || isPowerTargetable;
+              const isPinClickable = isTileTargeting
+                ? false
+                : isPinTargeting
+                  ? isPowerTargetable
+                  : token.isMovable;
+              const tokenOpacity = isTileTargeting
+                ? 0.58
+                : isPinTargeting && !isPowerTargetable && !isSelectedOwnSwapPin
+                  ? 0.34
+                  : 1;
 
               const tokenFrozen = Boolean(
                 noMercyState && (noMercyState.frozenTurns?.[token.color] || 0) > 0 && isOuterTrackPin
@@ -1831,6 +2153,11 @@ export const LudoBoard = React.memo(function LudoBoard({
               const hasDodgeBuff = Boolean(
                 noMercyState && (noMercyState.dodges?.[token.color] || 0) > 0 && isOuterTrackPin
               );
+              const activePinTrailGuard = isOuterTrackPin
+                ? (noMercyState?.trailGuards || []).find(
+                    (tg) => tg.ownerColor === token.color && tg.tokenIdx === token.tokenIndex
+                  )
+                : undefined;
 
               const ensureHandle = (): TokenDomHandle => {
                 let h = tokenDomRefs.current.get(key);
@@ -1850,13 +2177,19 @@ export const LudoBoard = React.memo(function LudoBoard({
                   transform={`translate(${x}, ${y}) scale(${token.scale})`}
                   style={{
                     cursor: isPinClickable ? 'pointer' : 'default',
+                    pointerEvents:
+                      isTileTargeting || (isPinTargeting && !isPowerTargetable)
+                        ? 'none'
+                        : 'auto',
+                    opacity: tokenOpacity,
+                    transition: 'opacity 140ms ease',
                   }}
                   onClick={() => {
                     if (isPowerTargetable && onNoMercyPinSelect) {
                       onNoMercyPinSelect(token.color, token.tokenIndex);
                       return;
                     }
-                    if (token.isMovable) {
+                    if (!activeTargeting && token.isMovable) {
                       setHoveredTokenIdx(null);
                       onSelectToken(token.tokenIndex);
                     }
@@ -1864,6 +2197,7 @@ export const LudoBoard = React.memo(function LudoBoard({
                   onMouseEnter={(e) => {
                     // Skip hover path preview on touch-emulated mouse events to avoid sticky previews on mobile
                     if (
+                      !activeTargeting &&
                       token.isMovable &&
                       typeof window !== 'undefined' &&
                       !window.matchMedia('(pointer: coarse)').matches &&
@@ -1876,7 +2210,7 @@ export const LudoBoard = React.memo(function LudoBoard({
                     if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
                   }}
                   onFocus={() => {
-                    if (token.isMovable) setHoveredTokenIdx(token.tokenIndex);
+                    if (!activeTargeting && token.isMovable) setHoveredTokenIdx(token.tokenIndex);
                   }}
                   onBlur={() => {
                     if (hoveredTokenIdx === token.tokenIndex) setHoveredTokenIdx(null);
@@ -1898,14 +2232,54 @@ export const LudoBoard = React.memo(function LudoBoard({
                         onNoMercyPinSelect(token.color, token.tokenIndex);
                         return;
                       }
-                      if (token.isMovable) {
+                      if (!activeTargeting && token.isMovable) {
                         setHoveredTokenIdx(null);
                         onSelectToken(token.tokenIndex);
                       }
                     }
                   }}
                 >
-                  {isPinClickable && <circle cx={0} cy={-8} r={29} fill="transparent" />}
+                  {isPinClickable && (
+                    <circle
+                      cx={0}
+                      cy={-10}
+                      r={isPowerTargetable ? 34 : 29}
+                      fill="transparent"
+                    />
+                  )}
+
+                  {isSelectedOwnSwapPin && (
+                    <g className="pointer-events-none">
+                      <circle
+                        cx={0}
+                        cy={-14}
+                        r={24}
+                        fill="rgba(217,70,239,0.22)"
+                        stroke="#E879F9"
+                        strokeWidth={3}
+                      />
+                      <rect
+                        x={-20}
+                        y={-47}
+                        width={40}
+                        height={14}
+                        rx={7}
+                        fill="#86198F"
+                        stroke="#FFFFFF"
+                        strokeWidth={1.4}
+                      />
+                      <text
+                        x={0}
+                        y={-37.5}
+                        textAnchor="middle"
+                        fill="#FFFFFF"
+                        fontSize="8"
+                        fontWeight="900"
+                      >
+                        YOURS
+                      </text>
+                    </g>
+                  )}
 
                   {isEnemySafeProtectedDuringTarget && (
                     <g className="pointer-events-none">
@@ -1926,14 +2300,26 @@ export const LudoBoard = React.memo(function LudoBoard({
                       <circle
                         cx={0}
                         cy={-14}
-                        r={24}
-                        fill={isEnemyTargetPin ? 'rgba(244,63,94,0.22)' : 'rgba(217,70,239,0.22)'}
-                        stroke={isEnemyTargetPin ? '#F43F5E' : '#E879F9'}
-                        strokeWidth={3}
+                        r={26}
+                        fill={
+                          isEnemyTargetPin
+                            ? 'rgba(244,63,94,0.26)'
+                            : activeTargeting?.powerId === 'dont_follow'
+                              ? 'rgba(16,185,129,0.28)'
+                              : 'rgba(217,70,239,0.26)'
+                        }
+                        stroke={
+                          isEnemyTargetPin
+                            ? '#F43F5E'
+                            : activeTargeting?.powerId === 'dont_follow'
+                              ? '#10B981'
+                              : '#E879F9'
+                        }
+                        strokeWidth={3.2}
                         strokeDasharray="5 3"
                       />
-                      <line x1={-28} y1={-14} x2={-18} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
-                      <line x1={18} y1={-14} x2={28} y2={-14} stroke="#FFFFFF" strokeWidth={2.2} />
+                      <line x1={-30} y1={-14} x2={-19} y2={-14} stroke="#FFFFFF" strokeWidth={2.4} />
+                      <line x1={19} y1={-14} x2={30} y2={-14} stroke="#FFFFFF" strokeWidth={2.4} />
                     </g>
                   )}
 
@@ -2055,6 +2441,40 @@ export const LudoBoard = React.memo(function LudoBoard({
                           strokeDasharray={hasDodgeBuff ? '4 3' : undefined}
                         />
                       )}
+                      {activePinTrailGuard && (
+                        <g className="pointer-events-none">
+                          <circle
+                            cx={0}
+                            cy={-16.6}
+                            r={19}
+                            fill="rgba(16,185,129,0.14)"
+                            stroke="#10B981"
+                            strokeWidth={2.6}
+                            strokeDasharray="5 3"
+                            className="animate-nm-portal-spin"
+                          />
+                          <circle
+                            cx={13}
+                            cy={-30}
+                            r={7}
+                            fill="#059669"
+                            stroke="#ECFDF5"
+                            strokeWidth={1.4}
+                          />
+                          <text
+                            x={13}
+                            y={-27}
+                            textAnchor="middle"
+                            fill="#FFFFFF"
+                            fontSize="8.5"
+                            fontWeight="900"
+                          >
+                            {activePinTrailGuard.rollsRemaining > 0
+                              ? activePinTrailGuard.rollsRemaining
+                              : '★'}
+                          </text>
+                        </g>
+                      )}
                       {tokenFrozen && (
                         <polygon
                           points="0,-34 15,-16 0,2 -15,-16"
@@ -2081,8 +2501,212 @@ export const LudoBoard = React.memo(function LudoBoard({
               );
             })}
 
+            {/* TOP-LAYER Interactive Track Tile Targeting (renders ABOVE all pins so crowded pins NEVER block taps!) */}
+            {noMercyState &&
+              activeTargeting?.stage === 'pick_track_tile' &&
+              onNoMercyTrackSelect && (
+                <g>
+                  {MAIN_TRACK.map(([r, c], idx) => {
+                    const requiresNonSafe =
+                      activeTargeting.powerId === 'blocker_wall' ||
+                      activeTargeting.powerId === 'landmine_trap';
+                    if (requiresNonSafe && SAFE_TRACK_INDICES.has(idx)) return null;
+                    const cx = (c + 0.5) * CELL;
+                    const cy = (r + 0.5) * CELL;
+                    const isMine = activeTargeting.powerId === 'landmine_trap';
+                    const isGrenade = activeTargeting.powerId === 'cluster_grenade';
+                    const isHovered = hoveredTrackIdx === idx;
+                    const inGrenadeSplash =
+                      isGrenade &&
+                      hoveredTrackIdx !== null &&
+                      Math.min(
+                        (idx - hoveredTrackIdx + 52) % 52,
+                        (hoveredTrackIdx - idx + 52) % 52
+                      ) <= 2;
+                    return (
+                      <g
+                        key={`nm-target-tile-${idx}`}
+                        transform={`translate(${cx}, ${cy})`}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => onNoMercyTrackSelect(idx)}
+                        onMouseEnter={() => setHoveredTrackIdx(idx)}
+                        onMouseLeave={() =>
+                          setHoveredTrackIdx((prev) => (prev === idx ? null : prev))
+                        }
+                      >
+                        {/* Full 40x40 square touch hit area */}
+                        <rect x={-20} y={-20} width={40} height={40} fill="transparent" />
+                        <rect
+                          x={-18}
+                          y={-18}
+                          width={36}
+                          height={36}
+                          rx={7}
+                          fill={
+                            inGrenadeSplash
+                              ? 'rgba(249,115,22,0.44)'
+                              : isHovered
+                                ? isMine
+                                  ? 'rgba(244,63,94,0.44)'
+                                  : isGrenade
+                                    ? 'rgba(249,115,22,0.42)'
+                                    : 'rgba(56,189,248,0.42)'
+                                : isMine
+                                  ? 'rgba(244,63,94,0.22)'
+                                  : isGrenade
+                                    ? 'rgba(249,115,22,0.22)'
+                                    : 'rgba(56,189,248,0.22)'
+                          }
+                          stroke={
+                            inGrenadeSplash || isHovered
+                              ? '#FFFFFF'
+                              : isMine
+                                ? '#F43F5E'
+                                : isGrenade
+                                  ? '#F97316'
+                                  : '#38BDF8'
+                          }
+                          strokeWidth={inGrenadeSplash || isHovered ? 2.6 : 2}
+                          strokeDasharray={inGrenadeSplash || isHovered ? undefined : '4 3'}
+                          className="animate-nm-reticle"
+                        />
+                        {isMine && (
+                          <circle cx={0} cy={0} r={4.5} fill="#FF2A55" stroke="#FEF08A" strokeWidth={1.3} />
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
+
+            {/* TOP-LAYER Interactive 2-Step Wormhole Placement (renders ABOVE all pins!) */}
+            {noMercyState &&
+              (activeTargeting?.stage === 'pick_wormhole_start' ||
+                activeTargeting?.stage === 'pick_wormhole_end') &&
+              onNoMercyTrackSelect && (
+                <g>
+                  {/* Render anchored Portal A & live hover tether during Step 2 */}
+                  {activeTargeting.stage === 'pick_wormhole_end' &&
+                    activeTargeting.wormholeStartIdx !== undefined &&
+                    MAIN_TRACK[activeTargeting.wormholeStartIdx] && (() => {
+                      const [sr, sc] = MAIN_TRACK[activeTargeting.wormholeStartIdx];
+                      const sx = (sc + 0.5) * CELL;
+                      const sy = (sr + 0.5) * CELL;
+                      const hoverCoord =
+                        hoveredTrackIdx !== null &&
+                        hoveredTrackIdx !== activeTargeting.wormholeStartIdx
+                          ? MAIN_TRACK[hoveredTrackIdx]
+                          : null;
+                      return (
+                        <g className="pointer-events-none">
+                          {hoverCoord && (() => {
+                            const hx = (hoverCoord[1] + 0.5) * CELL;
+                            const hy = (hoverCoord[0] + 0.5) * CELL;
+                            const mx = (sx + hx) / 2;
+                            const my = (sy + hy) / 2;
+                            const ddx = hx - sx;
+                            const ddy = hy - sy;
+                            const dd = Math.hypot(ddx, ddy) || 1;
+                            const lft = Math.min(54, dd * 0.25);
+                            const cx0 = mx + (-ddy / dd) * lft;
+                            const cy0 = my + (ddx / dd) * lft;
+                            return (
+                              <path
+                                d={`M ${sx} ${sy} Q ${cx0} ${cy0} ${hx} ${hy}`}
+                                fill="none"
+                                stroke="#22D3EE"
+                                strokeWidth={3.8}
+                                strokeDasharray="7 5"
+                                strokeLinecap="round"
+                                className="animate-nm-tether-flow"
+                              />
+                            );
+                          })()}
+                          <g transform={`translate(${sx}, ${sy})`}>
+                            <circle
+                              cx={0}
+                              cy={0}
+                              r={19}
+                              fill="rgba(139,92,246,0.48)"
+                              stroke="#22D3EE"
+                              strokeWidth={2.8}
+                              strokeDasharray="6 4"
+                              className="animate-nm-portal-spin"
+                            />
+                            <circle cx={0} cy={0} r={10} fill="#1E1B4B" stroke="#E9D5FF" strokeWidth={2} />
+                            <text
+                              x={0}
+                              y={3.5}
+                              textAnchor="middle"
+                              fill="#FFFFFF"
+                              fontSize="9.5"
+                              fontWeight="900"
+                            >
+                              A
+                            </text>
+                          </g>
+                        </g>
+                      );
+                    })()}
+
+                  {MAIN_TRACK.map(([r, c], idx) => {
+                    if (SAFE_TRACK_INDICES.has(idx)) return null;
+                    if (
+                      activeTargeting.stage === 'pick_wormhole_end' &&
+                      idx === activeTargeting.wormholeStartIdx
+                    ) {
+                      return null;
+                    }
+                    const cx = (c + 0.5) * CELL;
+                    const cy = (r + 0.5) * CELL;
+                    const isEndStep = activeTargeting.stage === 'pick_wormhole_end';
+                    const isHovered = hoveredTrackIdx === idx;
+                    return (
+                      <g
+                        key={`nm-wh-tile-${idx}`}
+                        transform={`translate(${cx}, ${cy})`}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => onNoMercyTrackSelect(idx)}
+                        onMouseEnter={() => setHoveredTrackIdx(idx)}
+                        onMouseLeave={() =>
+                          setHoveredTrackIdx((prev) => (prev === idx ? null : prev))
+                        }
+                      >
+                        <rect x={-20} y={-20} width={40} height={40} fill="transparent" />
+                        <rect
+                          x={-18}
+                          y={-18}
+                          width={36}
+                          height={36}
+                          rx={9}
+                          fill={
+                            isHovered
+                              ? isEndStep
+                                ? 'rgba(34,211,238,0.44)'
+                                : 'rgba(139,92,246,0.44)'
+                              : isEndStep
+                                ? 'rgba(34,211,238,0.22)'
+                                : 'rgba(139,92,246,0.22)'
+                          }
+                          stroke={isHovered ? '#FFFFFF' : isEndStep ? '#22D3EE' : '#A855F7'}
+                          strokeWidth={isHovered ? 2.6 : 2.1}
+                          strokeDasharray={isHovered ? undefined : '5 3'}
+                          className="animate-nm-reticle"
+                        />
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={4.2}
+                          fill={isEndStep ? '#22D3EE' : '#C084FC'}
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
+
           </svg>
-          {nmFxActive && <NoMercyBoardFx fx={nmFxActive} />}
+          {nmFxActive && <NoMercyBoardFx key={String(nmFxActive.id)} fx={nmFxActive} />}
           {FEATURE_FLAGS.HERO_FX_PHASE_1 && (
             <HeroFxCanvasOverlay ref={fxCanvasRef} logicalWidth={600} logicalHeight={600} />
           )}

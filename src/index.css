@@ -1363,4 +1363,102 @@
   will-change: transform, opacity;
 }
 
+/* New No Mercy Interactive Board Hazards, Portals & Lucky 6 VFX */
+@keyframes nm-portal-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes nm-portal-spin-rev {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes nm-tether-flow {
+  0% { stroke-dashoffset: 36; }
+  100% { stroke-dashoffset: 0; }
+}
+
+@keyframes nm-mine-pulse {
+  0% { transform: scale(0.76); opacity: 0.9; }
+  70% { transform: scale(1.28); opacity: 0.15; }
+  100% { transform: scale(1.36); opacity: 0; }
+}
+
+@keyframes nm-mine-led {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.38; transform: scale(0.84); }
+}
+
+@keyframes nm-trail-glow {
+  0%, 100% { opacity: 0.72; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+
+@keyframes nm-lucky-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.65), 0 8px 24px rgba(245, 158, 11, 0.45); }
+  50% { box-shadow: 0 0 0 7px rgba(250, 204, 21, 0), 0 10px 30px rgba(250, 204, 21, 0.75); }
+}
+
+@keyframes nm-vault-pop {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.94); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+.animate-nm-portal-spin {
+  animation: nm-portal-spin 3.4s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animate-nm-portal-spin-rev {
+  animation: nm-portal-spin-rev 2.1s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animate-nm-tether-flow {
+  animation: nm-tether-flow 1.15s linear infinite;
+}
+
+.animate-nm-mine-pulse {
+  animation: nm-mine-pulse 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animate-nm-mine-led {
+  animation: nm-mine-led 0.85s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animate-nm-trail-glow {
+  animation: nm-trail-glow 1.35s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animate-nm-lucky-glow {
+  animation: nm-lucky-glow 1.4s ease-in-out infinite;
+}
+
+.animate-nm-vault-pop {
+  animation: nm-vault-pop 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-nm-portal-spin,
+  .animate-nm-portal-spin-rev,
+  .animate-nm-tether-flow,
+  .animate-nm-mine-pulse,
+  .animate-nm-mine-led,
+  .animate-nm-trail-glow,
+  .animate-nm-lucky-glow,
+  .animate-nm-vault-pop {
+    animation: none;
+  }
+}
+
+
 
