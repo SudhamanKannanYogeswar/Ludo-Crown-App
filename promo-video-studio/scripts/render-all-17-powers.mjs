@@ -67,9 +67,11 @@ for (const item of POWERS) {
       `Day ${item.day}/17 of Ludo Crown No Mercy Powers: ${item.name}! 🔥🎲`,
       item.desc,
       '',
+      '▶ Available FREE on Google Play Store',
+      '🌐 Play Web: gen-lang-client-0829075952.web.app',
       `Tag a friend who would rage quit if you hit them with ${item.name} 👇`,
       `Follow ${handle} for Day ${Math.min(17, item.day + 1)}!`,
-      '#LudoCrown #NoMercyLudo #LudoGame #MobileGames #GamingReels #BoardGames',
+      '#LudoCrown #NoMercyLudo #LudoGame #GooglePlay #AndroidGames #GamingReels #BoardGames',
       '',
     ].join('\n')
   );

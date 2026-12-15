@@ -19,14 +19,16 @@ import {
 import { KineticHeadline } from '../components/KineticHeadline';
 import { PhoneStage3D } from '../components/PhoneStage3D';
 import { PromoEndCard } from '../components/PromoEndCard';
+import { RealPowerLucideIcon } from '../components/RealGameAssets';
 import { FONT_BODY, FONT_DISPLAY, SafeZoneOverlay, StudioBackdrop } from '../components/StudioTheme';
 import { buildTrackSteps, sampleHopPath } from '../data/ludoTrack';
 import { getPowerByDay, SUIT_THEME } from '../data/powers';
 
 export const powerSpotlightSchema = z.object({
   powerDay: z.number().int().min(1).max(17).default(1),
-  ctaText: z.string().default('COMMENT WHICH POWER NEXT!'),
+  ctaText: z.string().default('PLAY FREE ON GOOGLE PLAY'),
   handleText: z.string().default('@LudoCrownGame'),
+  enableSfx: z.boolean().default(true),
   audioTrackPath: z.string().default(''),
   showSafeZones: z.boolean().default(false),
 });
@@ -44,6 +46,7 @@ export const PowerSpotlight: React.FC<PowerSpotlightProps> = ({
   powerDay,
   ctaText,
   handleText,
+  enableSfx = true,
   audioTrackPath,
   showSafeZones,
 }) => {
@@ -369,12 +372,29 @@ export const PowerSpotlight: React.FC<PowerSpotlightProps> = ({
         <Audio
           src={staticFile(audioTrackPath.trim())}
           volume={(f) =>
-            interpolate(f, [0, 15, durationInFrames - 40, durationInFrames], [0, 0.85, 0.85, 0], {
+            interpolate(f, [0, 15, durationInFrames - 40, durationInFrames], [0, 0.72, 0.72, 0], {
               extrapolateLeft: 'clamp',
               extrapolateRight: 'clamp',
             })
           }
         />
+      )}
+
+      {enableSfx && (
+        <>
+          <Sequence from={6} durationInFrames={54}>
+            <Audio src={staticFile('audio/dice-roll.wav')} volume={0.88} />
+          </Sequence>
+          <Sequence from={Math.round(3.45 * fps)} durationInFrames={50}>
+            <Audio
+              src={staticFile(power.suit === 'attack' ? 'audio/impact-boom.wav' : 'audio/crate-smash.wav')}
+              volume={0.94}
+            />
+          </Sequence>
+          <Sequence from={Math.round(8.8 * fps)} durationInFrames={85}>
+            <Audio src={staticFile('audio/crown-fanfare.wav')} volume={0.9} />
+          </Sequence>
+        </>
       )}
 
       {!isEndCard ? (
@@ -485,20 +505,29 @@ export const PowerSpotlight: React.FC<PowerSpotlightProps> = ({
             >
               <div
                 style={{
-                  minWidth: 118,
-                  height: 98,
-                  borderRadius: 24,
-                  background: 'rgba(15,23,42,0.22)',
+                  minWidth: 112,
+                  height: 112,
+                  borderRadius: 26,
+                  background: power.suit === 'utility' ? 'rgba(255,255,255,0.45)' : 'rgba(15,23,42,0.28)',
                   border: '4px solid #111827',
                   display: 'flex',
+                  flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontFamily: FONT_DISPLAY,
-                  fontWeight: 900,
-                  fontSize: 36,
+                  gap: 4,
                 }}
               >
-                {power.badge}
+                <RealPowerLucideIcon powerId={power.id} size={46} color={suit.textColor} />
+                <span
+                  style={{
+                    fontFamily: FONT_DISPLAY,
+                    fontWeight: 900,
+                    fontSize: 18,
+                    letterSpacing: 0.8,
+                  }}
+                >
+                  {power.badge}
+                </span>
               </div>
               <div style={{ flex: 1 }}>
                 <div

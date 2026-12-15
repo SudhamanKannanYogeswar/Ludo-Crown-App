@@ -6,19 +6,25 @@ on:
       mode:
         description: 'What do you want to render?'
         required: true
-        default: 'LaunchStarterPack'
+        default: 'InstagramLaunchPack'
         type: choice
         options:
-          - LaunchStarterPack
-          - NoMercyViralHook
-          - Team2v2Comeback
+          - InstagramLaunchPack
+          - LudoCrownLaunchReel
+          - ReelPowerWormhole
+          - ReelPowerOrbitalStrike
+          - ReelPowerClusterGrenade
+          - ReelPowerQuantumSwap
+          - ReelModesShowcase
           - PowerSpotlight
           - PowerSeriesBatch
+          - NoMercyViralHook
+          - Team2v2Comeback
+          - GameplayClipReel
           - StoreLaunchTrailer
           - StoreLaunchTrailer4x5
-          - GameplayClipReel
       powerDayOrRange:
-        description: 'Power Day (e.g. 1 or 13) for PowerSpotlight, or range (e.g. 1-5) for PowerSeriesBatch'
+        description: 'Power Day (e.g. 1 or 14) for PowerSpotlight, or range (e.g. 1-5) for PowerSeriesBatch'
         required: false
         default: '1-5'
         type: string
@@ -28,9 +34,14 @@ on:
         default: '@LudoCrownGame'
         type: string
       ctaText:
-        description: 'Optional custom End-Card CTA (leave blank for template default)'
+        description: 'Optional custom End-Card CTA (leave blank for Google Play default)'
         required: false
         default: ''
+        type: string
+      clipStartSeconds:
+        description: 'Start second inside gameplay.mp4 (if uploaded to /public/gameplay.mp4)'
+        required: false
+        default: '0'
         type: string
 
 jobs:
@@ -60,16 +71,34 @@ jobs:
           POWER_INPUT: ${{ inputs.powerDayOrRange }}
           HANDLE_TEXT: ${{ inputs.handleText }}
           CTA_TEXT: ${{ inputs.ctaText }}
+          CLIP_START_SEC: ${{ inputs.clipStartSeconds }}
         run: |
           node -e '
             const { execFileSync } = require("node:child_process");
             const fs = require("node:fs");
             const path = require("node:path");
 
-            const mode = process.env.RENDER_MODE || "LaunchStarterPack";
+            const mode = process.env.RENDER_MODE || "InstagramLaunchPack";
             const powerInput = (process.env.POWER_INPUT || "1-5").trim();
             const handleText = (process.env.HANDLE_TEXT || "@LudoCrownGame").trim();
             const customCta = (process.env.CTA_TEXT || "").trim();
+            const clipStartSeconds = Math.max(0, Number(process.env.CLIP_START_SEC || 0) || 0);
+
+            // Auto-detect real gameplay.mp4 in root /public/gameplay.mp4 OR promo-video-studio/public/gameplay.mp4
+            const rootGameplay = path.resolve(process.cwd(), "..", "public", "gameplay.mp4");
+            const studioGameplay = path.resolve(process.cwd(), "public", "gameplay.mp4");
+            let detectedGameplayClip = "";
+            if (fs.existsSync(rootGameplay)) {
+              fs.mkdirSync(path.dirname(studioGameplay), { recursive: true });
+              fs.copyFileSync(rootGameplay, studioGameplay);
+              detectedGameplayClip = "gameplay.mp4";
+              console.log("🎥 Found /public/gameplay.mp4 -> copied into Remotion public/ for real gameplay framing!");
+            } else if (fs.existsSync(studioGameplay)) {
+              detectedGameplayClip = "gameplay.mp4";
+              console.log("🎥 Found promo-video-studio/public/gameplay.mp4 -> using real gameplay recording!");
+            } else {
+              console.log("ℹ️ No gameplay.mp4 found in /public — rendering with authentic Ludo Crown dark-slate board & 3D avatars.");
+            }
 
             const outDir = path.resolve(process.cwd(), "out");
             fs.mkdirSync(outDir, { recursive: true });
@@ -95,31 +124,71 @@ jobs:
               );
             };
 
-            if (mode === "LaunchStarterPack") {
-              renderComp("NoMercyViralHook", "01-ludo-crown-left-safe-star-viral.mp4");
-              renderComp("Team2v2Comeback", "02-ludo-crown-2v2-partner-assist.mp4");
-              renderComp("StoreLaunchTrailer", "03-ludo-crown-app-store-preview.mp4");
+            if (mode === "InstagramLaunchPack") {
+              renderComp("LudoCrownLaunchReel", "01-ludo-crown-instagram-launch-18s.mp4", {
+                gameplayClipPath: detectedGameplayClip,
+                clipStartSeconds,
+              });
+              renderComp("ReelPowerWormhole", "02-ludo-crown-power-wormhole.mp4");
+              renderComp("ReelPowerOrbitalStrike", "03-ludo-crown-power-orbital-strike.mp4");
+              renderComp("ReelPowerClusterGrenade", "04-ludo-crown-power-cluster-grenade.mp4");
+              renderComp("ReelPowerQuantumSwap", "05-ludo-crown-power-quantum-swap.mp4");
+              renderComp("ReelModesShowcase", "06-ludo-crown-4-modes-2v2.mp4");
 
               const captions = [
-                "=== REEL 1: Left The Safe Star (01-ludo-crown-left-safe-star-viral.mp4) ===",
-                "Every Ludo player knows that 1 exposed tile right before Home Stretch... 💀🎲",
+                "=== REEL 1: FLAGSHIP 18s INSTAGRAM LAUNCH REEL (01-ludo-crown-instagram-launch-18s.mp4) ===",
+                "Think you know Ludo? Welcome to LUDO CROWN: NO MERCY. 👑🔥",
+                "17 chaotic arena powers (Wormhole, Orbital Strike, Cluster Grenade, Quantum Swap), 4 wild modes (Chase, Royale, Draft) + 2v2 Partner Assist!",
+                "▶ Available FREE on Google Play Store",
+                "🌐 Play Web Now: gen-lang-client-0829075952.web.app",
+                `Follow ${handleText} & tag your Ludo squad 👇`,
+                "#LudoCrown #NoMercyLudo #LudoGame #GooglePlay #AndroidGames #GamingReels #MobileGaming",
+                "",
+                "=== REEL 2: WORMHOLE RIFT POWER (02-ludo-crown-power-wormhole.mp4) ===",
+                "Why walk 35 tiles when you can open a WORMHOLE RIFT? 🌀😈",
+                "Link Start & End portals for 9 turns in Ludo Crown: No Mercy!",
+                "▶ Free on Google Play | 🌐 gen-lang-client-0829075952.web.app",
+                `Follow ${handleText} for more powers!`,
+                "#LudoCrown #Wormhole #NoMercyLudo #AndroidGames #GamingReels",
+                "",
+                "=== REEL 3: ORBITAL STRIKE POWER (03-ludo-crown-power-orbital-strike.mp4) ===",
+                "1 tile away from Home Stretch... ORBITAL STRIKE! 💀🎯",
                 "Safe Stars protect you. Exposed outer-track tiles? ZERO MERCY.",
+                "▶ Free on Google Play | 🌐 gen-lang-client-0829075952.web.app",
                 `Tag a friend who would rage quit 👇 Follow ${handleText}`,
-                "#LudoCrown #NoMercyLudo #LudoGame #GamingReels #MobileGames #BoardGames",
+                "#LudoCrown #OrbitalStrike #NoMercyLudo #GooglePlay #GamingReels",
                 "",
-                "=== REEL 2: 2v2 Partner Assist (02-ludo-crown-2v2-partner-assist.mp4) ===",
-                "Tag your Ludo partner who ALWAYS carries the 2v2 comeback 👑🤝",
-                "Finish your pins early & unlock Partner Assist to move your ally’s pins for the clutch KO!",
-                `Play Ludo Crown Free — Follow ${handleText}`,
-                "#LudoCrown #2v2Ludo #TeamUp #PlayWithFriends #GamingReels #MobileGaming",
+                "=== REEL 4: CLUSTER GRENADE POWER (04-ludo-crown-power-cluster-grenade.mp4) ===",
+                "DOUBLE KO in one tap with CLUSTER GRENADE! 💥💣",
+                "Blast any exposed track tile and knock out every rival within ±2 squares!",
+                "▶ Free on Google Play | 🌐 gen-lang-client-0829075952.web.app",
+                `Follow ${handleText}`,
+                "#LudoCrown #ClusterGrenade #NoMercyLudo #AndroidGames #GamingReels",
                 "",
-                "=== REEL 3: Store Launch Preview (03-ludo-crown-app-store-preview.mp4) ===",
-                "Classic Ludo meets 17 chaotic No Mercy powers + 2v2 Team Up 👑🔥",
-                `Free on Mobile — Follow ${handleText}`,
-                "#LudoCrown #Ludo #AppStore #PlayStore #IndieGame #BoardGameNight",
+                "=== REEL 5: QUANTUM SWAP POWER (05-ludo-crown-power-quantum-swap.mp4) ===",
+                "Last place to 1ST PLACE in a single tap with QUANTUM SWAP! 🔀👑",
+                "▶ Free on Google Play | 🌐 gen-lang-client-0829075952.web.app",
+                `Follow ${handleText}`,
+                "#LudoCrown #QuantumSwap #NoMercyLudo #GooglePlay #GamingReels",
+                "",
+                "=== REEL 6: 4 MODES + 2v2 PARTNER ASSIST (06-ludo-crown-4-modes-2v2.mp4) ===",
+                "4 wild ways to play Ludo: Chase (4m Sprint → Crown Hunt), Royale (4 Lives), Custom Power Draft & 2v2 Partner Assist! 🤝👑",
+                "▶ Free on Google Play | 🌐 gen-lang-client-0829075952.web.app",
+                `Tag your 2v2 partner 👇 Follow ${handleText}`,
+                "#LudoCrown #2v2Ludo #PartnerAssist #GooglePlay #MobileGames #GamingReels",
                 "",
               ].join("\n");
               fs.writeFileSync(path.join(outDir, "social-captions.txt"), captions, "utf8");
+            } else if (mode === "LudoCrownLaunchReel") {
+              renderComp("LudoCrownLaunchReel", "ludo-crown-instagram-launch-18s.mp4", {
+                gameplayClipPath: detectedGameplayClip,
+                clipStartSeconds,
+              });
+            } else if (mode === "GameplayClipReel") {
+              renderComp("GameplayClipReel", "ludo-crown-gameplay-clip-reel.mp4", {
+                clipFileName: detectedGameplayClip,
+                clipStartSeconds,
+              });
             } else if (mode === "PowerSeriesBatch") {
               const parts = powerInput.split("-").map((s) => parseInt(s.trim(), 10));
               const startDay = Math.max(1, Math.min(17, Number.isFinite(parts[0]) ? parts[0] : 1));

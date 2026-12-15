@@ -17,7 +17,7 @@ import { FONT_DISPLAY, SafeZoneOverlay, StudioBackdrop } from '../components/Stu
 import { buildTrackSteps, sampleHopPath } from '../data/ludoTrack';
 
 export const storeLaunchTrailerSchema = z.object({
-  ctaText: z.string().default('DOWNLOAD LUDO CROWN'),
+  ctaText: z.string().default('PLAY FREE ON GOOGLE PLAY'),
   handleText: z.string().default('@LudoCrownGame'),
   audioTrackPath: z.string().default(''),
   showSafeZones: z.boolean().default(false),
@@ -232,7 +232,7 @@ export const StoreLaunchTrailer: React.FC<StoreLaunchTrailerProps> = ({
                   }}
                 >
                   {beat === 0
-                    ? '👑 FREE ON iOS & ANDROID'
+                    ? '▶ AVAILABLE ON GOOGLE PLAY'
                     : beat === 1
                       ? '⚡ LOOT ? CRATES · STRIKE EXPOSED PINS'
                       : '🤝 FINISH EARLY · CONTROL ALLY PINS'}
