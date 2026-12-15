@@ -58,9 +58,50 @@
             "value": "no-cache, max-age=0, must-revalidate"
           }
         ]
+      },
+      {
+        "source": "/privacy.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, max-age=0, must-revalidate"
+          }
+        ]
       }
     ],
     "rewrites": [
+      {
+        "source": "/privacy",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/privacy/**",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/privacy-policy",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/privacy-policy/**",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/disclaimer",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/disclaimer/**",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/terms",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/legal",
+        "destination": "/privacy.html"
+      },
       {
         "source": "/join/**",
         "destination": "/join/index.html"

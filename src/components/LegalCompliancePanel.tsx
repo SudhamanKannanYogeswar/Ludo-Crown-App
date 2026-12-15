@@ -11,9 +11,18 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import { isCapacitorNativeApp } from '../firebase';
 import { getAdConsentMode } from '../services/adMobService';
+import { DEEP_LINK_BASE_URL } from '../services/shareService';
 
 type LegalTab = 'privacy' | 'disclaimer' | 'account';
+
+function getStandalonePolicyHref(section?: 'privacy' | 'disclaimer' | 'account'): string {
+  const base = isCapacitorNativeApp() ? `${DEEP_LINK_BASE_URL}/privacy.html` : '/privacy.html';
+  if (section === 'disclaimer') return `${base}#disclaimer`;
+  if (section === 'account') return `${base}#account-deletion`;
+  return base;
+}
 
 interface LegalCompliancePanelProps {
   onOpenAdPolicy: () => void;
@@ -186,12 +195,21 @@ export function LegalCompliancePanel({ onOpenAdPolicy }: LegalCompliancePanelPro
         Ludo Crown is a free casual board game for entertainment only. Coins, Gems, and tournament
         prizes are virtual items with zero real-world monetary value. Public policy URL:{' '}
         <a
-          href="/privacy.html"
+          href={getStandalonePolicyHref('privacy')}
           target="_blank"
           rel="noopener noreferrer"
           className="text-[#1D4ED8] font-semibold hover:underline"
         >
           /privacy.html
+        </a>{' '}
+        &middot;{' '}
+        <a
+          href={getStandalonePolicyHref('disclaimer')}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[#1D4ED8] font-semibold hover:underline"
+        >
+          Disclaimer
         </a>
       </p>
 
@@ -571,7 +589,7 @@ export function LegalCompliancePanel({ onOpenAdPolicy }: LegalCompliancePanelPro
               {/* Footer */}
               <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-3 shrink-0">
                 <a
-                  href="/privacy.html"
+                  href={getStandalonePolicyHref(modalTab)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs font-semibold text-[#1D4ED8] hover:underline"

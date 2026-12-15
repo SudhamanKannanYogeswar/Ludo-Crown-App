@@ -101,11 +101,17 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}'],
+          globIgnores: ['privacy.html', 'join/**'],
           navigateFallbackDenylist: [
             /^\/__\/auth/,
             /^\/__\/firebase/,
             /^\/api/,
-            /^\/privacy\.html/,
+            /^\/privacy(?:\.html|\/.*)?$/i,
+            /^\/privacy-policy(?:\/.*)?$/i,
+            /^\/disclaimer(?:\/.*)?$/i,
+            /^\/terms(?:\/.*)?$/i,
+            /^\/legal(?:\/.*)?$/i,
+            /^\/join(?:\/.*)?$/i,
             /^\/app-ads\.txt$/,
             /^\/\.well-known\//,
             /^\/__aistudio_internal_control_plane/,

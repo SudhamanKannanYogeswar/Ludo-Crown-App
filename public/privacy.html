@@ -145,6 +145,12 @@
         <a class="back-btn" href="/">Open Ludo Crown</a>
       </header>
 
+      <nav aria-label="Document sections" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px;">
+        <a href="#privacy-policy" style="padding:7px 12px;border-radius:10px;background:#fff;border:1px solid #cbd5e1;color:#111827;text-decoration:none;font-size:13px;font-weight:700;">Privacy Policy</a>
+        <a href="#disclaimer" style="padding:7px 12px;border-radius:10px;background:#fff;border:1px solid #cbd5e1;color:#111827;text-decoration:none;font-size:13px;font-weight:700;">Disclaimer &amp; Fair Play</a>
+        <a href="#account-deletion" style="padding:7px 12px;border-radius:10px;background:#fff;border:1px solid #cbd5e1;color:#111827;text-decoration:none;font-size:13px;font-weight:700;">Account Deletion</a>
+      </nav>
+
       <section class="card" id="privacy-policy">
         <h1>Privacy Policy</h1>
         <p>
@@ -295,5 +301,11 @@
         &copy; 2026 Ludo Crown. All rights reserved. Package ID: <code>com.ludocrown.game</code>.
       </footer>
     </main>
+    <script>
+      if (!location.hash && location.pathname.toLowerCase().indexOf('disclaimer') !== -1) {
+        var d = document.getElementById('disclaimer');
+        if (d) d.scrollIntoView();
+      }
+    </script>
   </body>
 </html>

@@ -33,6 +33,7 @@ import { MatchArena } from './components/MatchArena';
 import { PlayerAvatar } from './components/PlayerAvatar';
 import { OfflineIndicator } from './components/PWAControls';
 import { RewardsView } from './components/RewardsView';
+import { isStandaloneLegalPath, StandaloneLegalPage } from './components/StandaloneLegalPage';
 import { StoreRatingPrompt } from './components/StoreRatingPrompt';
 import { SuperUserPanel } from './components/SuperUserPanel';
 import { TournamentsView } from './components/TournamentsView';
@@ -763,6 +764,14 @@ function LudoCrownShell() {
 }
 
 export default function App() {
+  if (typeof window !== 'undefined' && isStandaloneLegalPath(window.location.pathname)) {
+    return (
+      <ErrorBoundary>
+        <StandaloneLegalPage />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <AppProvider>
