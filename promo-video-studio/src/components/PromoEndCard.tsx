@@ -1,20 +1,18 @@
 import React from 'react';
 import { AbsoluteFill, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
-import { GooglePlayBadge, LIVE_WEB_URL } from './RealGameAssets';
+import { GooglePlayBadge } from './RealGameAssets';
 import { FONT_BODY, FONT_DISPLAY } from './StudioTheme';
 
 export interface PromoEndCardProps {
   ctaText: string;
   handleText: string;
   tagline: string;
-  webUrl?: string;
 }
 
 export const PromoEndCard: React.FC<PromoEndCardProps> = ({
   ctaText,
   handleText,
   tagline,
-  webUrl = LIVE_WEB_URL,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -157,25 +155,10 @@ export const PromoEndCard: React.FC<PromoEndCardProps> = ({
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            gap: 10,
-            marginTop: 4,
+            marginTop: 6,
           }}
         >
-          <GooglePlayBadge scale={0.96} />
-          <div
-            style={{
-              fontFamily: FONT_BODY,
-              fontWeight: 800,
-              fontSize: 22,
-              color: '#1D4ED8',
-              background: '#EFF6FF',
-              border: '3px solid #93C5FD',
-              padding: '6px 22px',
-              borderRadius: 999,
-            }}
-          >
-            🌐 Play Web: {webUrl}
-          </div>
+          <GooglePlayBadge scale={1.04} />
         </div>
       </div>
 

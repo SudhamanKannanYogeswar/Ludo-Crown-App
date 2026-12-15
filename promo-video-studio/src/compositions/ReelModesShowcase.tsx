@@ -13,7 +13,7 @@ import {
 import { z } from 'zod';
 import { KineticHeadline } from '../components/KineticHeadline';
 import { PromoEndCard } from '../components/PromoEndCard';
-import { LIVE_WEB_URL, RealModeUICard } from '../components/RealGameAssets';
+import { RealModeUICard } from '../components/RealGameAssets';
 import { SafeZoneOverlay, StudioBackdrop } from '../components/StudioTheme';
 
 export const reelModesShowcaseSchema = z.object({
@@ -278,7 +278,6 @@ export const ReelModesShowcase: React.FC<ReelModesShowcaseProps> = ({
               ctaText={ctaText}
               handleText={handleText}
               tagline="Chase · Royale · Draft · 2v2 Team Up · 17 Powers"
-              webUrl={LIVE_WEB_URL}
             />
           </Sequence>
         </AbsoluteFill>

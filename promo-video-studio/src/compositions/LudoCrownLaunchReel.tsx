@@ -18,7 +18,6 @@ import { KineticHeadline } from '../components/KineticHeadline';
 import { PhoneStage3D } from '../components/PhoneStage3D';
 import { PromoEndCard } from '../components/PromoEndCard';
 import {
-  LIVE_WEB_URL,
   RealModeUICard,
   RealPowerIconBadge,
 } from '../components/RealGameAssets';
@@ -950,7 +949,6 @@ export const LudoCrownLaunchReel: React.FC<LudoCrownLaunchReelProps> = ({
                 ctaText={ctaText}
                 handleText={handleText}
                 tagline="17 Arena Powers · Chase · Royale · Draft · 2v2 Team Up"
-                webUrl={LIVE_WEB_URL}
               />
             </Sequence>
           </AbsoluteFill>

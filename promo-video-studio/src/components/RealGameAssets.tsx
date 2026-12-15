@@ -23,8 +23,6 @@ import { Img, staticFile } from 'remotion';
 import { SUIT_THEME, PowerSuit } from '../data/powers';
 import { FONT_BODY, FONT_DISPLAY } from './StudioTheme';
 
-export const LIVE_WEB_URL = 'gen-lang-client-0829075952.web.app';
-
 /**
  * Renders the EXACT Lucide icon used in Ludo Crown's live NoMercyPowerHud.tsx
  */
