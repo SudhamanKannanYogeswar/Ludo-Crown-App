@@ -580,7 +580,7 @@ export function FxLivePreviewStage({
           ) : (
             <>
               <Lock className="w-3.5 h-3.5" />
-              Unlock {focusPrice} {focusCurrency === 'gems' ? 'Gems' : 'Coins'}
+              Unlock {focusPrice.toLocaleString()} {focusCurrency === 'gems' ? 'Gems' : 'Coins'}
             </>
           )}
         </button>

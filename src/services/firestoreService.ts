@@ -53,6 +53,8 @@ import {
   PlayerColor,
   PlayerProfile,
   PresenceStatus,
+  ReferralClaimDoc,
+  ReferralCodeDoc,
   RoomDoc,
   RoomInviteDoc,
   RoomSeat,
@@ -463,7 +465,13 @@ export async function updateWalletRewardsAndChallenges(
   payload: Pick<
     UserWallet,
     'coins' | 'gems' | 'dailyStreak' | 'lastDailyClaimDate' | 'dailyChallengesDate' | 'challengeProgress' | 'claimedChallenges'
-  > & { unlockedCosmetics?: string[] }
+  > & {
+    unlockedCosmetics?: string[];
+    crownPassSeasonId?: string;
+    crownPassXp?: number;
+    crownPassClaimed?: string[];
+    crownPassRoyalUnlocked?: boolean;
+  }
 ) {
   const path = `userWallets/${uid}`;
   const cleanProgress: ChallengeProgressMap = {
@@ -485,6 +493,18 @@ export async function updateWalletRewardsAndChallenges(
   if (Array.isArray(payload.unlockedCosmetics)) {
     updateBody.unlockedCosmetics = payload.unlockedCosmetics.slice(0, 100);
   }
+  if (typeof payload.crownPassSeasonId === 'string') {
+    updateBody.crownPassSeasonId = payload.crownPassSeasonId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  }
+  if (typeof payload.crownPassXp === 'number') {
+    updateBody.crownPassXp = Math.max(0, Math.min(100000, Math.floor(payload.crownPassXp)));
+  }
+  if (Array.isArray(payload.crownPassClaimed)) {
+    updateBody.crownPassClaimed = payload.crownPassClaimed.slice(0, 64);
+  }
+  if (typeof payload.crownPassRoyalUnlocked === 'boolean') {
+    updateBody.crownPassRoyalUnlocked = payload.crownPassRoyalUnlocked;
+  }
   try {
     await updateDoc(doc(db, 'userWallets', uid), updateBody);
   } catch (error) {
@@ -496,21 +516,94 @@ export async function updateWalletAdReward(
   uid: string,
   payload: Pick<UserWallet, 'coins' | 'gems' | 'adRewardedCountToday' | 'adDate' | 'freeTournamentTickets'> & {
     rerollTokens?: number;
+    crownPassSeasonId?: string;
+    crownPassXp?: number;
+    crownPassClaimed?: string[];
+    crownPassRoyalUnlocked?: boolean;
   }
 ) {
   const path = `userWallets/${uid}`;
+  const updateBody: Record<string, unknown> = {
+    coins: Math.max(0, Math.min(10000000, Math.floor(payload.coins))),
+    gems: Math.max(0, Math.min(1000000, Math.floor(payload.gems))),
+    adRewardedCountToday: Math.max(0, Math.min(50, Math.floor(payload.adRewardedCountToday))),
+    adDate: clampString(payload.adDate, 16),
+    freeTournamentTickets: Math.max(0, Math.min(20, Math.floor(payload.freeTournamentTickets))),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof payload.rerollTokens === 'number') {
+    updateBody.rerollTokens = Math.max(0, Math.min(3, Math.floor(payload.rerollTokens)));
+  }
+  if (typeof payload.crownPassSeasonId === 'string') {
+    updateBody.crownPassSeasonId = payload.crownPassSeasonId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  }
+  if (typeof payload.crownPassXp === 'number') {
+    updateBody.crownPassXp = Math.max(0, Math.min(100000, Math.floor(payload.crownPassXp)));
+  }
+  if (Array.isArray(payload.crownPassClaimed)) {
+    updateBody.crownPassClaimed = payload.crownPassClaimed.slice(0, 64);
+  }
+  if (typeof payload.crownPassRoyalUnlocked === 'boolean') {
+    updateBody.crownPassRoyalUnlocked = payload.crownPassRoyalUnlocked;
+  }
   try {
-    await updateDoc(doc(db, 'userWallets', uid), {
-      coins: Math.max(0, Math.min(10000000, Math.floor(payload.coins))),
-      gems: Math.max(0, Math.min(1000000, Math.floor(payload.gems))),
-      adRewardedCountToday: Math.max(0, Math.min(50, Math.floor(payload.adRewardedCountToday))),
-      adDate: clampString(payload.adDate, 16),
-      freeTournamentTickets: Math.max(0, Math.min(20, Math.floor(payload.freeTournamentTickets))),
-      ...(typeof payload.rerollTokens === 'number'
-        ? { rerollTokens: Math.max(0, Math.min(3, Math.floor(payload.rerollTokens))) }
-        : {}),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'userWallets', uid), updateBody);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateWalletCrownPassAndReferral(
+  uid: string,
+  payload: {
+    coins: number;
+    gems: number;
+    unlockedCosmetics?: string[];
+    freeTournamentTickets?: number;
+    rerollTokens?: number;
+    crownPassSeasonId?: string;
+    crownPassXp?: number;
+    crownPassClaimed?: string[];
+    crownPassRoyalUnlocked?: boolean;
+    referredByCode?: string;
+    claimedReferralMilestones?: string[];
+  }
+) {
+  const path = `userWallets/${uid}`;
+  const updateBody: Record<string, unknown> = {
+    coins: Math.max(0, Math.min(10000000, Math.floor(payload.coins))),
+    gems: Math.max(0, Math.min(1000000, Math.floor(payload.gems))),
+    updatedAt: serverTimestamp(),
+  };
+  if (Array.isArray(payload.unlockedCosmetics)) {
+    updateBody.unlockedCosmetics = payload.unlockedCosmetics.slice(0, 100);
+  }
+  if (typeof payload.freeTournamentTickets === 'number') {
+    updateBody.freeTournamentTickets = Math.max(0, Math.min(20, Math.floor(payload.freeTournamentTickets)));
+  }
+  if (typeof payload.rerollTokens === 'number') {
+    updateBody.rerollTokens = Math.max(0, Math.min(3, Math.floor(payload.rerollTokens)));
+  }
+  if (typeof payload.crownPassSeasonId === 'string') {
+    updateBody.crownPassSeasonId = payload.crownPassSeasonId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  }
+  if (typeof payload.crownPassXp === 'number') {
+    updateBody.crownPassXp = Math.max(0, Math.min(100000, Math.floor(payload.crownPassXp)));
+  }
+  if (Array.isArray(payload.crownPassClaimed)) {
+    updateBody.crownPassClaimed = payload.crownPassClaimed.slice(0, 64);
+  }
+  if (typeof payload.crownPassRoyalUnlocked === 'boolean') {
+    updateBody.crownPassRoyalUnlocked = payload.crownPassRoyalUnlocked;
+  }
+  if (typeof payload.referredByCode === 'string' && payload.referredByCode.length > 0) {
+    updateBody.referredByCode = payload.referredByCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16);
+  }
+  if (Array.isArray(payload.claimedReferralMilestones)) {
+    updateBody.claimedReferralMilestones = payload.claimedReferralMilestones.slice(0, 32);
+  }
+  try {
+    await updateDoc(doc(db, 'userWallets', uid), updateBody);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -578,11 +671,14 @@ export async function createMultiplayerRoom(
     entryStake: number;
     noMercy?: NoMercyConfig;
     bonusPowerId?: NoMercyPowerId | null;
+    teamMode?: boolean;
   }
 ): Promise<string> {
+  const effectiveTeamMode = Boolean(options.teamMode);
+  const resolvedMaxPlayers: 2 | 3 | 4 = effectiveTeamMode ? 4 : options.maxPlayers;
   const roomCode = generateRoomCode();
   const roomPath = `rooms/${roomCode}`;
-  const activeColors = seatColorsForMax(options.maxPlayers);
+  const activeColors = seatColorsForMax(resolvedMaxPlayers);
   const cleanBonusPower = options.noMercy?.enabled
     ? sanitizeBonusPowerId(options.bonusPowerId)
     : undefined;
@@ -621,7 +717,7 @@ export async function createMultiplayerRoom(
       hostUid: profile.uid,
       visibility: options.visibility,
       mode: options.mode,
-      maxPlayers: options.maxPlayers,
+      maxPlayers: resolvedMaxPlayers,
       entryStake: Math.max(0, Math.min(10000, Math.floor(options.entryStake))),
       status: 'waiting',
       openPublic: options.visibility === 'public',
@@ -634,8 +730,14 @@ export async function createMultiplayerRoom(
       consecutiveSixes: 0,
       winnerColor: '',
       winnerUid: '',
-      lastActionText: clampString(`${profile.displayName} opened table ${roomCode}.`, 100),
+      lastActionText: clampString(
+        effectiveTeamMode
+          ? `${profile.displayName} opened 2v2 Team Up table ${roomCode}.`
+          : `${profile.displayName} opened table ${roomCode}.`,
+        100
+      ),
       turnCount: 0,
+      ...(effectiveTeamMode ? { teamMode: true } : {}),
       ...(noMercyClean ? { noMercy: noMercyClean } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -863,19 +965,23 @@ export async function findOrCreateQuickMatch(
     entryStake: number;
     noMercy?: NoMercyConfig;
     bonusPowerId?: NoMercyPowerId | null;
+    teamMode?: boolean;
   }
 ): Promise<string> {
   // Clean up any abandoned waiting rooms left behind by this user first
   await cleanupOwnStaleWaitingRooms(profile.uid);
 
   const wantNoMercy = Boolean(options.noMercy?.enabled);
+  const wantTeamMode = Boolean(options.teamMode);
+  const resolvedMaxPlayers: 2 | 3 | 4 = wantTeamMode ? 4 : options.maxPlayers;
   // Only match into actively heartbeating public waiting rooms (updated within the last 45s)
   const openRooms = await listOpenPublicRooms();
   const candidates = openRooms.filter(
     (r) =>
       r.status === 'waiting' &&
       r.mode === options.mode &&
-      r.maxPlayers === options.maxPlayers &&
+      r.maxPlayers === resolvedMaxPlayers &&
+      Boolean(r.teamMode) === wantTeamMode &&
       Boolean(r.noMercy?.enabled) === wantNoMercy &&
       (!wantNoMercy || r.noMercy?.variant === options.noMercy?.variant) &&
       r.seats.length < r.maxPlayers &&
@@ -895,10 +1001,11 @@ export async function findOrCreateQuickMatch(
   return createMultiplayerRoom(profile, {
     visibility: 'public',
     mode: options.mode,
-    maxPlayers: options.maxPlayers,
+    maxPlayers: resolvedMaxPlayers,
     entryStake: options.entryStake,
     noMercy: options.noMercy,
     bonusPowerId: options.bonusPowerId,
+    teamMode: wantTeamMode,
   });
 }
 
@@ -1058,6 +1165,60 @@ export async function setWaitingRoomSeatBonusPower(
   }
 }
 
+/**
+ * Allows any seated waiting-room player to switch to an open color/team seat cleanly via transaction.
+ * Updates only `seats` and `updatedAt` (matches Firestore Action 3c for seated waiting members).
+ */
+export async function switchWaitingRoomSeatColor(
+  room: RoomDoc,
+  uid: string,
+  targetColor: PlayerColor
+): Promise<{ ok: boolean; message?: string }> {
+  if (!room || room.status !== 'waiting') {
+    return { ok: false, message: 'The match has already started.' };
+  }
+  const ref = doc(db, 'rooms', room.id);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        return { ok: false, message: 'This table is no longer available.' };
+      }
+      const fresh = snap.data() as Omit<RoomDoc, 'id'>;
+      if (fresh.status !== 'waiting') {
+        return { ok: false, message: 'This table has already started playing.' };
+      }
+      if (!Array.isArray(fresh.seats) || !fresh.playerUids.includes(uid)) {
+        return { ok: false, message: 'You are not seated at this table.' };
+      }
+      const palette = seatColorsForMax(fresh.maxPlayers);
+      if (!palette.includes(targetColor)) {
+        return { ok: false, message: 'That seat is not available in this table format.' };
+      }
+      const mySeat = fresh.seats.find((s) => !s.isBot && s.uid === uid);
+      if (!mySeat) {
+        return { ok: false, message: 'Seat not found.' };
+      }
+      if (mySeat.color === targetColor) {
+        return { ok: true };
+      }
+      if (fresh.seats.some((s) => s.color === targetColor)) {
+        return { ok: false, message: 'That seat was just taken!' };
+      }
+      const nextSeats = fresh.seats.map((s) =>
+        !s.isBot && s.uid === uid ? { ...s, color: targetColor } : s
+      );
+      tx.update(ref, {
+        seats: nextSeats,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    });
+  } catch {
+    return { ok: false, message: 'Could not switch team seat right now. Please try again.' };
+  }
+}
+
 async function withOpTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -1111,7 +1272,7 @@ export async function startMultiplayerRoom(
           timedOutCurrentTurn: false,
         }));
 
-        if (fillEmptyWithBots || seats.length < 2) {
+        if (fillEmptyWithBots || seats.length < 2 || latestRoom.teamMode) {
           let botIdx = 0;
           for (const color of palette) {
             if (seats.length >= latestRoom.maxPlayers) break;
@@ -1133,7 +1294,11 @@ export async function startMultiplayerRoom(
           }
         }
 
-        const boundedSeats = seats.slice(0, latestRoom.maxPlayers);
+        // In 2v2 Team Up, order seats clockwise [red, green, yellow, blue] so turns alternate Team Gold -> Team Blue
+        const orderedSeats = latestRoom.teamMode
+          ? [...seats].sort((a, b) => palette.indexOf(a.color) - palette.indexOf(b.color))
+          : seats;
+        const boundedSeats = orderedSeats.slice(0, latestRoom.maxPlayers);
         const activeColors = boundedSeats.map((s) => s.color);
         const initialTokens = createInitialTokens(
           latestRoom.noMercy?.enabled ? 'classic' : latestRoom.mode,
@@ -1151,9 +1316,11 @@ export async function startMultiplayerRoom(
           ? sanitizeNoMercyStateForFirestore(initialNoMercyState)
           : undefined;
         const startActionText = clampString(
-          latestRoom.noMercy?.enabled
-            ? `NO MERCY! ${boundedSeats[0]?.name || 'Host'} rolls first.`
-            : `Match started! ${boundedSeats[0]?.name || 'Host'} rolls first.`,
+          latestRoom.teamMode
+            ? `2v2 TEAM UP! ${boundedSeats[0]?.name || 'Team Gold'} rolls first.`
+            : latestRoom.noMercy?.enabled
+              ? `NO MERCY! ${boundedSeats[0]?.name || 'Host'} rolls first.`
+              : `Match started! ${boundedSeats[0]?.name || 'Host'} rolls first.`,
           100
         );
 
@@ -2582,6 +2749,7 @@ export async function sendRoomInviteDoc(
       maxPlayers: room.maxPlayers,
       seatsCount: Math.max(1, Math.min(4, room.seats.length)),
       status: 'pending',
+      ...(room.teamMode ? { teamMode: true } : {}),
       ...(room.noMercy?.enabled
         ? { noMercy: sanitizeNoMercyConfigForFirestore(room.noMercy) }
         : {}),
@@ -2670,8 +2838,11 @@ export async function deleteUserAccountDocs(uid: string): Promise<void> {
     // Best-effort cleanup
   }
 
-  // Delete core account documents (owner-only Firestore rules enforced)
+  // Best-effort cleanup of referral code and referral claim doc
+  const ownRefCode = generateUserReferralCode(uid);
   await Promise.allSettled([
+    deleteDoc(doc(db, 'referralCodes', ownRefCode)),
+    deleteDoc(doc(db, 'referralClaims', uid)),
     deleteDoc(doc(db, 'pushSubscriptions', uid)),
     deleteDoc(doc(db, 'userWallets', uid)),
     deleteDoc(doc(db, 'profiles', uid)),
@@ -2951,6 +3122,161 @@ export async function updateProfileAdminStatsPreset(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+// ============================================================================
+// INVITE & EARN REFERRAL PROGRAM HELPERS
+// ============================================================================
+
+const REFERRAL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateUserReferralCode(uid: string, salt = 0): string {
+  const input = `${uid}::ludo_crown_ref::${salt}`;
+  let h1 = 2166136261 >>> 0;
+  let h2 = 0x9e3779b9 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619) >>> 0;
+    h2 ^= ch + (i << 3);
+    h2 = Math.imul(h2, 2246822519) >>> 0;
+  }
+  let suffix = '';
+  let state = (h1 ^ (h2 >>> 1)) >>> 0;
+  for (let i = 0; i < 6; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223 + (i % 2 === 0 ? h1 : h2)) >>> 0;
+    suffix += REFERRAL_ALPHABET[state % REFERRAL_ALPHABET.length];
+  }
+  return `LC${suffix}`;
+}
+
+export async function ensureUserReferralCode(
+  uid: string,
+  displayName: string,
+  avatarId: string
+): Promise<string> {
+  if (!uid) return '';
+  const cleanName = clampString(displayName, 32) || 'Crown Player';
+  const cleanAvatar = sanitizeCosmeticId(avatarId, 'maharaja');
+
+  for (let salt = 0; salt < 4; salt++) {
+    const code = generateUserReferralCode(uid, salt);
+    try {
+      const ref = doc(db, 'referralCodes', code);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const data = snap.data() as ReferralCodeDoc;
+        if (data.ownerUid === uid) {
+          return code;
+        }
+        // Rare hash collision with another player — try next salt
+        continue;
+      }
+      await setDoc(ref, {
+        code,
+        ownerUid: uid,
+        ownerName: cleanName,
+        ownerAvatarId: cleanAvatar,
+        createdAt: serverTimestamp(),
+      });
+      return code;
+    } catch {
+      // Fail-closed & non-blocking: return deterministic code so UI remains usable
+      return generateUserReferralCode(uid, 0);
+    }
+  }
+  return generateUserReferralCode(uid, 0);
+}
+
+export async function redeemReferralCodeDoc(opts: {
+  inviteeUid: string;
+  inviteeName: string;
+  inviteeAvatarId: string;
+  codeRaw: string;
+}): Promise<{ ok: boolean; code?: string; inviterName?: string; error?: string }> {
+  const cleanCode = opts.codeRaw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!/^[A-Z0-9]{6,10}$/.test(cleanCode)) {
+    return { ok: false, error: 'Please enter a valid 6–10 character invite code (e.g. LC7K4P9X).' };
+  }
+
+  try {
+    const codeSnap = await getDoc(doc(db, 'referralCodes', cleanCode));
+    if (!codeSnap.exists()) {
+      return { ok: false, error: 'Invite code not found. Double-check with your friend and try again.' };
+    }
+    const codeDoc = codeSnap.data() as ReferralCodeDoc;
+    if (codeDoc.ownerUid === opts.inviteeUid) {
+      return { ok: false, error: 'You cannot redeem your own invite code — share it with a friend instead!' };
+    }
+
+    const claimRef = doc(db, 'referralClaims', opts.inviteeUid);
+    const existingClaim = await getDoc(claimRef);
+    if (existingClaim.exists()) {
+      return { ok: false, error: 'Your account has already claimed a friend invite reward.' };
+    }
+
+    await setDoc(claimRef, {
+      inviteeUid: opts.inviteeUid,
+      inviteeName: clampString(opts.inviteeName, 32) || 'Crown Player',
+      inviteeAvatarId: sanitizeCosmeticId(opts.inviteeAvatarId, 'maharaja'),
+      inviterUid: codeDoc.ownerUid,
+      referralCode: cleanCode,
+      inviterRewardClaimed: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      ok: true,
+      code: cleanCode,
+      inviterName: codeDoc.ownerName || 'your friend',
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error || '');
+    if (msg.toLowerCase().includes('permission')) {
+      return { ok: false, error: 'Could not verify invite code right now. Ensure your account is signed in.' };
+    }
+    return { ok: false, error: 'Unable to redeem invite code right now. Please try again.' };
+  }
+}
+
+export async function fetchMyReferralClaims(uid: string): Promise<ReferralClaimDoc[]> {
+  if (!uid) return [];
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'referralClaims'), where('inviterUid', '==', uid), limit(50))
+    );
+    const rows: ReferralClaimDoc[] = snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const createdAt = data.createdAt as Timestamp | undefined;
+      return {
+        id: d.id,
+        inviteeUid: String(data.inviteeUid || d.id),
+        inviteeName: String(data.inviteeName || 'Friend'),
+        inviteeAvatarId: String(data.inviteeAvatarId || 'maharaja'),
+        inviterUid: String(data.inviterUid || uid),
+        referralCode: String(data.referralCode || ''),
+        inviterRewardClaimed: Boolean(data.inviterRewardClaimed),
+        createdAtMs: createdAt && typeof createdAt.toMillis === 'function' ? createdAt.toMillis() : Date.now(),
+      };
+    });
+    return rows.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export async function markReferralClaimRewarded(claimId: string): Promise<void> {
+  const path = `referralClaims/${claimId}`;
+  try {
+    await updateDoc(doc(db, 'referralClaims', claimId), {
+      inviterRewardClaimed: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 
 
 

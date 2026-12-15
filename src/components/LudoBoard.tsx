@@ -2,6 +2,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, use
 import { getBoardThemeById, PLAYER_COLOR_META } from '../data/catalog';
 import {
   ALL_COLORS,
+  areTeammates,
   getGlobalTrackIndex,
   getTokenBoardCoord,
   HOME_COLUMNS,
@@ -37,6 +38,7 @@ interface LudoBoardProps {
   canInteract: boolean;
   boardThemeId: string;
   diceValue?: number;
+  isRollingDice?: boolean;
   seatCosmetics?: Partial<Record<PlayerColor, SeatCosmeticConfig>>;
   onSelectToken: (tokenIndex: number) => void;
   onAnimatingChange?: (animating: boolean) => void;
@@ -44,6 +46,8 @@ interface LudoBoardProps {
   activeTargeting?: ActivePowerTargeting | null;
   onNoMercyPinSelect?: (color: PlayerColor, tokenIndex: number) => void;
   onNoMercyTrackSelect?: (trackIdx: number) => void;
+  teamMode?: boolean;
+  partnerAssistInfo?: { assistedColor: PlayerColor; helperName: string } | null;
 }
 
 interface RenderedToken {
@@ -372,6 +376,10 @@ const BoardYardsLayer = React.memo(function BoardYardsLayer({
   myColor,
   playerNames,
   noMercyState,
+  teamMode = false,
+  partnerAssistInfo = null,
+  liveDiceValue = 0,
+  isRollingDice = false,
 }: {
   boardThemeId: string;
   activeColors: PlayerColor[];
@@ -379,8 +387,13 @@ const BoardYardsLayer = React.memo(function BoardYardsLayer({
   myColor: PlayerColor | null;
   playerNames?: Partial<Record<PlayerColor, string>>;
   noMercyState?: NoMercyRoomState;
+  teamMode?: boolean;
+  partnerAssistInfo?: { assistedColor: PlayerColor; helperName: string } | null;
+  liveDiceValue?: number;
+  isRollingDice?: boolean;
 }) {
   const theme = getBoardThemeById(boardThemeId);
+  const isReversedDir = Boolean(noMercyState?.turnDirection === -1);
 
   return (
     <>
@@ -396,6 +409,15 @@ const BoardYardsLayer = React.memo(function BoardYardsLayer({
             noMercyState.leaderColor === color
         );
         const isMyYard = myColor === color;
+        const isAllyLeader = Boolean(
+          isCrownedLeader && !isMyYard && myColor && areTeammates(myColor, color, teamMode)
+        );
+        const isAssistedYard = Boolean(partnerAssistInfo?.assistedColor === color);
+        const assistShortName = (partnerAssistInfo?.helperName || 'Ally')
+          .replace(/\s*\(Bot\)\s*/gi, '')
+          .trim()
+          .split(/\s+/)[0]
+          .slice(0, 8);
         const x = originCol * CELL;
         const y = originRow * CELL;
         const size = 6 * CELL;
@@ -499,36 +521,141 @@ const BoardYardsLayer = React.memo(function BoardYardsLayer({
               height={size - 58}
               rx={18}
               fill={theme.yardInnerBg}
-              stroke={meta.dark}
-              strokeOpacity={0.5}
-              strokeWidth={2.2}
+              stroke={isCrownedLeader ? '#F59E0B' : meta.dark}
+              strokeOpacity={isCrownedLeader ? 0.95 : 0.5}
+              strokeWidth={isCrownedLeader ? 2.8 : 2.2}
             />
 
-            {isActiveTurn && (
-              <g transform={`translate(${x + size / 2}, ${y + size - 14})`}>
+            {/* Diegetic Chase Leader HUNT / DEFEND badge inside the leader's home yard */}
+            {isCrownedLeader && !isEliminated && (
+              <g transform={`translate(${x + size / 2}, ${y + 43})`}>
                 <rect
-                  x={-44}
+                  x={-51}
+                  y={-12}
+                  width={102}
+                  height={24}
+                  rx={12}
+                  fill="none"
+                  stroke={isMyYard ? '#FACC15' : isAllyLeader ? '#34D399' : '#FB7185'}
+                  strokeWidth={2}
+                  opacity={0.75}
+                  className="animate-yard-pulse"
+                />
+                <rect
+                  x={-48}
                   y={-9.5}
-                  width={88}
+                  width={96}
                   height={19}
                   rx={9.5}
-                  fill="#FFE033"
-                  stroke="#7A4900"
-                  strokeWidth={1.5}
+                  fill={isMyYard ? '#FEF08A' : isAllyLeader ? '#D1FAE5' : '#E11D48'}
+                  stroke={isMyYard ? '#92400E' : isAllyLeader ? '#047857' : '#111827'}
+                  strokeWidth={1.6}
                 />
                 <text
                   x={0}
-                  y={4}
+                  y={3.8}
                   textAnchor="middle"
-                  fill="#2B1600"
-                  fontSize="10.5"
+                  fill={isMyYard ? '#78350F' : isAllyLeader ? '#065F46' : '#FFFFFF'}
+                  fontSize="10"
                   fontWeight="900"
                   fontFamily="Outfit, system-ui, sans-serif"
+                  style={{ letterSpacing: '0.03em' }}
                 >
-                  {isMyYard ? '★ YOUR TURN' : '● PLAYING'}
+                  {isMyYard ? '👑 DEFEND' : isAllyLeader ? '👑 ALLY' : '🎯 HUNT'}
                 </text>
               </g>
             )}
+
+            {/* Twinkling Golden Corner Sparkles when this Home Yard is Active */}
+            {isActiveTurn && !isEliminated && (
+              <g className="pointer-events-none">
+                <path
+                  d={`M ${x + 19} ${y + 12} L ${x + 21} ${y + 17} L ${x + 26} ${y + 19} L ${x + 21} ${y + 21} L ${x + 19} ${y + 26} L ${x + 17} ${y + 21} L ${x + 12} ${y + 19} L ${x + 17} ${y + 17} Z`}
+                  fill="#FEF08A"
+                  stroke="#92400E"
+                  strokeWidth={0.7}
+                  className="animate-sparkle"
+                />
+                <path
+                  d={`M ${x + size - 19} ${y + 12} L ${x + size - 17} ${y + 17} L ${x + size - 12} ${y + 19} L ${x + size - 17} ${y + 21} L ${x + size - 19} ${y + 26} L ${x + size - 21} ${y + 21} L ${x + size - 26} ${y + 19} L ${x + size - 21} ${y + 17} Z`}
+                  fill="#FEF08A"
+                  stroke="#92400E"
+                  strokeWidth={0.7}
+                  className="animate-sparkle"
+                  style={{ animationDelay: '0.65s' }}
+                />
+              </g>
+            )}
+
+            {(isActiveTurn || isAssistedYard) && !isEliminated && (() => {
+              const showYardRoll = isActiveTurn && (isRollingDice || (liveDiceValue >= 1 && liveDiceValue <= 6));
+              const isSixRoll = !isRollingDice && liveDiceValue === 6;
+              const pillWidth = isAssistedYard ? 124 : showYardRoll ? 108 : 92;
+              const pillFill = isAssistedYard
+                ? '#10B981'
+                : isRollingDice
+                  ? '#1D4ED8'
+                  : isSixRoll
+                    ? '#FACC15'
+                    : showYardRoll
+                      ? '#111827'
+                      : '#FFE033';
+              const pillStroke = isAssistedYard
+                ? '#064E3B'
+                : isRollingDice
+                  ? '#111827'
+                  : isSixRoll
+                    ? '#B91C1C'
+                    : showYardRoll
+                      ? '#FACC15'
+                      : '#7A4900';
+              const pillTextColor = isAssistedYard
+                ? '#FFFFFF'
+                : isRollingDice
+                  ? '#FFFFFF'
+                  : isSixRoll
+                    ? '#111827'
+                    : showYardRoll
+                      ? '#FEF08A'
+                      : '#2B1600';
+              const pillText = isAssistedYard
+                ? `🤝 ${assistShortName.toUpperCase()} ASSIST`
+                : isRollingDice
+                  ? '🎲 ROLLING...'
+                  : showYardRoll
+                    ? isSixRoll
+                      ? '★ ROLLED 6! ★'
+                      : `🎲 ROLLED ${liveDiceValue}`
+                    : isMyYard
+                      ? '★ YOUR TURN'
+                      : '● PLAYING';
+              return (
+                <g transform={`translate(${x + size / 2}, ${y + size - 14})`}>
+                  <rect
+                    x={-pillWidth / 2}
+                    y={-9.5}
+                    width={pillWidth}
+                    height={19}
+                    rx={9.5}
+                    fill={pillFill}
+                    stroke={pillStroke}
+                    strokeWidth={1.6}
+                  />
+                  <text
+                    x={0}
+                    y={4}
+                    textAnchor="middle"
+                    fill={pillTextColor}
+                    fontSize="10"
+                    fontWeight="900"
+                    fontFamily="Outfit, system-ui, sans-serif"
+                    style={{ letterSpacing: '0.02em' }}
+                  >
+                    {pillText}
+                  </text>
+                </g>
+              );
+            })()}
 
             {YARD_SLOTS[color].map(([r, c], idx) => {
               const cx = (c + 0.5) * CELL;
@@ -583,6 +710,22 @@ const BoardYardsLayer = React.memo(function BoardYardsLayer({
           </g>
         );
       })}
+      {/* Subtle Counter-Clockwise Ring around Center Crown when Turn Order is Reversed */}
+      {isReversedDir && (
+        <g className="pointer-events-none" opacity={0.92}>
+          <circle
+            cx={300}
+            cy={300}
+            r={27.5}
+            fill="none"
+            stroke="#A855F7"
+            strokeWidth={2.5}
+            strokeDasharray="10 6"
+          />
+          <polygon points="300,268 307,274 299,278" fill="#C084FC" stroke="#581C87" strokeWidth={0.8} />
+          <polygon points="300,332 293,326 301,322" fill="#C084FC" stroke="#581C87" strokeWidth={0.8} />
+        </g>
+      )}
     </>
   );
 });
@@ -764,6 +907,7 @@ export const LudoBoard = React.memo(function LudoBoard({
   canInteract,
   boardThemeId,
   diceValue = 0,
+  isRollingDice = false,
   seatCosmetics,
   onSelectToken,
   onAnimatingChange,
@@ -771,6 +915,8 @@ export const LudoBoard = React.memo(function LudoBoard({
   activeTargeting,
   onNoMercyPinSelect,
   onNoMercyTrackSelect,
+  teamMode = false,
+  partnerAssistInfo = null,
 }: LudoBoardProps) {
   const theme = getBoardThemeById(boardThemeId);
 
@@ -792,6 +938,9 @@ export const LudoBoard = React.memo(function LudoBoard({
   const nmFxShakeTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const latestNmFxRef = useRef<NoMercyFxEvent | undefined>(noMercyState?.lastFx);
   latestNmFxRef.current = noMercyState?.lastFx;
+  const latestNmFxKeyRef = useRef<string | null>(incomingNmFxKey);
+  latestNmFxKeyRef.current = incomingNmFxKey;
+  const lastConsumedAnimFxKeyRef = useRef<string | null>(incomingNmFxKey);
 
   const tokensRef = useRef<TokenPositions>(tokens);
   tokensRef.current = tokens;
@@ -861,6 +1010,7 @@ export const LudoBoard = React.memo(function LudoBoard({
     if (!fx || incomingNmFxKey === null) return;
     if (playedNmFxIdsRef.current.has(incomingNmFxKey)) return;
 
+    lastConsumedAnimFxKeyRef.current = incomingNmFxKey;
     playedNmFxIdsRef.current.add(incomingNmFxKey);
     if (playedNmFxIdsRef.current.size > 60) {
       const recent = Array.from(playedNmFxIdsRef.current).slice(-30);
@@ -968,7 +1118,14 @@ export const LudoBoard = React.memo(function LudoBoard({
       return;
     }
 
-    const activeFxKind = latestNmFxRef.current?.powerId;
+    const currentNmFxKey = latestNmFxKeyRef.current;
+    const isFreshNmFx =
+      currentNmFxKey !== null && currentNmFxKey !== lastConsumedAnimFxKeyRef.current;
+    if (isFreshNmFx) {
+      lastConsumedAnimFxKeyRef.current = currentNmFxKey;
+    }
+    const freshFx = isFreshNmFx ? latestNmFxRef.current : undefined;
+    const activeFxKind = freshFx?.powerId;
     const isPowerWarpOrBlastFx =
       activeFxKind === 'pin_swap' ||
       activeFxKind === 'wormhole_warp' ||
@@ -976,16 +1133,23 @@ export const LudoBoard = React.memo(function LudoBoard({
       activeFxKind === 'instant_kill' ||
       activeFxKind === 'cluster_grenade' ||
       activeFxKind === 'lightning_strike' ||
+      activeFxKind === 'storm_strike' ||
       activeFxKind === 'landmine_detonate';
     const hasNonCaptureBackward = totalChanged > movers.length + captured.length;
 
-    if (
-      hasNonCaptureBackward ||
-      isPowerWarpOrBlastFx ||
-      totalChanged > 4 ||
-      movers.length !== 1 ||
-      movers[0].to - movers[0].from > 12
-    ) {
+    const canRunNormalForwardMove =
+      !hasNonCaptureBackward &&
+      !isPowerWarpOrBlastFx &&
+      totalChanged <= 4 &&
+      movers.length === 1 &&
+      movers[0].to - movers[0].from <= 12;
+
+    // In No Mercy mode, power kills (Strike, Grenade, Bolt, Landmine), Wormhole captures,
+    // or Shockwave-to-Mine eliminations send pins back to yard (-1) without a standard 1-pin forward hop.
+    // Always trace those captured pins step-by-step back along the track to home just like Classic captures!
+    const canRunRetreatOnly = !canRunNormalForwardMove && captured.length > 0 && captured.length <= 4;
+
+    if (!canRunNormalForwardMove && !canRunRetreatOnly) {
       animRunIdRef.current++;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       tokenDomRefs.current.forEach((h) => {
@@ -1049,9 +1213,153 @@ export const LudoBoard = React.memo(function LudoBoard({
         setTimeout(resolve, ms);
       });
 
+    const runCapturedPinsRetreat = async (
+      impactCoords: [number, number],
+      burstColor: PlayerColor,
+      accentColor: string | undefined,
+      playCaptureAudio: boolean
+    ) => {
+      if (isCancelled() || captured.length === 0) return;
+      if (playCaptureAudio) {
+        tabletopAudio.playCapture();
+      }
+      transientFxRef.current?.setCaptureBurst({
+        id: performance.now(),
+        row: impactCoords[0],
+        col: impactCoords[1],
+        color: burstColor,
+        kind: 'capture',
+        accentColor,
+      });
+
+      // Mark captured tokens as retreating (shows dizzy ring) and release mover to settled spot
+      const capFrozen: Record<string, [number, number]> = {};
+      const retreatingSet = new Set<string>();
+      for (const cap of captured) {
+        const k = tokenKey(cap.color, cap.idx);
+        capFrozen[k] = getTokenBoardCoord(cap.color, cap.from, cap.idx);
+        retreatingSet.add(k);
+      }
+      setAnimSession({
+        frozenCoords: capFrozen,
+        animatingKeys: retreatingSet,
+        retreatingKeys: retreatingSet,
+      });
+
+      await animateFrameLoop(190, (t) => {
+        const shake = Math.sin(t * Math.PI * 6) * 5 * (1 - t);
+        const lift = Math.sin(t * Math.PI) * 7;
+        for (const cap of captured) {
+          const k = tokenKey(cap.color, cap.idx);
+          const [r, c] = capFrozen[k];
+          applyTokenDomFrame(k, r, c, lift, 1.1, shake);
+        }
+      });
+
+      const budgetMs = captured.length > 1 ? 680 : 1020;
+
+      for (const cap of captured) {
+        if (isCancelled()) return;
+        const capKey = tokenKey(cap.color, cap.idx);
+        const retreatCoords: [number, number][] = [];
+        for (let s = cap.from; s >= 0; s--) {
+          retreatCoords.push(getTokenBoardCoord(cap.color, s, cap.idx));
+        }
+        retreatCoords.push(YARD_SLOTS[cap.color][cap.idx]);
+
+        const totalSegments = Math.max(1, retreatCoords.length - 1);
+        const stepMs = Math.max(18, Math.min(54, budgetMs / totalSegments));
+        const visited: [number, number][] = [retreatCoords[0]];
+
+        for (let seg = 0; seg < retreatCoords.length - 1; seg++) {
+          if (isCancelled()) return;
+          const [r0, c0] = retreatCoords[seg];
+          const [r1, c1] = retreatCoords[seg + 1];
+          const isFinalYardJump = seg === retreatCoords.length - 2;
+          const segMs = isFinalYardJump ? 185 : stepMs;
+          const segLift = isFinalYardJump ? 20 : 8;
+
+          if (seg % Math.max(1, Math.floor(totalSegments / 12)) === 0) {
+            tabletopAudio.playRetreatTick(seg / totalSegments);
+          }
+
+          await animateFrameLoop(segMs, (t) => {
+            const row = r0 + (r1 - r0) * t;
+            const col = c0 + (c1 - c0) * t;
+            const hopLift = Math.sin(t * Math.PI) * segLift;
+            const scaleBoost = isFinalYardJump ? 1 - t * 0.08 : 0.94;
+            applyTokenDomFrame(capKey, row, col, hopLift, scaleBoost, 0);
+          });
+
+          visited.push([r1, c1]);
+          if (seg % 2 === 0 || isFinalYardJump) {
+            transientFxRef.current?.setRetreatTrail({
+              color: cap.color,
+              points: visited.slice(-14),
+            });
+          }
+        }
+
+        if (!isCancelled()) {
+          const [yr, yc] = YARD_SLOTS[cap.color][cap.idx];
+          transientFxRef.current?.setStepRipple({
+            id: performance.now() + 99,
+            row: yr,
+            col: yc,
+            color: cap.color,
+            kind: 'ripple',
+          });
+          await waitMs(captured.length > 1 ? 85 : 140);
+        }
+      }
+    };
+
     const runSequence = async () => {
       onAnimChangeRef.current?.(true);
       try {
+        if (canRunRetreatOnly) {
+          // Freeze captured pins at their board tiles immediately so they stay visible under
+          // the power strike / grenade / bolt / mine impact before tracing back to home!
+          const frozenCoords: Record<string, [number, number]> = {};
+          const animatingKeys = new Set<string>();
+          for (const cap of captured) {
+            const capKey = tokenKey(cap.color, cap.idx);
+            frozenCoords[capKey] = getTokenBoardCoord(cap.color, cap.from, cap.idx);
+            animatingKeys.add(capKey);
+          }
+          setAnimSession({
+            frozenCoords,
+            animatingKeys,
+            retreatingKeys: new Set(),
+          });
+
+          const impactDelayMs =
+            activeFxKind === 'landmine_detonate'
+              ? 220
+              : activeFxKind === 'wormhole_warp'
+                ? 360
+                : activeFxKind === 'storm_strike'
+                  ? 320
+                  : activeFxKind === 'lightning_strike'
+                    ? 400
+                    : activeFxKind === 'instant_kill' || activeFxKind === 'cluster_grenade'
+                      ? 460
+                      : 0;
+
+          if (impactDelayMs > 0) {
+            await waitMs(impactDelayMs);
+            if (isCancelled()) return;
+          }
+
+          const firstCap = captured[0];
+          const impactCoord = getTokenBoardCoord(firstCap.color, firstCap.from, firstCap.idx);
+          const burstColor = freshFx?.actorColor || firstCap.color;
+          // Power blasts already play their own signature SFX; play capture audio if no fresh blast SFX fired.
+          const shouldPlayCaptureSfx = !isPowerWarpOrBlastFx;
+          await runCapturedPinsRetreat(impactCoord, burstColor, undefined, shouldPlayCaptureSfx);
+          return;
+        }
+
         const mover = movers[0];
         const moverKey = tokenKey(mover.color, mover.idx);
 
@@ -1344,99 +1652,13 @@ export const LudoBoard = React.memo(function LudoBoard({
           }
 
           if (isCancelled()) return;
-          tabletopAudio.playCapture();
-          transientFxRef.current?.setCaptureBurst({
-            id: performance.now(),
-            row: impactRow,
-            col: impactCol,
-            color: mover.color,
-            kind: 'capture',
-            accentColor:
-              capFxRes.tier === 1
-                ? capFxRes.pack.palette.primary
-                : capFxRes.tier === 2
-                  ? capFxRes.catalogItem?.swatchPrimary
-                  : undefined,
-          });
-
-          // Mark captured tokens as retreating (shows dizzy ring) and release mover to settled spot
-          const capFrozen: Record<string, [number, number]> = {};
-          const retreatingSet = new Set<string>();
-          for (const cap of captured) {
-            const k = tokenKey(cap.color, cap.idx);
-            capFrozen[k] = getTokenBoardCoord(cap.color, cap.from, cap.idx);
-            retreatingSet.add(k);
-          }
-          setAnimSession({
-            frozenCoords: capFrozen,
-            animatingKeys: retreatingSet,
-            retreatingKeys: retreatingSet,
-          });
-
-          await animateFrameLoop(190, (t) => {
-            const shake = Math.sin(t * Math.PI * 6) * 5 * (1 - t);
-            const lift = Math.sin(t * Math.PI) * 7;
-            for (const cap of captured) {
-              const k = tokenKey(cap.color, cap.idx);
-              const [r, c] = capFrozen[k];
-              applyTokenDomFrame(k, r, c, lift, 1.1, shake);
-            }
-          });
-
-          for (const cap of captured) {
-            if (isCancelled()) return;
-            const capKey = tokenKey(cap.color, cap.idx);
-            const retreatCoords: [number, number][] = [];
-            for (let s = cap.from; s >= 0; s--) {
-              retreatCoords.push(getTokenBoardCoord(cap.color, s, cap.idx));
-            }
-            retreatCoords.push(YARD_SLOTS[cap.color][cap.idx]);
-
-            const totalSegments = Math.max(1, retreatCoords.length - 1);
-            const stepMs = Math.max(22, Math.min(54, 1020 / totalSegments));
-            const visited: [number, number][] = [retreatCoords[0]];
-
-            for (let seg = 0; seg < retreatCoords.length - 1; seg++) {
-              if (isCancelled()) return;
-              const [r0, c0] = retreatCoords[seg];
-              const [r1, c1] = retreatCoords[seg + 1];
-              const isFinalYardJump = seg === retreatCoords.length - 2;
-              const segMs = isFinalYardJump ? 200 : stepMs;
-              const segLift = isFinalYardJump ? 20 : 8;
-
-              if (seg % Math.max(1, Math.floor(totalSegments / 12)) === 0) {
-                tabletopAudio.playRetreatTick(seg / totalSegments);
-              }
-
-              await animateFrameLoop(segMs, (t) => {
-                const row = r0 + (r1 - r0) * t;
-                const col = c0 + (c1 - c0) * t;
-                const hopLift = Math.sin(t * Math.PI) * segLift;
-                const scaleBoost = isFinalYardJump ? 1 - t * 0.08 : 0.94;
-                applyTokenDomFrame(capKey, row, col, hopLift, scaleBoost, 0);
-              });
-
-              visited.push([r1, c1]);
-              if (seg % 2 === 0 || isFinalYardJump) {
-                transientFxRef.current?.setRetreatTrail({
-                  color: cap.color,
-                  points: visited.slice(-14),
-                });
-              }
-            }
-
-            if (!isCancelled()) {
-              const [yr, yc] = YARD_SLOTS[cap.color][cap.idx];
-              transientFxRef.current?.setStepRipple({
-                id: performance.now() + 99,
-                row: yr,
-                col: yc,
-                color: cap.color,
-                kind: 'ripple',
-              });
-              await waitMs(140);
-            }
-          }
+          const accentColor =
+            capFxRes.tier === 1
+              ? capFxRes.pack.palette.primary
+              : capFxRes.tier === 2
+                ? capFxRes.catalogItem?.swatchPrimary
+                : undefined;
+          await runCapturedPinsRetreat([impactRow, impactCol], mover.color, accentColor, true);
         }
       } finally {
         if (!isCancelled()) {
@@ -1486,7 +1708,7 @@ export const LudoBoard = React.memo(function LudoBoard({
     const destGlobal = getGlobalTrackIndex(currentTurnColor, targetStep);
     if (destGlobal !== null && !SAFE_TRACK_INDICES.has(destGlobal)) {
       for (const opp of activeColors) {
-        if (opp === currentTurnColor) continue;
+        if (areTeammates(currentTurnColor, opp, teamMode)) continue;
         for (let t = 0; t < 4; t++) {
           if (getGlobalTrackIndex(opp, tokens[opp][t]) === destGlobal) {
             willCapture = true;
@@ -1508,6 +1730,7 @@ export const LudoBoard = React.memo(function LudoBoard({
     tokens,
     currentTurnColor,
     activeColors,
+    teamMode,
   ]);
 
   const positionedTokens = useMemo(() => {
@@ -1595,7 +1818,7 @@ export const LudoBoard = React.memo(function LudoBoard({
         return item.color === currentTurnColor;
       }
       if (activeTargeting.stage === 'pick_enemy_pin') {
-        if (item.color === currentTurnColor || noMercyState?.eliminated?.[item.color]) return false;
+        if (areTeammates(currentTurnColor, item.color, teamMode) || noMercyState?.eliminated?.[item.color]) return false;
         const gIdx = getGlobalTrackIndex(item.color, item.step);
         if (gIdx === null || SAFE_TRACK_INDICES.has(gIdx)) return false;
         if (
@@ -1631,6 +1854,7 @@ export const LudoBoard = React.memo(function LudoBoard({
     movableTokenIndices,
     activeTargeting,
     noMercyState?.eliminated,
+    teamMode,
   ]);
 
   return (
@@ -1696,6 +1920,10 @@ export const LudoBoard = React.memo(function LudoBoard({
                 myColor={myColor}
                 playerNames={playerNames}
                 noMercyState={noMercyState}
+                teamMode={teamMode}
+                partnerAssistInfo={partnerAssistInfo}
+                liveDiceValue={diceValue}
+                isRollingDice={isRollingDice}
               />
             </g>
 
@@ -2114,7 +2342,7 @@ export const LudoBoard = React.memo(function LudoBoard({
               );
               const isEnemyTargetPin = Boolean(
                 activeTargeting?.stage === 'pick_enemy_pin' &&
-                  token.color !== currentTurnColor &&
+                  !areTeammates(currentTurnColor, token.color, teamMode) &&
                   isOuterTrackPin &&
                   !isPinOnSafeSquare &&
                   !isSameTileAsOwnSwap &&
@@ -2122,7 +2350,7 @@ export const LudoBoard = React.memo(function LudoBoard({
               );
               const isEnemySafeProtectedDuringTarget = Boolean(
                 activeTargeting?.stage === 'pick_enemy_pin' &&
-                  token.color !== currentTurnColor &&
+                  !areTeammates(currentTurnColor, token.color, teamMode) &&
                   isOuterTrackPin &&
                   isPinOnSafeSquare &&
                   !noMercyState?.eliminated?.[token.color]

@@ -1,0 +1,81 @@
+name: Render Ludo Crown Promo Reel (Cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      composition:
+        description: 'Reel template to render'
+        required: true
+        default: 'NoMercyViralHook'
+        type: choice
+        options:
+          - NoMercyViralHook
+          - PowerSpotlight
+          - GameplayClipReel
+          - StoreLaunchTrailer
+          - StoreLaunchTrailer4x5
+      powerDay:
+        description: 'Power Day (1-17, used only when composition = PowerSpotlight)'
+        required: false
+        default: '1'
+        type: string
+      handleText:
+        description: 'Social handle shown on the End-Card'
+        required: false
+        default: '@LudoCrownGame'
+        type: string
+      ctaText:
+        description: 'End-Card Call To Action button text'
+        required: false
+        default: 'PLAY FREE · CLASSIC & NO MERCY'
+        type: string
+
+jobs:
+  render-reel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: promo-video-studio
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: promo-video-studio/package.json
+
+      - name: Install Remotion Studio dependencies
+        run: npm install
+
+      - name: Render 60fps H.264 MP4
+        env:
+          COMP_ID: ${{ inputs.composition }}
+          POWER_DAY: ${{ inputs.powerDay }}
+          HANDLE_TEXT: ${{ inputs.handleText }}
+          CTA_TEXT: ${{ inputs.ctaText }}
+        run: |
+          mkdir -p out
+          PROPS=$(node -e '
+            const comp = process.env.COMP_ID;
+            const props = {
+              handleText: process.env.HANDLE_TEXT || "@LudoCrownGame",
+              ctaText: process.env.CTA_TEXT || "PLAY FREE · CLASSIC & NO MERCY",
+              showSafeZones: false
+            };
+            if (comp === "PowerSpotlight") {
+              props.powerDay = Math.max(1, Math.min(17, parseInt(process.env.POWER_DAY || "1", 10) || 1));
+            }
+            console.log(JSON.stringify(props));
+          ')
+          npx remotion render src/index.ts "$COMP_ID" "out/ludo-crown-${COMP_ID}.mp4" --props="$PROPS" --codec=h264 --pixel-format=yuv420p
+
+      - name: Upload MP4 artifact for download
+        uses: actions/upload-artifact@v4
+        with:
+          name: ludo-crown-reel-${{ inputs.composition }}
+          path: promo-video-studio/out/*.mp4
+          retention-days: 14

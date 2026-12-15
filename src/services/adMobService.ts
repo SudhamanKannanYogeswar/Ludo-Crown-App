@@ -18,7 +18,8 @@ export type RewardedPlacementId =
   | 'low_coin_rescue'
   | 'tactical_reroll'
   | 'reroll_token'
-  | 'no_mercy_starter_power';
+  | 'no_mercy_starter_power'
+  | 'crown_pass_xp_boost';
 
 export type MobilePlatform = 'android' | 'ios' | 'web';
 
@@ -169,8 +170,8 @@ export const ADMOB_CONFIG: AdMobPlacementConfig = {
   interstitialUnitId: activeIds.interstitial,
   rewardedUnitId: activeIds.rewarded,
   rewardedInterstitialUnitId: activeIds.rewardedInterstitial,
-  interstitialEveryNMatches: 2,
-  minInterstitialCooldownMs: 90_000,
+  interstitialEveryNMatches: 1,
+  minInterstitialCooldownMs: 45_000,
   dailyRewardedCap: 15,
 };
 
@@ -226,6 +227,11 @@ export const REWARDED_PLACEMENTS: Record<
   no_mercy_starter_power: {
     title: 'No Mercy Starter Power-Up',
     rewardLabel: '+1 Bonus Starter Power (Slot 3)',
+    durationSeconds: 5,
+  },
+  crown_pass_xp_boost: {
+    title: 'Crown Pass XP Boost',
+    rewardLabel: '+120 Crown Pass XP',
     durationSeconds: 5,
   },
 };

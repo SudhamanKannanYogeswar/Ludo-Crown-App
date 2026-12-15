@@ -26,6 +26,13 @@ export interface NoMercyCategoryMeta {
   pillBg: string;
   pillText: string;
   borderHex: string;
+  /** Cohesive Ludo Crown tabletop suit tokens for idle & ready power cards */
+  suitGradient: string;
+  suitIdleSurface: string;
+  suitIdleBorder: string;
+  suitEmblemBg: string;
+  suitEmblemText: string;
+  suitTextOnActive: string;
 }
 
 export interface NoMercyVariantMeta {
@@ -42,37 +49,61 @@ export const NO_MERCY_CATEGORY_META: Record<NoMercyPowerCategory, NoMercyCategor
     id: 'attack',
     label: 'Attack',
     shortLabel: 'ATK',
-    accentHex: '#dc2626',
-    pillBg: 'bg-rose-50',
-    pillText: 'text-rose-700',
-    borderHex: '#f43f5e',
+    accentHex: '#e11d48',
+    pillBg: 'bg-[#FFF1F2]',
+    pillText: 'text-[#BE123C]',
+    borderHex: '#fb7185',
+    suitGradient: 'from-[#FB7185] via-[#E11D48] to-[#BE123C]',
+    suitIdleSurface: 'bg-[#FFF5F7]',
+    suitIdleBorder: 'border-[#FECDD3]',
+    suitEmblemBg: 'bg-[#FFE4E6]',
+    suitEmblemText: 'text-[#BE123C]',
+    suitTextOnActive: 'text-white',
   },
   defense: {
     id: 'defense',
     label: 'Defense',
     shortLabel: 'DEF',
-    accentHex: '#0284c7',
-    pillBg: 'bg-sky-50',
-    pillText: 'text-sky-700',
-    borderHex: '#38bdf8',
+    accentHex: '#2563eb',
+    pillBg: 'bg-[#EFF6FF]',
+    pillText: 'text-[#1D4ED8]',
+    borderHex: '#60a5fa',
+    suitGradient: 'from-[#38BDF8] via-[#2563EB] to-[#1D4ED8]',
+    suitIdleSurface: 'bg-[#F0F7FF]',
+    suitIdleBorder: 'border-[#BFDBFE]',
+    suitEmblemBg: 'bg-[#DBEAFE]',
+    suitEmblemText: 'text-[#1D4ED8]',
+    suitTextOnActive: 'text-white',
   },
   control: {
     id: 'control',
     label: 'Control',
     shortLabel: 'CTRL',
-    accentHex: '#7c3aed',
-    pillBg: 'bg-purple-50',
-    pillText: 'text-purple-700',
-    borderHex: '#a855f7',
+    accentHex: '#4f46e5',
+    pillBg: 'bg-[#EEF2FF]',
+    pillText: 'text-[#3730A3]',
+    borderHex: '#818cf8',
+    suitGradient: 'from-[#818CF8] via-[#4F46E5] to-[#3730A3]',
+    suitIdleSurface: 'bg-[#F5F7FF]',
+    suitIdleBorder: 'border-[#C7D2FE]',
+    suitEmblemBg: 'bg-[#E0E7FF]',
+    suitEmblemText: 'text-[#3730A3]',
+    suitTextOnActive: 'text-white',
   },
   utility: {
     id: 'utility',
     label: 'Special',
     shortLabel: 'SPCL',
     accentHex: '#d97706',
-    pillBg: 'bg-amber-50',
-    pillText: 'text-amber-800',
+    pillBg: 'bg-[#FFFBEB]',
+    pillText: 'text-[#B45309]',
     borderHex: '#f59e0b',
+    suitGradient: 'from-[#FEF08A] via-[#FACC15] to-[#F59E0B]',
+    suitIdleSurface: 'bg-[#FFFDF0]',
+    suitIdleBorder: 'border-[#FDE68A]',
+    suitEmblemBg: 'bg-[#FEF3C7]',
+    suitEmblemText: 'text-[#B45309]',
+    suitTextOnActive: 'text-[#111827]',
   },
 };
 
@@ -112,7 +143,7 @@ export const NO_MERCY_VARIANT_LIST: NoMercyVariantMeta[] = [
 ];
 
 export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
-  // ATTACK
+  // ATTACK — Royal Crimson Suit
   {
     id: 'instant_kill',
     category: 'attack',
@@ -121,8 +152,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Vaporize any exposed opponent pin on the outer track back to yard.',
     targetType: 'enemy_pin',
     badgeText: 'KO',
-    accentHex: '#ef4444',
-    bgGradient: 'from-rose-600 to-red-700',
+    accentHex: '#e11d48',
+    bgGradient: 'from-[#FB7185] via-[#E11D48] to-[#BE123C]',
   },
   {
     id: 'cluster_grenade',
@@ -132,8 +163,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Blast any main-track tile, hitting all exposed enemy pins within ±2 squares.',
     targetType: 'track_tile',
     badgeText: 'AOE',
-    accentHex: '#f97316',
-    bgGradient: 'from-orange-500 to-red-600',
+    accentHex: '#e11d48',
+    bgGradient: 'from-[#F97316] via-[#E11D48] to-[#BE123C]',
   },
   {
     id: 'knockback_5',
@@ -143,8 +174,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Shove any exposed opponent outer-track pin 5 steps backward.',
     targetType: 'enemy_pin',
     badgeText: '-5',
-    accentHex: '#fb7185',
-    bgGradient: 'from-pink-600 to-rose-700',
+    accentHex: '#e11d48',
+    bgGradient: 'from-[#FB7185] via-[#E11D48] to-[#BE123C]',
   },
   {
     id: 'lightning_strike',
@@ -154,8 +185,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Calls 2 random lightning bolts onto the outer track, zapping exposed pins!',
     targetType: 'instant',
     badgeText: 'ZAP',
-    accentHex: '#facc15',
-    bgGradient: 'from-amber-500 to-rose-600',
+    accentHex: '#e11d48',
+    bgGradient: 'from-[#F59E0B] via-[#E11D48] to-[#BE123C]',
   },
   {
     id: 'landmine_trap',
@@ -165,11 +196,11 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Arm a mine on any track square. Triggers when any rival lands on OR crosses it!',
     targetType: 'track_tile',
     badgeText: 'MINE',
-    accentHex: '#f43f5e',
-    bgGradient: 'from-red-600 to-orange-600',
+    accentHex: '#e11d48',
+    bgGradient: 'from-[#F43F5E] via-[#DC2626] to-[#9F1239]',
   },
 
-  // DEFENSE
+  // DEFENSE — Royal Cobalt Suit
   {
     id: 'iron_shield',
     category: 'defense',
@@ -178,8 +209,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Absorbs the next attack, grenade blast, knockback, or capture.',
     targetType: 'instant',
     badgeText: 'DEF',
-    accentHex: '#38bdf8',
-    bgGradient: 'from-sky-500 to-blue-700',
+    accentHex: '#2563eb',
+    bgGradient: 'from-[#38BDF8] via-[#2563EB] to-[#1D4ED8]',
   },
   {
     id: 'dodge_evade',
@@ -189,8 +220,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Evades the next attack, mine, or capture and ninja-sidesteps your pin +2 squares forward!',
     targetType: 'instant',
     badgeText: 'EVA',
-    accentHex: '#2dd4bf',
-    bgGradient: 'from-teal-500 to-emerald-700',
+    accentHex: '#0284c7',
+    bgGradient: 'from-[#2DD4BF] via-[#0284C7] to-[#1D4ED8]',
   },
   {
     id: 'blocker_wall',
@@ -200,8 +231,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Drop a 7-turn barrier on a track square. Opponents cannot cross or land on it!',
     targetType: 'track_tile',
     badgeText: 'WALL',
-    accentHex: '#60a5fa',
-    bgGradient: 'from-indigo-500 to-blue-700',
+    accentHex: '#2563eb',
+    bgGradient: 'from-[#60A5FA] via-[#2563EB] to-[#1E40AF]',
   },
   {
     id: 'cleanse_purge',
@@ -211,8 +242,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Melts any Freeze effect immediately and wraps your team in an Iron Shield.',
     targetType: 'instant',
     badgeText: 'PURE',
-    accentHex: '#67e8f9',
-    bgGradient: 'from-cyan-500 to-sky-700',
+    accentHex: '#0284c7',
+    bgGradient: 'from-[#38BDF8] via-[#0284C7] to-[#1D4ED8]',
   },
   {
     id: 'dont_follow',
@@ -222,11 +253,11 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Ignites a blazing 3-tile trail behind your pin for its next 2 moves — rivals cannot cross it!',
     targetType: 'own_pin',
     badgeText: '2 MOVES',
-    accentHex: '#10b981',
-    bgGradient: 'from-emerald-500 to-teal-700',
+    accentHex: '#059669',
+    bgGradient: 'from-[#34D399] via-[#059669] to-[#047857]',
   },
 
-  // CONTROL
+  // CONTROL — Royal Indigo Suit
   {
     id: 'freeze_all',
     category: 'control',
@@ -235,8 +266,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Encases all opponents in ice, skipping their next turn!',
     targetType: 'instant',
     badgeText: 'ICE',
-    accentHex: '#22d3ee',
-    bgGradient: 'from-cyan-500 to-blue-700',
+    accentHex: '#4f46e5',
+    bgGradient: 'from-[#38BDF8] via-[#4F46E5] to-[#3730A3]',
   },
   {
     id: 'reverse_turn',
@@ -246,8 +277,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Flips table turn order clockwise ↔ counter-clockwise (bonus skip in 1v1).',
     targetType: 'instant',
     badgeText: 'REV',
-    accentHex: '#c084fc',
-    bgGradient: 'from-purple-600 to-indigo-700',
+    accentHex: '#4f46e5',
+    bgGradient: 'from-[#818CF8] via-[#4F46E5] to-[#3730A3]',
   },
   {
     id: 'pin_swap',
@@ -257,8 +288,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Pick one of your outer-track pins & an exposed opponent pin (outside Safe Zones) to swap!',
     targetType: 'swap_pair',
     badgeText: 'SWAP',
-    accentHex: '#e879f9',
-    bgGradient: 'from-fuchsia-600 to-purple-700',
+    accentHex: '#4f46e5',
+    bgGradient: 'from-[#A78BFA] via-[#4F46E5] to-[#3730A3]',
   },
   {
     id: 'wormhole_portal',
@@ -268,11 +299,11 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Link Start & End portals (9 turns). Crossing or landing on either warps pins forward or back!',
     targetType: 'wormhole_pair',
     badgeText: 'WARP',
-    accentHex: '#8b5cf6',
-    bgGradient: 'from-violet-600 to-indigo-700',
+    accentHex: '#4f46e5',
+    bgGradient: 'from-[#818CF8] via-[#4F46E5] to-[#312E81]',
   },
 
-  // UTILITY / SPECIAL
+  // UTILITY / SPECIAL — Sunlit Crown Gold Suit
   {
     id: 'nitro_boost',
     category: 'utility',
@@ -281,8 +312,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Adds +4 bonus steps to your next dice roll this turn!',
     targetType: 'instant',
     badgeText: '+4',
-    accentHex: '#fbbf24',
-    bgGradient: 'from-amber-400 to-orange-600',
+    accentHex: '#d97706',
+    bgGradient: 'from-[#FEF08A] via-[#FACC15] to-[#F59E0B]',
   },
   {
     id: 'lucky_six',
@@ -292,8 +323,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Guarantees your next roll is a 6 — and never triggers the Triple-6 penalty!',
     targetType: 'instant',
     badgeText: '6!',
-    accentHex: '#eab308',
-    bgGradient: 'from-yellow-400 to-amber-600',
+    accentHex: '#d97706',
+    bgGradient: 'from-[#FEF08A] via-[#FACC15] to-[#D97706]',
   },
   {
     id: 'pick_power',
@@ -303,8 +334,8 @@ export const NO_MERCY_POWER_CATALOG: NoMercyPowerDef[] = [
     description: 'Open the Power Vault and choose any active power from the match deck instantly!',
     targetType: 'deck_pick',
     badgeText: 'PICK',
-    accentHex: '#ec4899',
-    bgGradient: 'from-pink-500 to-violet-600',
+    accentHex: '#d97706',
+    bgGradient: 'from-[#FEF08A] via-[#F59E0B] to-[#D97706]',
   },
 ];
 

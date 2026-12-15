@@ -764,7 +764,7 @@ export function getMergedMoveFxCatalog(): FxPackCatalogItem[] {
         name: entry.name || entry.packId,
         description:
           entry.description || 'Animated move trail saved on your device for instant offline play.',
-        priceCoins: entry.priceCoins ?? 400,
+        priceCoins: entry.priceCoins ?? 12000,
         currency: entry.currency || 'coins',
         isRemote: true,
         estimatedBytes: entry.sizeBytes,
@@ -791,7 +791,7 @@ export function getMergedCaptureFxCatalog(): FxPackCatalogItem[] {
         name: entry.name || entry.packId,
         description:
           entry.description || 'Animated capture finisher saved on your device for offline play.',
-        priceCoins: entry.priceCoins ?? 500,
+        priceCoins: entry.priceCoins ?? 15000,
         currency: entry.currency || 'coins',
         isRemote: true,
         estimatedBytes: entry.sizeBytes,
@@ -818,7 +818,7 @@ export function getRemotePinSkinsCatalog(): PinSkinSpec[] {
         cached?.description ||
         entry.description ||
         'Bonus seasonal pin crest saved locally on your device.',
-      priceCoins: entry.priceCoins ?? 500,
+      priceCoins: entry.priceCoins ?? 14000,
       currency: entry.currency || 'coins',
       emblem: 'remote_vector',
       accentPrimary: cached?.accentPrimary || entry.accentPrimary || '#2563EB',
@@ -839,7 +839,7 @@ export function resolvePinSkinSpec(pinId?: string): PinSkinSpec {
       id: cached.packId,
       name: cached.name,
       description: cached.description || 'Downloaded seasonal pin add-on.',
-      priceCoins: remoteCatalogMap.get(cached.packId)?.priceCoins ?? 500,
+      priceCoins: remoteCatalogMap.get(cached.packId)?.priceCoins ?? 14000,
       currency: remoteCatalogMap.get(cached.packId)?.currency || 'coins',
       emblem: 'remote_vector',
       accentPrimary: cached.accentPrimary,

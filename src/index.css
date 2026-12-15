@@ -95,16 +95,16 @@
 }
 
 .game-btn-blue {
-  background: linear-gradient(180deg, #38bdf8 0%, #2563eb 48%, #1d4ed8 100%);
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 52%, #1d4ed8 100%);
   color: #ffffff;
   text-shadow: 0 1px 0 rgba(15, 23, 42, 0.35);
   border: 2px solid #111827;
   border-bottom: 4.5px solid #111827;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.5), 0 4px 12px rgba(37, 99, 235, 0.28);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.42), 0 4px 12px rgba(29, 78, 216, 0.28);
   transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease;
 }
 .game-btn-blue:hover:not(:disabled) {
-  filter: brightness(1.07) saturate(1.08);
+  filter: brightness(1.06) saturate(1.06);
   transform: translateY(-1.5px);
 }
 .game-btn-blue:active:not(:disabled) {
@@ -134,19 +134,19 @@
 .game-btn-burgundy,
 .game-btn-maroon,
 .game-btn-purple {
-  background: linear-gradient(180deg, #ff5e7e 0%, #ff2e54 48%, #e11d48 100%);
+  background: linear-gradient(180deg, #f43f5e 0%, #e11d48 52%, #be123c 100%);
   color: #ffffff;
-  text-shadow: 0 1px 0 rgba(15, 23, 42, 0.32);
+  text-shadow: 0 1px 0 rgba(15, 23, 42, 0.35);
   border: 2px solid #111827;
   border-bottom: 4.5px solid #111827;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.45), 0 4px 12px rgba(225, 29, 72, 0.26);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.38), 0 4px 12px rgba(190, 18, 60, 0.28);
   transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease;
 }
 .game-btn-red:hover:not(:disabled),
 .game-btn-burgundy:hover:not(:disabled),
 .game-btn-maroon:hover:not(:disabled),
 .game-btn-purple:hover:not(:disabled) {
-  filter: brightness(1.06) saturate(1.08);
+  filter: brightness(1.06) saturate(1.06);
   transform: translateY(-1.5px);
 }
 .game-btn-red:active:not(:disabled),
@@ -158,21 +158,35 @@
 }
 
 .game-btn-green {
-  background: linear-gradient(180deg, #34f59f 0%, #10d47e 48%, #059669 100%);
+  background: linear-gradient(180deg, #1ea84c 0%, #15803d 54%, #166534 100%);
   color: #ffffff;
-  text-shadow: 0 1px 0 rgba(6, 78, 59, 0.4);
+  text-shadow: 0 1px 0 rgba(5, 46, 22, 0.48);
   border: 2px solid #111827;
   border-bottom: 4.5px solid #111827;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.55), 0 4px 12px rgba(16, 185, 129, 0.28);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.32), 0 4px 12px rgba(21, 128, 61, 0.3);
   transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease;
 }
 .game-btn-green:hover:not(:disabled) {
-  filter: brightness(1.06) saturate(1.08);
+  filter: brightness(1.07) saturate(1.06);
   transform: translateY(-1.5px);
 }
 .game-btn-green:active:not(:disabled) {
   transform: translateY(2.5px);
   border-bottom-width: 2px;
+}
+
+/* Unified segmented active toggles matching primary CTA color families */
+.game-toggle-blue {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 54%, #1d4ed8 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 0 rgba(15, 23, 42, 0.35);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.35), 0 1.5px 0 #111827;
+}
+.game-toggle-green {
+  background: linear-gradient(180deg, #1ea84c 0%, #15803d 54%, #166534 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 0 rgba(5, 46, 22, 0.45);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.3), 0 1.5px 0 #111827;
 }
 
 .game-btn-white {
@@ -215,10 +229,10 @@
 
 /* Full-color 3D Glossy Arcade Game Tiles (V2 Visual Overhaul) */
 .arcade-tile-emerald {
-  background: linear-gradient(180deg, #34d399 0%, #10b981 46%, #047857 100%);
+  background: linear-gradient(180deg, #1ea84c 0%, #15803d 54%, #166534 100%);
   border: 2px solid #111827;
   border-bottom: 5px solid #111827;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.48), 0 8px 18px rgba(4, 120, 87, 0.28);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.32), 0 8px 18px rgba(21, 128, 61, 0.3);
   transition: transform 130ms cubic-bezier(0.16, 1, 0.3, 1), filter 130ms ease;
 }
 .arcade-tile-emerald:hover:not(:disabled) {
@@ -1447,6 +1461,161 @@
   animation: nm-vault-pop 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* ==========================================================================
+   AAA Gameplay Turn Card, Glowing Timer Bar & Board Aura VFX
+   ========================================================================== */
+@keyframes turn-card-glow {
+  0%, 100% {
+    box-shadow: 0 2px 0 #111827, 0 0 0 0 rgba(250, 204, 21, 0.55), 0 6px 16px rgba(245, 158, 11, 0.25);
+  }
+  50% {
+    box-shadow: 0 2px 0 #111827, 0 0 0 4px rgba(250, 204, 21, 0.14), 0 8px 22px rgba(245, 158, 11, 0.45);
+  }
+}
+
+@keyframes turn-card-sheen {
+  0%, 58% {
+    transform: translate3d(-140%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  70% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(260%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes timer-energy-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+@keyframes timer-spark-pulse {
+  0%, 100% {
+    transform: translateY(-50%) scale(0.92);
+    opacity: 0.92;
+  }
+  50% {
+    transform: translateY(-50%) scale(1.22);
+    opacity: 1;
+  }
+}
+
+@keyframes timer-urgent-flash {
+  0%, 100% {
+    filter: brightness(1);
+    box-shadow: 0 0 6px rgba(225, 29, 72, 0.55);
+  }
+  50% {
+    filter: brightness(1.25);
+    box-shadow: 0 0 12px rgba(244, 63, 94, 0.95);
+  }
+}
+
+@keyframes avatar-turn-halo {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.28;
+  }
+}
+
+@keyframes roll-cta-breathe {
+  0%, 100% {
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.55), 0 0 0 0 rgba(56, 189, 248, 0.55), 0 5px 16px rgba(37, 99, 235, 0.34);
+  }
+  50% {
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.65), 0 0 0 5px rgba(56, 189, 248, 0), 0 8px 24px rgba(37, 99, 235, 0.52);
+  }
+}
+
+@keyframes board-aura-breathe {
+  0%, 100% {
+    opacity: 0.36;
+    transform: scale(0.992);
+  }
+  50% {
+    opacity: 0.62;
+    transform: scale(1.008);
+  }
+}
+
+@keyframes seat-die-pop {
+  0% {
+    transform: scale(0.55) rotate(-14deg);
+    opacity: 0.4;
+  }
+  58% {
+    transform: scale(1.16) rotate(4deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes seat-six-ring {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+}
+
+.animate-turn-card-glow {
+  animation: turn-card-glow 1.9s ease-in-out infinite;
+}
+
+.animate-turn-card-sheen {
+  animation: turn-card-sheen 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-timer-flow {
+  background-size: 200% 100%;
+  animation: timer-energy-flow 1.8s linear infinite;
+}
+
+.animate-timer-spark {
+  animation: timer-spark-pulse 0.9s ease-in-out infinite;
+}
+
+.animate-timer-urgent {
+  animation: timer-urgent-flash 0.6s ease-in-out infinite;
+}
+
+.animate-avatar-halo {
+  animation: avatar-turn-halo 1.6s ease-in-out infinite;
+}
+
+.animate-roll-cta-breathe {
+  animation: roll-cta-breathe 1.8s ease-in-out infinite;
+}
+
+.animate-board-aura {
+  animation: board-aura-breathe 2.6s ease-in-out infinite;
+}
+
+.animate-seat-die-pop {
+  animation: seat-die-pop 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-seat-six-ring {
+  animation: seat-six-ring 700ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-nm-portal-spin,
   .animate-nm-portal-spin-rev,
@@ -1455,7 +1624,17 @@
   .animate-nm-mine-led,
   .animate-nm-trail-glow,
   .animate-nm-lucky-glow,
-  .animate-nm-vault-pop {
+  .animate-nm-vault-pop,
+  .animate-turn-card-glow,
+  .animate-turn-card-sheen,
+  .animate-timer-flow,
+  .animate-timer-spark,
+  .animate-timer-urgent,
+  .animate-avatar-halo,
+  .animate-roll-cta-breathe,
+  .animate-board-aura,
+  .animate-seat-die-pop,
+  .animate-seat-six-ring {
     animation: none;
   }
 }

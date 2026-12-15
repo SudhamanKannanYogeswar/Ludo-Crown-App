@@ -4,10 +4,124 @@ import {
   GameMode,
   PlayerColor,
   RoomSeat,
+  TeamId,
   TokenPositions,
 } from '../types';
 
 export const ALL_COLORS: PlayerColor[] = ['red', 'green', 'yellow', 'blue'];
+
+/**
+ * Diagonal 2v2 Team Up pairings:
+ * - Team A (Team Gold): Red + Yellow (opposite diagonal corners)
+ * - Team B (Team Blue): Green + Blue (opposite diagonal corners)
+ */
+export const TEAM_COLORS: Record<TeamId, [PlayerColor, PlayerColor]> = {
+  A: ['red', 'yellow'],
+  B: ['green', 'blue'],
+};
+
+export function getTeamForColor(color: PlayerColor): TeamId {
+  return color === 'red' || color === 'yellow' ? 'A' : 'B';
+}
+
+export function getPartnerColor(color: PlayerColor): PlayerColor {
+  switch (color) {
+    case 'red':
+      return 'yellow';
+    case 'yellow':
+      return 'red';
+    case 'green':
+      return 'blue';
+    case 'blue':
+      return 'green';
+  }
+}
+
+export function getTeamLabel(team: TeamId): string {
+  return team === 'A' ? 'Team Gold' : 'Team Blue';
+}
+
+export function areTeammates(
+  a: PlayerColor,
+  b: PlayerColor,
+  teamMode = false
+): boolean {
+  if (a === b) return true;
+  if (!teamMode) return false;
+  return getTeamForColor(a) === getTeamForColor(b);
+}
+
+export function isEffectiveTeamMatch(
+  seats: RoomSeat[],
+  teamMode?: boolean
+): boolean {
+  return Boolean(teamMode) && seats.length === 4;
+}
+
+/**
+ * Returns the color whose pins `actorColor` controls on this turn.
+ * In 2v2 Team Up, once a player gets all 4 of their own pins Home (56),
+ * they seamlessly assist their diagonal partner by rolling & moving their partner's pins!
+ */
+export function getEffectiveControlColor(
+  tokens: TokenPositions,
+  seats: RoomSeat[],
+  actorColor: PlayerColor,
+  teamMode = false,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+): PlayerColor {
+  if (!isEffectiveTeamMatch(seats, teamMode)) return actorColor;
+  if (!isColorFinished(tokens, actorColor)) return actorColor;
+  const partnerColor = getPartnerColor(actorColor);
+  const partnerSeat = seats.find((s) => s.color === partnerColor);
+  if (
+    partnerSeat &&
+    !isSeatEliminated(partnerSeat, eliminatedColors) &&
+    !isColorFinished(tokens, partnerColor)
+  ) {
+    return partnerColor;
+  }
+  return actorColor;
+}
+
+export function hasTeamFinishedAllPlayablePins(
+  team: TeamId,
+  seats: RoomSeat[],
+  tokens: TokenPositions,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+): boolean {
+  const teamSeats = seats.filter((s) => getTeamForColor(s.color) === team);
+  if (teamSeats.length === 0) return false;
+  const playableSeats = teamSeats.filter((s) => !isSeatEliminated(s, eliminatedColors));
+  if (playableSeats.length === 0) return false;
+  return playableSeats.every((s) => isColorFinished(tokens, s.color));
+}
+
+export function isTeamWipedOut(
+  team: TeamId,
+  seats: RoomSeat[],
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+): boolean {
+  const teamSeats = seats.filter((s) => getTeamForColor(s.color) === team);
+  if (teamSeats.length === 0) return true;
+  return teamSeats.every((s) => Boolean(s.forfeited) || isSeatEliminated(s, eliminatedColors));
+}
+
+export function getWinningTeam(
+  seats: RoomSeat[],
+  tokens: TokenPositions,
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>,
+  teamMode = false
+): TeamId | null {
+  if (!isEffectiveTeamMatch(seats, teamMode)) return null;
+  if (hasTeamFinishedAllPlayablePins('A', seats, tokens, eliminatedColors)) return 'A';
+  if (hasTeamFinishedAllPlayablePins('B', seats, tokens, eliminatedColors)) return 'B';
+  const aWiped = isTeamWipedOut('A', seats, eliminatedColors);
+  const bWiped = isTeamWipedOut('B', seats, eliminatedColors);
+  if (bWiped && !aWiped) return 'A';
+  if (aWiped && !bWiped) return 'B';
+  return null;
+}
 
 /**
  * 52-tile clockwise outer track on a 15x15 classic Ludo grid (row, col from 0..14).
@@ -243,7 +357,8 @@ export function applyTokenMove(
   tokenIndex: number,
   dice: number,
   playerName: string,
-  activeColors: PlayerColor[]
+  activeColors: PlayerColor[],
+  teamMode = false
 ): MoveOutcome {
   const nextTokens: TokenPositions = {
     red: [...tokens.red],
@@ -274,6 +389,7 @@ export function applyTokenMove(
 
   const capturedColors: PlayerColor[] = [];
   let landedSafe = false;
+  let stackedWithPartner = false;
   const reachedHome = newStep === 56;
 
   // Yard (-1), Home Column (51..55), Home Finish (56) return null; all 8 Start & Star squares are in SAFE_TRACK_INDICES
@@ -283,7 +399,16 @@ export function applyTokenMove(
       landedSafe = true;
     } else {
       for (const oppColor of activeColors) {
-        if (oppColor === color) continue;
+        if (areTeammates(color, oppColor, teamMode)) {
+          if (oppColor !== color) {
+            for (let t = 0; t < 4; t++) {
+              if (getGlobalTrackIndex(oppColor, nextTokens[oppColor][t]) === globalIdx) {
+                stackedWithPartner = true;
+              }
+            }
+          }
+          continue;
+        }
         for (let t = 0; t < 4; t++) {
           const oppGlobal = getGlobalTrackIndex(oppColor, nextTokens[oppColor][t]);
           if (oppGlobal !== null && oppGlobal === globalIdx && !SAFE_TRACK_INDICES.has(oppGlobal)) {
@@ -306,8 +431,10 @@ export function applyTokenMove(
     actionText = `${playerName} captured ${capturedColors[0].toUpperCase()} and earned a bonus roll!`;
   } else if (reachedHome) {
     actionText = wonGame
-      ? `${playerName} brought all four tokens home to claim the Crown!`
+      ? `${playerName} brought all four tokens home!`
       : `${playerName} reached Home Finish and earned a bonus roll!`;
+  } else if (stackedWithPartner && currentStep !== -1) {
+    actionText = `${playerName} stacked safely with their teammate!`;
   } else if (landedSafe && currentStep !== -1) {
     actionText = `${playerName} secured a Star Safe square.`;
   }
@@ -315,7 +442,7 @@ export function applyTokenMove(
   return {
     nextTokens,
     capturedColors,
-    landedSafe,
+    landedSafe: landedSafe || stackedWithPartner,
     reachedHome,
     wonGame,
     bonusTurn,
@@ -331,7 +458,8 @@ export function chooseAiTokenMove(
   color: PlayerColor,
   dice: number,
   activeColors: PlayerColor[],
-  difficulty: AiDifficulty = 'tactical'
+  difficulty: AiDifficulty = 'tactical',
+  teamMode = false
 ): number {
   const movable = getMovableTokenIndices(tokens, color, dice);
   if (movable.length <= 1) return movable[0] ?? -1;
@@ -354,11 +482,11 @@ export function chooseAiTokenMove(
     // 2. Entering Home Column protects token permanently
     if (curStep <= 50 && nextStep >= 51) score += 75;
 
-    // 3. Capturing an opponent token
+    // 3. Capturing an opponent token (never teammates)
     const nextGlobal = getGlobalTrackIndex(color, nextStep);
     if (nextGlobal !== null && !SAFE_TRACK_INDICES.has(nextGlobal)) {
       for (const opp of activeColors) {
-        if (opp === color) continue;
+        if (areTeammates(color, opp, teamMode)) continue;
         for (let t = 0; t < 4; t++) {
           if (getGlobalTrackIndex(opp, tokens[opp][t]) === nextGlobal) {
             score += difficulty === 'grandmaster' ? 115 : 90;
@@ -379,7 +507,7 @@ export function chooseAiTokenMove(
     if (difficulty === 'grandmaster' && nextGlobal !== null && !SAFE_TRACK_INDICES.has(nextGlobal)) {
       let threatCount = 0;
       for (const opp of activeColors) {
-        if (opp === color) continue;
+        if (areTeammates(color, opp, teamMode)) continue;
         for (let t = 0; t < 4; t++) {
           const oppGlobal = getGlobalTrackIndex(opp, tokens[opp][t]);
           if (oppGlobal === null) continue;
@@ -394,7 +522,7 @@ export function chooseAiTokenMove(
     const curGlobal = getGlobalTrackIndex(color, curStep);
     if (curGlobal !== null && !SAFE_TRACK_INDICES.has(curGlobal)) {
       for (const opp of activeColors) {
-        if (opp === color) continue;
+        if (areTeammates(color, opp, teamMode)) continue;
         for (let t = 0; t < 4; t++) {
           const oppGlobal = getGlobalTrackIndex(opp, tokens[opp][t]);
           if (oppGlobal === null) continue;
@@ -441,20 +569,42 @@ export function isSeatEliminated(
 export function isSeatContending(
   seat: RoomSeat,
   tokens: TokenPositions,
-  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>,
+  seats?: RoomSeat[],
+  teamMode = false
 ): boolean {
   if (seat.forfeited) return false;
   if (isSeatEliminated(seat, eliminatedColors)) return false;
-  if (isSeatFinished(seat, tokens)) return false;
-  return true;
+  if (!isSeatFinished(seat, tokens)) return true;
+  if (seats && isEffectiveTeamMatch(seats, teamMode)) {
+    const partnerColor = getPartnerColor(seat.color);
+    const partnerSeat = seats.find((s) => s.color === partnerColor);
+    if (
+      partnerSeat &&
+      !isSeatEliminated(partnerSeat, eliminatedColors) &&
+      !isColorFinished(tokens, partnerColor)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function shouldMatchBeCompleted(
   seats: RoomSeat[],
   tokens: TokenPositions,
-  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>,
+  teamMode = false
 ): boolean {
   if (seats.length === 0) return true;
+  if (isEffectiveTeamMatch(seats, teamMode)) {
+    if (getWinningTeam(seats, tokens, eliminatedColors, true) !== null) return true;
+    const contendingSeats = seats.filter((s) =>
+      isSeatContending(s, tokens, eliminatedColors, seats, true)
+    );
+    const contendingHumans = contendingSeats.filter((s) => !s.isBot);
+    return contendingSeats.length === 0 || contendingHumans.length === 0;
+  }
   const contendingSeats = seats.filter((s) => isSeatContending(s, tokens, eliminatedColors));
   const contendingHumans = contendingSeats.filter((s) => !s.isBot);
   return contendingSeats.length <= 1 || contendingHumans.length === 0;
@@ -476,17 +626,20 @@ export function computeSeatProgressScore(tokens: TokenPositions, color: PlayerCo
 
 /**
  * Finds the next seat index after `fromIndex` that is still contending (not finished, not eliminated, not forfeited).
+ * In 2v2 Team Up, finished players remain contending to assist their unfinished diagonal partner.
  */
 export function findNextActiveTurnIndex(
   seats: RoomSeat[],
   tokens: TokenPositions,
   fromIndex: number,
-  eliminatedColors?: Partial<Record<PlayerColor, boolean>>
+  eliminatedColors?: Partial<Record<PlayerColor, boolean>>,
+  teamMode = false
 ): number {
   if (seats.length === 0) return 0;
+  const effectiveTeam = isEffectiveTeamMatch(seats, teamMode);
   for (let offset = 1; offset <= seats.length; offset++) {
     const idx = (fromIndex + offset) % seats.length;
-    if (isSeatContending(seats[idx], tokens, eliminatedColors)) {
+    if (isSeatContending(seats[idx], tokens, eliminatedColors, seats, effectiveTeam)) {
       return idx;
     }
   }
@@ -505,11 +658,13 @@ export interface FinalizeMatchStandingsResult {
   winnerColor: string;
   winnerUid: string;
   winnerName: string;
+  winningTeam?: TeamId;
 }
 
 /**
  * Deterministically assigns final podium ranks to all remaining unranked seats
  * while preserving any already-earned finishRank values (#1, #2, etc.).
+ * In 2v2 Team Up, both members of the winning team are ranked #1 and #2.
  */
 export function finalizeMatchStandings(params: {
   seats: RoomSeat[];
@@ -520,6 +675,7 @@ export function finalizeMatchStandings(params: {
   existingWinnerUid?: string;
   existingWinnerName?: string;
   preferredChampion?: RoomSeat;
+  teamMode?: boolean;
 }): FinalizeMatchStandingsResult {
   const {
     seats,
@@ -530,7 +686,80 @@ export function finalizeMatchStandings(params: {
     existingWinnerUid = '',
     existingWinnerName = '',
     preferredChampion,
+    teamMode = false,
   } = params;
+
+  if (isEffectiveTeamMatch(seats, teamMode)) {
+    let winningTeam = getWinningTeam(seats, tokens, eliminatedColors, true);
+    if (!winningTeam && preferredChampion) {
+      winningTeam = getTeamForColor(preferredChampion.color);
+    }
+    if (!winningTeam) {
+      const teamScore = (team: TeamId): number => {
+        const teamSeats = seats.filter((s) => getTeamForColor(s.color) === team);
+        return teamSeats.reduce((acc, s) => {
+          const penalty = s.forfeited ? -10000 : isSeatEliminated(s, eliminatedColors) ? -5000 : 0;
+          return acc + penalty + (scores?.[s.color] ?? 0) * 10 + computeSeatProgressScore(tokens, s.color);
+        }, 0);
+      };
+      winningTeam = teamScore('A') >= teamScore('B') ? 'A' : 'B';
+    }
+
+    const sortWithinTeam = (list: RoomSeat[]) =>
+      [...list].sort((a, b) => {
+        const aDone = isColorFinished(tokens, a.color) ? 0 : 1;
+        const bDone = isColorFinished(tokens, b.color) ? 0 : 1;
+        if (aDone !== bDone) return aDone - bDone;
+        if (preferredChampion) {
+          const aPref = a.uid === preferredChampion.uid && a.color === preferredChampion.color ? 0 : 1;
+          const bPref = b.uid === preferredChampion.uid && b.color === preferredChampion.color ? 0 : 1;
+          if (aPref !== bPref) return aPref - bPref;
+        }
+        const aRank = typeof a.finishRank === 'number' ? a.finishRank : 99;
+        const bRank = typeof b.finishRank === 'number' ? b.finishRank : 99;
+        if (aRank !== bRank) return aRank - bRank;
+        return computeSeatProgressScore(tokens, b.color) - computeSeatProgressScore(tokens, a.color);
+      });
+
+    const winners = sortWithinTeam(seats.filter((s) => getTeamForColor(s.color) === winningTeam));
+    const losers = sortWithinTeam(seats.filter((s) => getTeamForColor(s.color) !== winningTeam));
+    const orderedAll = [...winners, ...losers];
+
+    const rankMap = new Map<string, number>();
+    orderedAll.forEach((s, idx) => {
+      rankMap.set(`${s.uid}:${s.color}`, idx + 1);
+    });
+
+    const finalSeats = seats.map((s) => {
+      const assigned = rankMap.get(`${s.uid}:${s.color}`) ?? 4;
+      const finishedViaAutoPlay =
+        !s.isBot && Boolean(s.completedWithAutoPlay || s.autoPlay || s.away || s.forfeited);
+      return {
+        ...s,
+        finishRank: assigned,
+        completedWithAutoPlay: finishedViaAutoPlay,
+        away: false,
+        autoPlay: false,
+        dryRolls: 0,
+        timedOutCurrentTurn: false,
+      };
+    });
+
+    const champion = winners[0] || finalSeats[0];
+    const partner = winners[1];
+    const teamDisplayName = partner
+      ? `${getTeamLabel(winningTeam)} (${champion.name} & ${partner.name})`
+      : `${getTeamLabel(winningTeam)} (${champion?.name || 'Winners'})`;
+
+    return {
+      finalSeats,
+      seatsChanged: true,
+      winnerColor: champion?.color || existingWinnerColor || '',
+      winnerUid: champion?.uid || existingWinnerUid || '',
+      winnerName: teamDisplayName,
+      winningTeam,
+    };
+  }
 
   let nextRank =
     seats.reduce(
@@ -656,12 +885,15 @@ export interface MultiFinishResolution {
   winnerColor: string;
   winnerUid: string;
   winnerName: string;
+  winningTeam?: TeamId;
   actionText: string;
 }
 
 /**
  * Resolves multi-player podium finishes so the match continues until all real (non-bot)
  * contending players complete/exit/are eliminated (or only 1 contending seat remains on the board).
+ * In 2v2 Team Up, partners finish together: once one teammate finishes all 4 pins, they assist
+ * their partner on subsequent turns until BOTH teammates reach Home!
  */
 export function resolveSeatFinishState(params: {
   seats: RoomSeat[];
@@ -677,6 +909,8 @@ export function resolveSeatFinishState(params: {
   actorUsedAutoPlay?: boolean;
   eliminatedColors?: Partial<Record<PlayerColor, boolean>>;
   scores?: Partial<Record<PlayerColor, number>>;
+  teamMode?: boolean;
+  movedColor?: PlayerColor;
 }): MultiFinishResolution {
   const {
     seats,
@@ -692,10 +926,16 @@ export function resolveSeatFinishState(params: {
     actorUsedAutoPlay = false,
     eliminatedColors,
     scores,
+    teamMode = false,
+    movedColor,
   } = params;
 
+  const effectiveTeam = isEffectiveTeamMatch(seats, teamMode);
+  const targetColor = movedColor || actorSeat.color;
+  const targetSeat = seats.find((s) => s.color === targetColor) || actorSeat;
+
   const actorJustFinished =
-    typeof actorSeat.finishRank !== 'number' && isColorFinished(nextTokens, actorSeat.color);
+    typeof targetSeat.finishRank !== 'number' && isColorFinished(nextTokens, targetSeat.color);
 
   let nextRank =
     seats.reduce(
@@ -704,10 +944,10 @@ export function resolveSeatFinishState(params: {
     ) + 1;
 
   let actorFinishRank: number | null =
-    typeof actorSeat.finishRank === 'number' ? actorSeat.finishRank : null;
+    typeof targetSeat.finishRank === 'number' ? targetSeat.finishRank : null;
 
   let updatedSeats = seats.map((s) => {
-    if (actorJustFinished && s.uid === actorSeat.uid && s.color === actorSeat.color) {
+    if (actorJustFinished && s.uid === targetSeat.uid && s.color === targetSeat.color) {
       actorFinishRank = nextRank;
       nextRank += 1;
       const finishedViaAutoPlay =
@@ -725,11 +965,17 @@ export function resolveSeatFinishState(params: {
     return s;
   });
 
-  const matchCompleted = shouldMatchBeCompleted(updatedSeats, nextTokens, eliminatedColors);
+  const matchCompleted = shouldMatchBeCompleted(
+    updatedSeats,
+    nextTokens,
+    eliminatedColors,
+    effectiveTeam
+  );
 
   let winnerColor = existingWinnerColor;
   let winnerUid = existingWinnerUid;
   let winnerName = existingWinnerName || '';
+  let winningTeam: TeamId | undefined;
 
   if (matchCompleted) {
     const finalized = finalizeMatchStandings({
@@ -737,18 +983,20 @@ export function resolveSeatFinishState(params: {
       tokens: nextTokens,
       eliminatedColors,
       scores,
-      existingWinnerColor,
-      existingWinnerUid,
-      existingWinnerName,
+      existingWinnerColor: effectiveTeam ? '' : existingWinnerColor,
+      existingWinnerUid: effectiveTeam ? '' : existingWinnerUid,
+      existingWinnerName: effectiveTeam ? '' : existingWinnerName,
+      teamMode: effectiveTeam,
     });
     updatedSeats = finalized.finalSeats;
     winnerColor = finalized.winnerColor;
     winnerUid = finalized.winnerUid;
     winnerName = finalized.winnerName;
-  } else {
+    winningTeam = finalized.winningTeam;
+  } else if (!effectiveTeam) {
     const firstPlaceSeat =
       updatedSeats.find((s) => s.finishRank === 1) ||
-      (actorJustFinished && actorFinishRank === 1 ? actorSeat : undefined);
+      (actorJustFinished && actorFinishRank === 1 ? targetSeat : undefined);
     winnerColor = existingWinnerColor || firstPlaceSeat?.color || '';
     winnerUid = existingWinnerUid || firstPlaceSeat?.uid || '';
     winnerName = existingWinnerName || firstPlaceSeat?.name || '';
@@ -760,10 +1008,21 @@ export function resolveSeatFinishState(params: {
     ? turnIndex
     : bonusTurn && !actorJustFinished
       ? turnIndex
-      : findNextActiveTurnIndex(updatedSeats, nextTokens, turnIndex, eliminatedColors);
+      : findNextActiveTurnIndex(updatedSeats, nextTokens, turnIndex, eliminatedColors, effectiveTeam);
 
   let actionText = baseActionText;
-  if (actorJustFinished && actorFinishRank !== null) {
+  if (effectiveTeam) {
+    if (matchCompleted && winningTeam) {
+      actionText = `${getTeamLabel(winningTeam)} brought all team pins home and won together!`;
+    } else if (actorJustFinished) {
+      const partner = updatedSeats.find((s) => s.color === getPartnerColor(targetSeat.color));
+      actionText = partner
+        ? `${actorDisplayName} finished all 4 pins! Now assisting ${partner.name} to win together!`
+        : `${actorDisplayName} finished all 4 pins!`;
+    } else if (matchCompleted) {
+      actionText = `${baseActionText} Team match complete!`.trim();
+    }
+  } else if (actorJustFinished && actorFinishRank !== null) {
     const rankLabel = formatOrdinalRank(actorFinishRank);
     if (matchCompleted) {
       actionText =
@@ -789,6 +1048,7 @@ export function resolveSeatFinishState(params: {
     winnerColor,
     winnerUid,
     winnerName,
+    winningTeam,
     actionText,
   };
 }

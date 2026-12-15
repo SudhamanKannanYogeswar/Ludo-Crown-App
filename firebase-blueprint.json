@@ -56,6 +56,12 @@
         "adDate": { "type": "string", "maxLength": 16 },
         "freeTournamentTickets": { "type": "number" },
         "rerollTokens": { "type": "number", "description": "Pre-earned online re-roll tokens (0 to 3)." },
+        "crownPassSeasonId": { "type": "string", "maxLength": 32, "description": "Active 30-day Crown Pass season identifier." },
+        "crownPassXp": { "type": "number", "description": "Accumulated Crown Pass XP in current season (0 to 100000)." },
+        "crownPassClaimed": { "type": "array", "description": "Claimed tier/track keys like f_1, r_1 (max 64)." },
+        "crownPassRoyalUnlocked": { "type": "boolean", "description": "Whether the player unlocked the Royal Crown Track with Gems this season." },
+        "referredByCode": { "type": "string", "maxLength": 16, "description": "Immutable friend referral code redeemed once by this account." },
+        "claimedReferralMilestones": { "type": "array", "description": "Claimed referral milestone IDs (max 32)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -90,6 +96,7 @@
         "winnerUid": { "type": "string", "maxLength": 128 },
         "lastActionText": { "type": "string", "maxLength": 200 },
         "turnCount": { "type": "number" },
+        "teamMode": { "type": "boolean", "description": "Optional 2v2 Team Up mode flag (Red+Yellow vs Green+Blue)." },
         "noMercy": { "type": "object", "description": "Optional Ludo No Mercy mode configuration (variant, enabledPowers, chaseDurationMs)." },
         "noMercyState": { "type": "object", "description": "Optional Ludo No Mercy runtime board state (walls, mysteryTiles, heldPowers, defenses, scores, lives, luckySix, landmines, wormholes, trailGuards)." },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -182,6 +189,7 @@
         "maxPlayers": { "type": "number", "description": "Allowed seat count: 2, 3, or 4 players." },
         "seatsCount": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "teamMode": { "type": "boolean", "description": "Optional 2v2 Team Up mode flag for invited room." },
         "noMercy": { "type": "object", "description": "Optional Ludo No Mercy configuration for invited room." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -224,6 +232,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "role", "permissions", "displayLabel", "grantedByUid", "isProtectedRoot", "createdAt", "updatedAt"]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Unique shareable player referral code mapped to its owner UID (exact-get only, never listable).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 10, "pattern": "^[A-Z0-9]{6,10}$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "maxLength": 32 },
+        "ownerAvatarId": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ownerUid", "ownerName", "ownerAvatarId", "createdAt"]
+    },
+    "ReferralClaim": {
+      "title": "ReferralClaim",
+      "description": "One-time referral redemption record keyed by invitee UID to prevent duplicate redemptions and enable inviter reward claims.",
+      "type": "object",
+      "properties": {
+        "inviteeUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteeName": { "type": "string", "maxLength": 32 },
+        "inviteeAvatarId": { "type": "string", "maxLength": 32 },
+        "inviterUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referralCode": { "type": "string", "minLength": 6, "maxLength": 10, "pattern": "^[A-Z0-9]{6,10}$" },
+        "inviterRewardClaimed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteeUid", "inviteeName", "inviteeAvatarId", "inviterUid", "referralCode", "inviterRewardClaimed", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -233,7 +270,7 @@
     },
     "/userWallets/{userId}": {
       "schema": { "$ref": "#/entities/UserWallet" },
-      "description": "Strictly private user wallet, cosmetics inventory, and daily reward tracking."
+      "description": "Strictly private user wallet, cosmetics inventory, daily rewards, Crown Pass progress, and referral state."
     },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/Room" },
@@ -262,6 +299,14 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Protected super-user role assignments (bootstrap locked to verified super admin account)."
+    },
+    "/referralCodes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCode" },
+      "description": "Shareable player referral codes (exact-code lookup only)."
+    },
+    "/referralClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/ReferralClaim" },
+      "description": "Verified one-time referral redemptions keyed by invitee UID."
     }
   }
 }

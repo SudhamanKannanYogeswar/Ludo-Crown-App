@@ -20,7 +20,10 @@ import {
   chooseAiTokenMove,
   finalizeMatchStandings,
   findNextActiveTurnIndex,
+  getEffectiveControlColor,
   getMovableTokenIndices,
+  isEffectiveTeamMatch,
+  isSeatContending,
   isSeatFinished,
   resolveSeatFinishState,
   rollDiceWithPity,
@@ -98,10 +101,12 @@ import {
   deleteRoomInviteDoc,
   deleteUserAccountDocs,
   ensureUserDocs,
+  ensureUserReferralCode,
   ExpectedTurnState,
   fetchAllBlockingActiveRooms,
   fetchBlockingActiveRoom,
   fetchFreshRoomDoc,
+  fetchMyReferralClaims,
   fetchPublicLeaderboard,
   fetchPublicTournaments,
   findOrCreateQuickMatch,
@@ -114,6 +119,8 @@ import {
   leaveWaitingRoom,
   listAdminRoles,
   listOpenPublicRooms,
+  markReferralClaimRewarded,
+  redeemReferralCodeDoc,
   removeBotFromWaitingRoom,
   removeFriendshipDoc,
   resolvePlayerPresence,
@@ -125,6 +132,7 @@ import {
   sendRoomMessage,
   setWaitingRoomSeatBonusPower,
   startMultiplayerRoom,
+  switchWaitingRoomSeatColor,
   subscribeFriendProfiles,
   subscribeFriendships,
   subscribeIncomingRoomInvites,
@@ -146,11 +154,28 @@ import {
   updateWaitingRoomNoMercy,
   updateWalletAdReward,
   updateWalletAdminSnapshot,
+  updateWalletCrownPassAndReferral,
   updateWalletEconomy,
   updateWalletRewardsAndChallenges,
   upsertAdminRole,
   verifyRoomExistsOnServer,
 } from '../services/firestoreService';
+import {
+  computeCrownPassTier,
+  computeMatchCrownXp,
+  CROWN_PASS_AD_BOOST_DAILY_CAP,
+  CROWN_PASS_AD_BOOST_XP,
+  CROWN_PASS_DAILY_CHALLENGE_XP,
+  CROWN_PASS_DAILY_STREAK_XP,
+  CROWN_PASS_ROYAL_UNLOCK_GEMS,
+  CROWN_PASS_TIERS,
+  CrownPassSeasonInfo,
+  getCrownPassClaimKey,
+  getCurrentCrownPassSeason,
+  REFERRAL_INVITEE_REWARD,
+  REFERRAL_INVITER_REWARD,
+  REFERRAL_MILESTONES,
+} from '../data/crownPassCatalog';
 import {
   AVATAR_FRAMES,
   BACKDROP_THEMES,
@@ -184,6 +209,7 @@ import {
   NoMercyRoomState,
   PlayerColor,
   PlayerProfile,
+  ReferralClaimDoc,
   RoomDoc,
   RoomInviteDoc,
   RoomSeat,
@@ -206,6 +232,7 @@ export interface OfflineMatchConfig {
   mode: GameMode;
   playerCount: 2 | 3 | 4;
   difficulty: AiDifficulty;
+  teamMode?: boolean;
   noMercy?: NoMercyConfig;
   bonusPowerId?: NoMercyPowerId;
   passAndPlay?: {
@@ -356,12 +383,14 @@ interface AppContextValue {
     maxPlayers: 2 | 3 | 4;
     entryStake: number;
     noMercy?: NoMercyConfig;
+    teamMode?: boolean;
   }) => Promise<void>;
   createPrivateRoom: (opts: {
     mode: GameMode;
     maxPlayers: 2 | 3 | 4;
     entryStake: number;
     noMercy?: NoMercyConfig;
+    teamMode?: boolean;
   }) => Promise<void>;
   joinRoom: (code: string) => Promise<void>;
   rejoinActiveRoom: (roomId: string) => Promise<void>;
@@ -369,6 +398,7 @@ interface AppContextValue {
   hostStartRoom: (fillBots: boolean) => Promise<void>;
   addWaitingRoomBot: (preferredColor?: PlayerColor) => Promise<void>;
   removeWaitingRoomBot: (botUid: string) => Promise<void>;
+  switchWaitingRoomTeam: (targetColor: PlayerColor) => Promise<boolean>;
   updateWaitingRoomNoMercyConfig: (cfg: NoMercyConfig) => Promise<void>;
   submitMultiplayerTurn: (payload: {
     seats?: RoomSeat[];
@@ -465,6 +495,28 @@ interface AppContextValue {
     displayLabel: string;
   }) => Promise<void>;
   superUserRevokeAccess: (targetUid: string) => Promise<void>;
+  // 30-Day Crown Pass
+  crownPassSeason: CrownPassSeasonInfo;
+  crownPassXp: number;
+  crownPassTier: number;
+  crownPassClaimed: string[];
+  crownPassRoyalUnlocked: boolean;
+  crownPassClaimableCount: number;
+  crownPassAdBoostsRemainingToday: number;
+  claimCrownPassTier: (tier: number, track: 'free' | 'royal') => Promise<boolean>;
+  claimAllCrownPassRewards: () => Promise<number>;
+  unlockRoyalCrownPass: () => Promise<boolean>;
+  claimCrownPassAdBoost: () => void;
+  // Invite & Earn Referral Program
+  myReferralCode: string;
+  referralClaims: ReferralClaimDoc[];
+  referralClaimableCount: number;
+  pendingReferralCode: string | null;
+  clearPendingReferralCode: () => void;
+  refreshReferralClaims: () => Promise<void>;
+  redeemFriendReferralCode: (codeRaw: string) => Promise<{ ok: boolean; message: string }>;
+  claimInviterReferralReward: (claimId: string) => Promise<boolean>;
+  claimReferralMilestone: (milestoneId: string) => Promise<boolean>;
   // Toasts
   toast: ToastMessage | null;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
@@ -613,6 +665,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     loadNoMercyDailyState(null)
   );
   const [pendingStoreRatingPrompt, setPendingStoreRatingPrompt] = useState(false);
+
+  // 30-Day Crown Pass & Invite-and-Earn Referral State
+  const crownPassSeason = useMemo(() => getCurrentCrownPassSeason(), []);
+  const [myReferralCode, setMyReferralCode] = useState<string>('');
+  const [referralClaims, setReferralClaims] = useState<ReferralClaimDoc[]>([]);
+  const [pendingReferralCode, setPendingReferralCode] = useState<string | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('ludo_crown_pending_ref_code');
+      return saved && /^[A-Z0-9]{6,10}$/.test(saved) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
 
   const [networkOnline, setNetworkOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -2047,7 +2112,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         const currentSeat = room.seats[room.turnIndex] || room.seats[0];
         if (!currentSeat) return;
-        const currentAlreadyFinished = isSeatFinished(currentSeat, room.tokens);
 
         bgAutoPlayBusyRef.current.add(room.id);
 
@@ -2058,6 +2122,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const isNoMercy = Boolean(room.noMercy?.enabled && room.noMercyState);
           const nmState = room.noMercyState;
           const eliminatedNow = isNoMercy ? nmState?.eliminated : undefined;
+          const isTeamMode = isEffectiveTeamMatch(room.seats, room.teamMode);
+          const controlColor = getEffectiveControlColor(
+            room.tokens,
+            room.seats,
+            currentSeat.color,
+            isTeamMode,
+            eliminatedNow
+          );
+          const currentNotContending = !isSeatContending(
+            currentSeat,
+            room.tokens,
+            eliminatedNow,
+            room.seats,
+            isTeamMode
+          );
 
           const finalizeBackgroundRoom = async (
             seatsArg: RoomSeat[],
@@ -2071,9 +2150,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               tokens: tokensArg,
               eliminatedColors: isNoMercy ? nmArg?.eliminated : undefined,
               scores: isNoMercy ? nmArg?.scores : undefined,
-              existingWinnerColor: preservedWinnerColor,
-              existingWinnerUid: preservedWinnerUid,
+              existingWinnerColor: isTeamMode ? '' : preservedWinnerColor,
+              existingWinnerUid: isTeamMode ? '' : preservedWinnerUid,
               preferredChampion,
+              teamMode: isTeamMode,
             });
             await updateMultiplayerTurn(room.id, {
               seats: finalized.finalSeats,
@@ -2093,7 +2173,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           };
 
           // Fallback guard: if match already has <= 1 contending seat or 0 contending humans, finalize immediately
-          if (shouldMatchBeCompleted(room.seats, room.tokens, eliminatedNow)) {
+          if (shouldMatchBeCompleted(room.seats, room.tokens, eliminatedNow, isTeamMode)) {
             await finalizeBackgroundRoom(
               room.seats,
               room.tokens,
@@ -2105,10 +2185,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
           const pickNextIndex = (seatsArg: RoomSeat[], tokensArg: TokenPositions, stateArg?: NoMercyRoomState) =>
             isNoMercy
-              ? findNextNoMercyTurnIndex(seatsArg, tokensArg, stateArg || nmState, room.turnIndex)
-              : findNextActiveTurnIndex(seatsArg, tokensArg, room.turnIndex);
+              ? findNextNoMercyTurnIndex(seatsArg, tokensArg, stateArg || nmState, room.turnIndex, isTeamMode)
+              : findNextActiveTurnIndex(seatsArg, tokensArg, room.turnIndex, eliminatedNow, isTeamMode);
 
-          if (currentAlreadyFinished || (isNoMercy && nmState?.eliminated?.[currentSeat.color])) {
+          if (currentNotContending || (isNoMercy && nmState?.eliminated?.[currentSeat.color])) {
             const nextIdx = pickNextIndex(room.seats, room.tokens);
             await updateMultiplayerTurn(room.id, {
               tokens: room.tokens,
@@ -2135,7 +2215,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const buildAutoSeatPatch = (enteringMovePhase: boolean): { seats: RoomSeat[]; changed: boolean } => {
             let changed = false;
             const mapped = room.seats.map((s) => {
-              if (s.isBot || s.uid !== currentSeat.uid || isSeatFinished(s, room.tokens)) return s;
+              if (
+                s.isBot ||
+                s.uid !== currentSeat.uid ||
+                (!isTeamMode && isSeatFinished(s, room.tokens))
+              ) {
+                return s;
+              }
               if (isGraceMoveTimeout) {
                 if (s.timedOutCurrentTurn) {
                   changed = true;
@@ -2179,14 +2265,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 rollSeatRes.seats,
                 workingTokens,
                 workingNm,
-                room.turnCount
+                room.turnCount,
+                Date.now(),
+                isTeamMode
               );
               if (storm.triggered) {
                 workingTokens = storm.nextTokens;
                 workingNm = storm.nextNoMercy;
                 if (
                   storm.survivorWinner ||
-                  shouldMatchBeCompleted(rollSeatRes.seats, workingTokens, workingNm.eliminated)
+                  shouldMatchBeCompleted(rollSeatRes.seats, workingTokens, workingNm.eliminated, isTeamMode)
                 ) {
                   await finalizeBackgroundRoom(
                     rollSeatRes.seats,
@@ -2233,7 +2321,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 rollSeatRes.seats,
                 workingNm,
                 currentSeat.color,
-                room.noMercy
+                room.noMercy,
+                isTeamMode,
+                controlColor
               );
               if (botPower) {
                 const powerRes = activateNoMercyPower({
@@ -2243,6 +2333,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                   noMercyState: workingNm,
                   actorColor: currentSeat.color,
                   actorName: actorLabel,
+                  teamMode: isTeamMode,
+                  ownColor: controlColor,
                   ...botPower,
                 });
                 if (powerRes.applied) {
@@ -2251,7 +2343,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                     shouldMatchBeCompleted(
                       rollSeatRes.seats,
                       powerRes.nextTokens,
-                      powerRes.nextNoMercy.eliminated
+                      powerRes.nextNoMercy.eliminated,
+                      isTeamMode
                     )
                   ) {
                     await finalizeBackgroundRoom(
@@ -2287,14 +2380,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
             const hasLuckySixBg = Boolean(isNoMercy && workingNm?.luckySix?.[currentSeat.color]);
             if (workingNm) {
-              expireStaleTrailGuardsForColor(workingNm, currentSeat.color);
+              expireStaleTrailGuardsForColor(workingNm, controlColor);
               if (hasLuckySixBg && workingNm.luckySix) {
                 workingNm.luckySix[currentSeat.color] = false;
               }
             }
             const rolled = hasLuckySixBg
               ? 6
-              : rollDiceWithPity(workingTokens, currentSeat.color, currentSeat.dryRolls || 0);
+              : rollDiceWithPity(workingTokens, controlColor, currentSeat.dryRolls || 0);
             const nextSixes =
               rolled === 6
                 ? hasLuckySixBg
@@ -2308,7 +2401,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               const dryReset = updateSeatDryRolls(rollSeatRes.seats, currentSeat, 0);
               if (workingNm) {
                 workingNm.nitroBonus[currentSeat.color] = 0;
-                decrementTrailGuardsOnDryRoll(workingNm, currentSeat.color);
+                decrementTrailGuardsOnDryRoll(workingNm, controlColor);
                 decrementWallsOnTurnEnd(workingNm);
               }
               const nextIdx = pickNextIndex(dryReset.seats, workingTokens, workingNm);
@@ -2333,13 +2426,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             const legal = isNoMercy && workingNm
               ? getNoMercyMovableTokenIndices(
                   workingTokens,
-                  currentSeat.color,
+                  controlColor,
                   effectiveSteps,
                   workingNm.walls,
                   rolled,
-                  workingNm.trailGuards || []
+                  workingNm.trailGuards || [],
+                  isTeamMode
                 )
-              : getMovableTokenIndices(workingTokens, currentSeat.color, rolled);
+              : getMovableTokenIndices(workingTokens, controlColor, rolled);
             if (legal.length === 0) {
               const dryInc = updateSeatDryRolls(
                 rollSeatRes.seats,
@@ -2348,11 +2442,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               );
               if (workingNm) {
                 workingNm.nitroBonus[currentSeat.color] = 0;
-                decrementTrailGuardsOnDryRoll(workingNm, currentSeat.color);
+                decrementTrailGuardsOnDryRoll(workingNm, controlColor);
                 decrementWallsOnTurnEnd(workingNm);
               }
               const nextIdx = pickNextIndex(dryInc.seats, workingTokens, workingNm);
-              if (nextIdx === room.turnIndex || shouldMatchBeCompleted(dryInc.seats, workingTokens, workingNm?.eliminated)) {
+              if (nextIdx === room.turnIndex || shouldMatchBeCompleted(dryInc.seats, workingTokens, workingNm?.eliminated, isTeamMode)) {
                 await finalizeBackgroundRoom(
                   dryInc.seats,
                   workingTokens,
@@ -2404,21 +2498,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               isNoMercy && nmState
                 ? getNoMercyMovableTokenIndices(
                     room.tokens,
-                    currentSeat.color,
+                    controlColor,
                     effectiveSteps,
                     nmState.walls,
                     room.diceValue,
-                    nmState.trailGuards || []
+                    nmState.trailGuards || [],
+                    isTeamMode
                   )
-                : getMovableTokenIndices(room.tokens, currentSeat.color, room.diceValue);
+                : getMovableTokenIndices(room.tokens, controlColor, room.diceValue);
             let chosen =
               legalNow.length > 0
                 ? chooseAiTokenMove(
                     room.tokens,
-                    currentSeat.color,
+                    controlColor,
                     isNoMercy ? effectiveSteps : room.diceValue,
                     activeColors,
-                    'tactical'
+                    'tactical',
+                    isTeamMode
                   )
                 : -1;
             if (legalNow.length > 0 && !legalNow.includes(chosen)) {
@@ -2428,7 +2524,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               const nextNm = nmState ? cloneNoMercyState(nmState) : undefined;
               if (nextNm) {
                 nextNm.nitroBonus[currentSeat.color] = 0;
-                decrementTrailGuardsOnDryRoll(nextNm, currentSeat.color);
+                decrementTrailGuardsOnDryRoll(nextNm, controlColor);
                 decrementWallsOnTurnEnd(nextNm);
               }
               const nextIdx = pickNextIndex(moveSeatRes.seats, room.tokens, nextNm);
@@ -2461,6 +2557,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 tokenIndex: chosen,
                 effectiveSteps,
                 diceRolled: room.diceValue,
+                teamMode: isTeamMode,
+                movedColor: controlColor,
               });
 
               if (nmOutcome.survivorWinner) {
@@ -2487,6 +2585,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 actorUsedAutoPlay: !currentSeat.isBot && shouldEnablePersistentAuto,
                 eliminatedColors: nmOutcome.nextNoMercy.eliminated,
                 scores: nmOutcome.nextNoMercy.scores,
+                teamMode: isTeamMode,
+                movedColor: controlColor,
               });
               if (!nmOutcome.earnedBonusTurn && !resolved.matchCompleted) {
                 decrementWallsOnTurnEnd(nmOutcome.nextNoMercy);
@@ -2499,7 +2599,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               const nextTurnIdx =
                 nmOutcome.earnedBonusTurn && !resolved.actorJustFinished && !resolved.matchCompleted
                   ? room.turnIndex
-                  : findNextNoMercyTurnIndex(resolved.updatedSeats, nmOutcome.nextTokens, nmOutcome.nextNoMercy, room.turnIndex);
+                  : findNextNoMercyTurnIndex(resolved.updatedSeats, nmOutcome.nextTokens, nmOutcome.nextNoMercy, room.turnIndex, isTeamMode);
 
               await updateMultiplayerTurn(room.id, {
                 ...(moveSeatRes.changed || resolved.seatsChanged ? { seats: resolved.updatedSeats } : {}),
@@ -2524,11 +2624,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
             const outcome = applyTokenMove(
               room.tokens,
-              currentSeat.color,
+              controlColor,
               chosen,
               room.diceValue,
               actorLabel,
-              activeColors
+              activeColors,
+              isTeamMode
             );
 
             const resolved = resolveSeatFinishState({
@@ -2542,6 +2643,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               existingWinnerColor: preservedWinnerColor,
               existingWinnerUid: preservedWinnerUid,
               actorUsedAutoPlay: !currentSeat.isBot && shouldEnablePersistentAuto,
+              teamMode: isTeamMode,
+              movedColor: controlColor,
             });
 
             const shouldPatchSeats = moveSeatRes.changed || resolved.seatsChanged;
@@ -3097,6 +3200,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    const isCurrentCpSeason = wallet.crownPassSeasonId === crownPassSeason.seasonId;
+    const nextCpXp = Math.min(
+      100000,
+      (isCurrentCpSeason ? wallet.crownPassXp ?? 0 : 0) + CROWN_PASS_DAILY_STREAK_XP
+    );
+    const nextCpClaimed = isCurrentCpSeason && Array.isArray(wallet.crownPassClaimed) ? wallet.crownPassClaimed : [];
+    const nextCpRoyal = isCurrentCpSeason ? Boolean(wallet.crownPassRoyalUnlocked) : false;
+
     const nextWallet: UserWallet = {
       ...wallet,
       coins: wallet.coins + reward.coins,
@@ -3104,6 +3215,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       dailyStreak: nextStreak,
       lastDailyClaimDate: today,
       unlockedCosmetics,
+      crownPassSeasonId: crownPassSeason.seasonId,
+      crownPassXp: nextCpXp,
+      crownPassClaimed: nextCpClaimed,
+      crownPassRoyalUnlocked: nextCpRoyal,
     };
     setWallet(nextWallet);
     tabletopAudio.playCoinReward();
@@ -3116,6 +3231,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         dailyChallengesDate: nextWallet.dailyChallengesDate,
         challengeProgress: nextWallet.challengeProgress,
         claimedChallenges: nextWallet.claimedChallenges,
+        crownPassSeasonId: nextWallet.crownPassSeasonId,
+        crownPassXp: nextWallet.crownPassXp,
+        crownPassClaimed: nextWallet.crownPassClaimed,
+        crownPassRoyalUnlocked: nextWallet.crownPassRoyalUnlocked,
         ...(unlockedCosmetics !== wallet.unlockedCosmetics ? { unlockedCosmetics } : {}),
       });
     }
@@ -3126,12 +3245,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     showToast(
       extraNote
-        ? `Day 7 Grand Reward! +${reward.coins} Coins, +${reward.gems} Gems${extraNote}`
-        : `Day ${nextStreak} reward claimed: ${reward.label}!`,
+        ? `Day 7 Grand Reward! +${reward.coins} Coins, +${reward.gems} Gems, +${CROWN_PASS_DAILY_STREAK_XP} Crown XP${extraNote}`
+        : `Day ${nextStreak} reward claimed: ${reward.label} (+${CROWN_PASS_DAILY_STREAK_XP} Crown XP)!`,
       'success'
     );
     return true;
-  }, [wallet, user, showToast]);
+  }, [wallet, user, crownPassSeason.seasonId, showToast]);
 
   const claimDailyChallenge = useCallback(
     async (challengeId: string): Promise<boolean> => {
@@ -3142,11 +3261,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         showToast('Keep playing to finish this challenge first.', 'info');
         return false;
       }
+      const isCurrentCpSeason = wallet.crownPassSeasonId === crownPassSeason.seasonId;
+      const nextCpXp = Math.min(
+        100000,
+        (isCurrentCpSeason ? wallet.crownPassXp ?? 0 : 0) + CROWN_PASS_DAILY_CHALLENGE_XP
+      );
+      const nextCpClaimed = isCurrentCpSeason && Array.isArray(wallet.crownPassClaimed) ? wallet.crownPassClaimed : [];
+      const nextCpRoyal = isCurrentCpSeason ? Boolean(wallet.crownPassRoyalUnlocked) : false;
+
       const nextWallet: UserWallet = {
         ...wallet,
         coins: wallet.coins + def.rewardCoins,
         gems: wallet.gems + def.rewardGems,
         claimedChallenges: [...wallet.claimedChallenges, challengeId],
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp: nextCpXp,
+        crownPassClaimed: nextCpClaimed,
+        crownPassRoyalUnlocked: nextCpRoyal,
       };
       setWallet(nextWallet);
       tabletopAudio.playCoinReward();
@@ -3159,12 +3290,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           dailyChallengesDate: nextWallet.dailyChallengesDate,
           challengeProgress: nextWallet.challengeProgress,
           claimedChallenges: nextWallet.claimedChallenges,
+          crownPassSeasonId: nextWallet.crownPassSeasonId,
+          crownPassXp: nextWallet.crownPassXp,
+          crownPassClaimed: nextWallet.crownPassClaimed,
+          crownPassRoyalUnlocked: nextWallet.crownPassRoyalUnlocked,
         });
       }
-      showToast(`Claimed ${def.rewardCoins} Coins & ${def.rewardGems} Gems!`, 'success');
+      showToast(
+        `Claimed ${def.rewardCoins} Coins, ${def.rewardGems} Gems & +${CROWN_PASS_DAILY_CHALLENGE_XP} Crown XP!`,
+        'success'
+      );
       return true;
     },
-    [wallet, user, showToast]
+    [wallet, user, crownPassSeason.seasonId, showToast]
   );
 
   useEffect(() => {
@@ -3360,6 +3498,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? wallet.challengeProgress
           : { rollSixes: 0, captures: 0, matchesPlayed: 0, matchesWon: 0 };
 
+      const matchCrownXp = computeMatchCrownXp(summary);
+      const isCurrentCpSeason = wallet.crownPassSeasonId === crownPassSeason.seasonId;
+      const nextCpXp = Math.min(100000, (isCurrentCpSeason ? wallet.crownPassXp ?? 0 : 0) + matchCrownXp);
+      const nextCpClaimed = isCurrentCpSeason && Array.isArray(wallet.crownPassClaimed) ? wallet.crownPassClaimed : [];
+      const nextCpRoyal = isCurrentCpSeason ? Boolean(wallet.crownPassRoyalUnlocked) : false;
+
       const nextWallet: UserWallet = {
         ...wallet,
         coins: wallet.coins + summary.coinsEarned,
@@ -3369,6 +3513,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           matchesPlayed: baseProgress.matchesPlayed + 1,
           matchesWon: baseProgress.matchesWon + (summary.won ? 1 : 0),
         },
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp: nextCpXp,
+        crownPassClaimed: nextCpClaimed,
+        crownPassRoyalUnlocked: nextCpRoyal,
       };
       setWallet(nextWallet);
       setMatchesSinceLastInterstitial((c) => c + 1);
@@ -3402,6 +3550,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         captures: summary.capturesByPlayer,
         sixes: summary.sixesByPlayer,
         coins_earned: summary.coinsEarned,
+        crown_xp_earned: matchCrownXp,
         is_tournament: Boolean(summary.isTournament),
         auto_play: false,
       });
@@ -3416,6 +3565,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           dailyChallengesDate: nextWallet.dailyChallengesDate,
           challengeProgress: nextWallet.challengeProgress,
           claimedChallenges: nextWallet.claimedChallenges,
+          crownPassSeasonId: nextWallet.crownPassSeasonId,
+          crownPassXp: nextWallet.crownPassXp,
+          crownPassClaimed: nextWallet.crownPassClaimed,
+          crownPassRoyalUnlocked: nextWallet.crownPassRoyalUnlocked,
         });
         if (summary.isTournament && summary.tournamentId && summary.tournamentRound === 'final' && summary.won) {
           await completeTournamentDoc(summary.tournamentId, {
@@ -3425,7 +3578,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [profile, wallet, user, showToast]
+    [profile, wallet, user, crownPassSeason.seasonId, showToast]
   );
 
   // =========================================================================
@@ -3646,6 +3799,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       maxPlayers: 2 | 3 | 4;
       entryStake: number;
       noMercy?: NoMercyConfig;
+      teamMode?: boolean;
     }) => {
       if (!user) {
         showToast('Sign in with Google to join real-time multiplayer tables.', 'info');
@@ -3666,11 +3820,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setOfflineMatch(null);
         setActiveRoomId(code);
         setActiveTab('play');
-        showToast(`Connected to table ${code}.`, 'success');
+        showToast(
+          opts.teamMode ? `Connected to 2v2 Team table ${code}.` : `Connected to table ${code}.`,
+          'success'
+        );
       };
       matchEntryLockRef.current = true;
       try {
-        if (await guardSingleActiveMatch(`Start ${opts.maxPlayers}P Online Match`, run)) {
+        const label = opts.teamMode
+          ? 'Start 2v2 Team Up Online Match'
+          : `Start ${opts.maxPlayers}P Online Match`;
+        if (await guardSingleActiveMatch(label, run)) {
           return;
         }
         await run();
@@ -3698,6 +3858,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       maxPlayers: 2 | 3 | 4;
       entryStake: number;
       noMercy?: NoMercyConfig;
+      teamMode?: boolean;
     }) => {
       if (!user) {
         showToast('Sign in with Google to host a private table for friends.', 'info');
@@ -3719,11 +3880,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setOfflineMatch(null);
         setActiveRoomId(code);
         setActiveTab('play');
-        showToast(`Private table ${code} created. Share the code with friends!`, 'success');
+        showToast(
+          opts.teamMode
+            ? `2v2 Team table ${code} created. Invite your partner!`
+            : `Private table ${code} created. Share the code with friends!`,
+          'success'
+        );
       };
       matchEntryLockRef.current = true;
       try {
-        if (await guardSingleActiveMatch('Create Private Room', run)) {
+        if (await guardSingleActiveMatch(opts.teamMode ? 'Create 2v2 Team Room' : 'Create Private Room', run)) {
           return;
         }
         await run();
@@ -3805,16 +3971,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Capture incoming WhatsApp / native deep links (/join/ROOMCODE or ludocrown://join/ROOMCODE)
+  const clearPendingReferralCode = useCallback(() => {
+    setPendingReferralCode(null);
+    try {
+      sessionStorage.removeItem('ludo_crown_pending_ref_code');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Capture incoming WhatsApp / native deep links (/join/ROOMCODE or ?ref=REFERRALCODE)
   useEffect(() => {
-    return listenForIncomingDeepLinks((code) => {
-      setPendingDeepLinkRoomCode(code);
-      try {
-        sessionStorage.setItem('ludo_crown_pending_join_code', code);
-      } catch {
-        // ignore
+    return listenForIncomingDeepLinks(
+      (code) => {
+        setPendingDeepLinkRoomCode(code);
+        try {
+          sessionStorage.setItem('ludo_crown_pending_join_code', code);
+        } catch {
+          // ignore
+        }
+      },
+      (refCode) => {
+        setPendingReferralCode(refCode);
+        try {
+          sessionStorage.setItem('ludo_crown_pending_ref_code', refCode);
+        } catch {
+          // ignore
+        }
       }
-    });
+    );
   }, []);
 
   // Auto-join pending deep-link table once auth is ready (or prompt sign-in if guest)
@@ -4064,6 +4249,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         showToast(formatFirestoreActionError(err, 'Could not remove bot seat right now.'), 'error');
       }
+    },
+    [activeRoom, user, showToast]
+  );
+
+  const switchWaitingRoomTeam = useCallback(
+    async (targetColor: PlayerColor): Promise<boolean> => {
+      const currentRoom = activeRoomRef.current || activeRoom;
+      if (!currentRoom || !user || currentRoom.status !== 'waiting') {
+        return false;
+      }
+      const res = await switchWaitingRoomSeatColor(currentRoom, user.uid, targetColor);
+      if (!res.ok) {
+        if (res.message) showToast(res.message, 'info');
+        return false;
+      }
+      const teamName = targetColor === 'red' || targetColor === 'yellow' ? 'Team Gold' : 'Team Blue';
+      showToast(`Switched to ${teamName} (${targetColor.toUpperCase()}).`, 'success');
+      return true;
     },
     [activeRoom, user, showToast]
   );
@@ -4402,6 +4605,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               maxPlayers: finishedRoom.maxPlayers,
               entryStake: finishedRoom.entryStake,
               noMercy: finishedRoom.noMercy,
+              teamMode: Boolean(finishedRoom.teamMode),
             });
             replacePinnedActiveRoomId(user.uid, code);
             setOfflineMatch(null);
@@ -4417,6 +4621,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             maxPlayers: finishedRoom.maxPlayers,
             entryStake: finishedRoom.entryStake,
             noMercy: finishedRoom.noMercy,
+            teamMode: Boolean(finishedRoom.teamMode),
           });
           replacePinnedActiveRoomId(user.uid, code);
           const freshRoom: RoomDoc = {
@@ -4427,6 +4632,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             mode: finishedRoom.mode,
             maxPlayers: finishedRoom.maxPlayers,
             entryStake: finishedRoom.entryStake,
+            ...(finishedRoom.teamMode ? { teamMode: true } : {}),
             status: 'waiting',
             openPublic: false,
             playerUids: [effectiveProfile.uid],
@@ -4973,7 +5179,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       gemsDelta: number,
       ticketsDelta: number,
       rerollTokensDelta: number,
-      onComplete: () => void
+      onComplete: () => void,
+      crownPassXpDelta = 0
     ) => {
       const today = getTodayDateString();
       const currentRerollTokens = Math.max(0, Math.min(MAX_REROLL_TOKENS, wallet.rerollTokens ?? 0));
@@ -4982,6 +5189,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         Math.min(MAX_REROLL_TOKENS, currentRerollTokens + rerollTokensDelta)
       );
       const countToday = wallet.adDate === today ? wallet.adRewardedCountToday + 1 : 1;
+      const isCurrentCpSeason = wallet.crownPassSeasonId === crownPassSeason.seasonId;
+      const nextCpXp = Math.min(
+        100000,
+        (isCurrentCpSeason ? wallet.crownPassXp ?? 0 : 0) + crownPassXpDelta
+      );
+      const nextCpClaimed = isCurrentCpSeason && Array.isArray(wallet.crownPassClaimed) ? wallet.crownPassClaimed : [];
+      const nextCpRoyal = isCurrentCpSeason ? Boolean(wallet.crownPassRoyalUnlocked) : false;
+
       const nextWallet: UserWallet = {
         ...wallet,
         coins: wallet.coins + coinsDelta,
@@ -4990,6 +5205,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         rerollTokens: nextRerollTokens,
         adRewardedCountToday: Math.min(50, countToday),
         adDate: today,
+        ...(crownPassXpDelta > 0
+          ? {
+              crownPassSeasonId: crownPassSeason.seasonId,
+              crownPassXp: nextCpXp,
+              crownPassClaimed: nextCpClaimed,
+              crownPassRoyalUnlocked: nextCpRoyal,
+            }
+          : {}),
       };
       setWallet(nextWallet);
       tabletopAudio.playCoinReward();
@@ -5001,11 +5224,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           adDate: nextWallet.adDate,
           freeTournamentTickets: nextWallet.freeTournamentTickets,
           rerollTokens: nextRerollTokens,
+          ...(crownPassXpDelta > 0
+            ? {
+                crownPassSeasonId: nextWallet.crownPassSeasonId,
+                crownPassXp: nextWallet.crownPassXp,
+                crownPassClaimed: nextWallet.crownPassClaimed,
+                crownPassRoyalUnlocked: nextWallet.crownPassRoyalUnlocked,
+              }
+            : {}),
         }).catch(() => {});
       }
       onComplete();
     },
-    [wallet, user]
+    [wallet, user, crownPassSeason.seasonId]
   );
 
   const consumeRerollToken = useCallback((): boolean => {
@@ -5056,6 +5287,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const bonusGems = placementId === 'bonus_gems' ? 5 : 0;
       const bonusTickets = placementId === 'free_tournament_ticket' ? 1 : 0;
       const bonusRerollTokens = placementId === 'reroll_token' ? 1 : 0;
+      const bonusCrownXp = placementId === 'crown_pass_xp_boost' ? CROWN_PASS_AD_BOOST_XP : 0;
 
       // If running inside Capacitor or Android WebView wrapper with native AdMob SDK
       if (hasNativeAndroidAdBridge()) {
@@ -5071,13 +5303,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 gems: bonusGems,
                 tickets: bonusTickets,
                 reroll_tokens: bonusRerollTokens,
+                crown_xp: bonusCrownXp,
               });
               creditAdQuotaAndGrant(
                 bonusCoins,
                 bonusGems,
                 bonusTickets,
                 bonusRerollTokens,
-                onRewardEarned
+                onRewardEarned,
+                bonusCrownXp
               );
             } else if (res?.error) {
               showToast('No video ad ready right now. Please try again shortly.', 'info');
@@ -5105,19 +5339,512 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             gems: bonusGems,
             tickets: bonusTickets,
             reroll_tokens: bonusRerollTokens,
+            crown_xp: bonusCrownXp,
           });
           creditAdQuotaAndGrant(
             bonusCoins,
             bonusGems,
             bonusTickets,
             bonusRerollTokens,
-            onRewardEarned
+            onRewardEarned,
+            bonusCrownXp
           );
         },
         onDismiss: () => setAdModal(null),
       });
     },
     [wallet.adDate, wallet.adRewardedCountToday, wallet.rerollTokens, showToast, creditAdQuotaAndGrant]
+  );
+
+  // =========================================================================
+  // 30-DAY CROWN PASS STATE & ACTIONS
+  // =========================================================================
+
+  const isCurrentCrownSeason = wallet.crownPassSeasonId === crownPassSeason.seasonId;
+  const crownPassXp = isCurrentCrownSeason ? Math.max(0, wallet.crownPassXp ?? 0) : 0;
+  const crownPassClaimed = useMemo(
+    () => (isCurrentCrownSeason && Array.isArray(wallet.crownPassClaimed) ? wallet.crownPassClaimed : []),
+    [isCurrentCrownSeason, wallet.crownPassClaimed]
+  );
+  const crownPassRoyalUnlocked = isCurrentCrownSeason && Boolean(wallet.crownPassRoyalUnlocked);
+  const crownPassTier = useMemo(() => computeCrownPassTier(crownPassXp), [crownPassXp]);
+
+  const crownPassClaimableCount = useMemo(() => {
+    let count = 0;
+    for (const def of CROWN_PASS_TIERS) {
+      if (def.tier > crownPassTier) break;
+      if (!crownPassClaimed.includes(getCrownPassClaimKey(def.tier, 'free'))) count++;
+      if (crownPassRoyalUnlocked && !crownPassClaimed.includes(getCrownPassClaimKey(def.tier, 'royal'))) {
+        count++;
+      }
+    }
+    return count;
+  }, [crownPassTier, crownPassClaimed, crownPassRoyalUnlocked]);
+
+  const claimCrownPassTier = useCallback(
+    async (tier: number, track: 'free' | 'royal'): Promise<boolean> => {
+      const def = CROWN_PASS_TIERS.find((t) => t.tier === tier);
+      if (!def) return false;
+      if (tier > crownPassTier) {
+        showToast(`Reach Tier ${tier} to unlock this reward!`, 'info');
+        return false;
+      }
+      if (track === 'royal' && !crownPassRoyalUnlocked) {
+        showToast(`Unlock the Royal Crown Track (${CROWN_PASS_ROYAL_UNLOCK_GEMS} Gems) first!`, 'info');
+        return false;
+      }
+      const key = getCrownPassClaimKey(tier, track);
+      if (crownPassClaimed.includes(key)) return false;
+
+      const reward = track === 'royal' ? def.royal : def.free;
+      const nextClaimed = [...crownPassClaimed, key].slice(0, 64);
+      let nextCosmetics = wallet.unlockedCosmetics;
+      if (reward.cosmeticId && !nextCosmetics.includes(reward.cosmeticId)) {
+        nextCosmetics = [...nextCosmetics, reward.cosmeticId];
+      }
+      const nextTickets = Math.min(20, wallet.freeTournamentTickets + (reward.tickets ?? 0));
+      const nextRerolls = Math.min(MAX_REROLL_TOKENS, (wallet.rerollTokens ?? 0) + (reward.rerollTokens ?? 0));
+
+      const nextWallet: UserWallet = {
+        ...wallet,
+        coins: wallet.coins + (reward.coins ?? 0),
+        gems: wallet.gems + (reward.gems ?? 0),
+        unlockedCosmetics: nextCosmetics,
+        freeTournamentTickets: nextTickets,
+        rerollTokens: nextRerolls,
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp,
+        crownPassClaimed: nextClaimed,
+        crownPassRoyalUnlocked,
+      };
+      setWallet(nextWallet);
+      tabletopAudio.playCoinReward();
+
+      if (user) {
+        await updateWalletCrownPassAndReferral(user.uid, {
+          coins: nextWallet.coins,
+          gems: nextWallet.gems,
+          unlockedCosmetics: nextCosmetics,
+          freeTournamentTickets: nextTickets,
+          rerollTokens: nextRerolls,
+          crownPassSeasonId: crownPassSeason.seasonId,
+          crownPassXp,
+          crownPassClaimed: nextClaimed,
+          crownPassRoyalUnlocked,
+        }).catch(() => {});
+      }
+
+      trackAnalyticsEvent('crown_pass_tier_claim', {
+        season_id: crownPassSeason.seasonId,
+        tier,
+        track,
+      });
+      showToast(`Tier ${tier} ${track === 'royal' ? 'Royal' : 'Free'} Reward claimed: ${reward.label}!`, 'success');
+      return true;
+    },
+    [wallet, user, crownPassSeason.seasonId, crownPassTier, crownPassXp, crownPassClaimed, crownPassRoyalUnlocked, showToast]
+  );
+
+  const claimAllCrownPassRewards = useCallback(async (): Promise<number> => {
+    const claimedSet = new Set(crownPassClaimed);
+    let claimedCount = 0;
+    let totalCoins = 0;
+    let totalGems = 0;
+    let totalTickets = 0;
+    let totalRerolls = 0;
+    const newlyUnlockedCosmetics: string[] = [];
+
+    for (const def of CROWN_PASS_TIERS) {
+      if (def.tier > crownPassTier) break;
+      const tracks: ('free' | 'royal')[] = crownPassRoyalUnlocked ? ['free', 'royal'] : ['free'];
+      for (const track of tracks) {
+        const key = getCrownPassClaimKey(def.tier, track);
+        if (claimedSet.has(key)) continue;
+        claimedSet.add(key);
+        claimedCount++;
+        const reward = track === 'royal' ? def.royal : def.free;
+        totalCoins += reward.coins ?? 0;
+        totalGems += reward.gems ?? 0;
+        totalTickets += reward.tickets ?? 0;
+        totalRerolls += reward.rerollTokens ?? 0;
+        if (
+          reward.cosmeticId &&
+          !wallet.unlockedCosmetics.includes(reward.cosmeticId) &&
+          !newlyUnlockedCosmetics.includes(reward.cosmeticId)
+        ) {
+          newlyUnlockedCosmetics.push(reward.cosmeticId);
+        }
+      }
+    }
+
+    if (claimedCount === 0) return 0;
+
+    const nextClaimed = Array.from(claimedSet).slice(0, 64);
+    const nextCosmetics =
+      newlyUnlockedCosmetics.length > 0
+        ? [...wallet.unlockedCosmetics, ...newlyUnlockedCosmetics].slice(0, 100)
+        : wallet.unlockedCosmetics;
+    const nextTickets = Math.min(20, wallet.freeTournamentTickets + totalTickets);
+    const nextRerolls = Math.min(MAX_REROLL_TOKENS, (wallet.rerollTokens ?? 0) + totalRerolls);
+
+    const nextWallet: UserWallet = {
+      ...wallet,
+      coins: wallet.coins + totalCoins,
+      gems: wallet.gems + totalGems,
+      unlockedCosmetics: nextCosmetics,
+      freeTournamentTickets: nextTickets,
+      rerollTokens: nextRerolls,
+      crownPassSeasonId: crownPassSeason.seasonId,
+      crownPassXp,
+      crownPassClaimed: nextClaimed,
+      crownPassRoyalUnlocked,
+    };
+
+    setWallet(nextWallet);
+    tabletopAudio.playCoinReward();
+
+    if (user) {
+      await updateWalletCrownPassAndReferral(user.uid, {
+        coins: nextWallet.coins,
+        gems: nextWallet.gems,
+        unlockedCosmetics: nextCosmetics,
+        freeTournamentTickets: nextTickets,
+        rerollTokens: nextRerolls,
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp,
+        crownPassClaimed: nextClaimed,
+        crownPassRoyalUnlocked,
+      }).catch(() => {});
+    }
+
+    trackAnalyticsEvent('crown_pass_claim_all', {
+      season_id: crownPassSeason.seasonId,
+      count: claimedCount,
+      coins: totalCoins,
+      gems: totalGems,
+    });
+
+    const parts: string[] = [];
+    if (totalCoins > 0) parts.push(`+${totalCoins.toLocaleString()} Coins`);
+    if (totalGems > 0) parts.push(`+${totalGems} Gems`);
+    if (totalTickets > 0) parts.push(`+${totalTickets} Cup Pass${totalTickets > 1 ? 'es' : ''}`);
+    if (totalRerolls > 0) parts.push(`+${totalRerolls} Re-Roll`);
+    if (newlyUnlockedCosmetics.includes('pin_crown_sovereign')) parts.push('Crown Sovereign Pin');
+    if (newlyUnlockedCosmetics.includes('pin_royal_monarch')) parts.push('Royal Monarch Pin');
+    showToast(
+      `Claimed ${claimedCount} reward${claimedCount > 1 ? 's' : ''}: ${parts.join(', ')}!`,
+      'success'
+    );
+    return claimedCount;
+  }, [wallet, user, crownPassSeason.seasonId, crownPassTier, crownPassXp, crownPassClaimed, crownPassRoyalUnlocked, showToast]);
+
+  const unlockRoyalCrownPass = useCallback(async (): Promise<boolean> => {
+    if (crownPassRoyalUnlocked) return true;
+    if (wallet.gems < CROWN_PASS_ROYAL_UNLOCK_GEMS) {
+      showToast(`Need ${CROWN_PASS_ROYAL_UNLOCK_GEMS} Gems to unlock the Royal Crown Track.`, 'info');
+      return false;
+    }
+    const nextGems = wallet.gems - CROWN_PASS_ROYAL_UNLOCK_GEMS;
+    const nextWallet: UserWallet = {
+      ...wallet,
+      gems: nextGems,
+      crownPassSeasonId: crownPassSeason.seasonId,
+      crownPassXp,
+      crownPassClaimed,
+      crownPassRoyalUnlocked: true,
+    };
+    setWallet(nextWallet);
+    tabletopAudio.playCoinReward();
+    if (user) {
+      await updateWalletCrownPassAndReferral(user.uid, {
+        coins: nextWallet.coins,
+        gems: nextGems,
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp,
+        crownPassClaimed,
+        crownPassRoyalUnlocked: true,
+      }).catch(() => {});
+    }
+    trackAnalyticsEvent('crown_pass_royal_unlock', {
+      season_id: crownPassSeason.seasonId,
+      cost_gems: CROWN_PASS_ROYAL_UNLOCK_GEMS,
+    });
+    showToast('Royal Crown Track unlocked for all 30 Tiers this season!', 'success');
+    return true;
+  }, [wallet, user, crownPassSeason.seasonId, crownPassXp, crownPassClaimed, crownPassRoyalUnlocked, showToast]);
+
+  const [crownPassAdBoostTick, setCrownPassAdBoostTick] = useState(0);
+
+  const getCrownPassAdBoostStorageKey = useCallback(() => {
+    const owner = user?.uid || 'guest';
+    return `ludo_cp_ad_boosts_v1_${owner}_${getTodayDateString()}`;
+  }, [user?.uid]);
+
+  const crownPassAdBoostsRemainingToday = useMemo(() => {
+    void crownPassAdBoostTick;
+    try {
+      const raw = localStorage.getItem(getCrownPassAdBoostStorageKey());
+      const used = Math.max(0, Number.parseInt(raw || '0', 10) || 0);
+      return Math.max(0, CROWN_PASS_AD_BOOST_DAILY_CAP - used);
+    } catch {
+      return CROWN_PASS_AD_BOOST_DAILY_CAP;
+    }
+  }, [getCrownPassAdBoostStorageKey, crownPassAdBoostTick]);
+
+  const claimCrownPassAdBoost = useCallback(() => {
+    const key = getCrownPassAdBoostStorageKey();
+    let used = 0;
+    try {
+      used = Math.max(0, Number.parseInt(localStorage.getItem(key) || '0', 10) || 0);
+    } catch {
+      used = 0;
+    }
+    if (used >= CROWN_PASS_AD_BOOST_DAILY_CAP) {
+      showToast(
+        `Daily limit reached (${CROWN_PASS_AD_BOOST_DAILY_CAP}/${CROWN_PASS_AD_BOOST_DAILY_CAP} XP videos used today). Play matches to keep climbing!`,
+        'info'
+      );
+      return;
+    }
+    triggerRewardedAd('crown_pass_xp_boost', () => {
+      try {
+        localStorage.setItem(key, String(used + 1));
+      } catch {
+        // ignore storage write failures
+      }
+      setCrownPassAdBoostTick((t) => t + 1);
+      showToast(`+${CROWN_PASS_AD_BOOST_XP} Crown Pass XP credited!`, 'success');
+    });
+  }, [getCrownPassAdBoostStorageKey, triggerRewardedAd, showToast]);
+
+  // =========================================================================
+  // INVITE & EARN REFERRAL PROGRAM STATE & ACTIONS
+  // =========================================================================
+
+  const refreshReferralClaims = useCallback(async () => {
+    if (!user || userDocsReadyUid !== user.uid) {
+      setReferralClaims([]);
+      return;
+    }
+    const rows = await fetchMyReferralClaims(user.uid);
+    setReferralClaims(rows);
+  }, [user, userDocsReadyUid]);
+
+  // Ensure the signed-in player's unique shareable referral code exists (non-blocking, fail-closed)
+  useEffect(() => {
+    if (!user || userDocsReadyUid !== user.uid) {
+      setMyReferralCode('');
+      setReferralClaims([]);
+      return;
+    }
+    let active = true;
+    ensureUserReferralCode(user.uid, profile.displayName || 'Crown Player', profile.avatarId || 'maharaja')
+      .then((code) => {
+        if (active && code) setMyReferralCode(code);
+      })
+      .catch(() => {});
+    fetchMyReferralClaims(user.uid)
+      .then((rows) => {
+        if (active) setReferralClaims(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user, userDocsReadyUid, profile.displayName, profile.avatarId]);
+
+  // Surface a helpful toast when an incoming ?ref=CODE link is detected
+  useEffect(() => {
+    if (!authReady || !pendingReferralCode) return;
+    if (!user) {
+      showToast(`Invite code ${pendingReferralCode} ready! Sign in to claim +2,000 Coins & 10 Gems.`, 'info');
+      return;
+    }
+    if (wallet.referredByCode) {
+      clearPendingReferralCode();
+    }
+  }, [authReady, user, pendingReferralCode, wallet.referredByCode, clearPendingReferralCode, showToast]);
+
+  const referralClaimableCount = useMemo(() => {
+    const unclaimedFriendBonuses = referralClaims.filter((c) => !c.inviterRewardClaimed).length;
+    const claimedMilestones = Array.isArray(wallet.claimedReferralMilestones)
+      ? wallet.claimedReferralMilestones
+      : [];
+    const unclaimedMilestones = REFERRAL_MILESTONES.filter(
+      (m) => referralClaims.length >= m.requiredFriends && !claimedMilestones.includes(m.id)
+    ).length;
+    return unclaimedFriendBonuses + unclaimedMilestones;
+  }, [referralClaims, wallet.claimedReferralMilestones]);
+
+  const redeemFriendReferralCode = useCallback(
+    async (codeRaw: string): Promise<{ ok: boolean; message: string }> => {
+      if (!user) {
+        return { ok: false, message: 'Sign in with Google first to redeem a friend invite code.' };
+      }
+      if (wallet.referredByCode) {
+        return { ok: false, message: 'You have already redeemed a friend invite code on this account.' };
+      }
+      const res = await redeemReferralCodeDoc({
+        inviteeUid: user.uid,
+        inviteeName: profile.displayName || 'Crown Player',
+        inviteeAvatarId: profile.avatarId || 'maharaja',
+        codeRaw,
+      });
+      if (!res.ok || !res.code) {
+        return { ok: false, message: res.error || 'Unable to redeem code.' };
+      }
+
+      const nextCpXp = Math.min(100000, crownPassXp + REFERRAL_INVITEE_REWARD.crownXp);
+      const nextWallet: UserWallet = {
+        ...wallet,
+        coins: wallet.coins + REFERRAL_INVITEE_REWARD.coins,
+        gems: wallet.gems + REFERRAL_INVITEE_REWARD.gems,
+        referredByCode: res.code,
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp: nextCpXp,
+        crownPassClaimed,
+        crownPassRoyalUnlocked,
+      };
+      setWallet(nextWallet);
+      clearPendingReferralCode();
+      tabletopAudio.playCoinReward();
+
+      await updateWalletCrownPassAndReferral(user.uid, {
+        coins: nextWallet.coins,
+        gems: nextWallet.gems,
+        referredByCode: res.code,
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp: nextCpXp,
+        crownPassClaimed,
+        crownPassRoyalUnlocked,
+      }).catch(() => {});
+
+      trackAnalyticsEvent('referral_code_redeemed', {
+        code: res.code,
+      });
+      const msg = `Welcome gift from ${res.inviterName}! +${REFERRAL_INVITEE_REWARD.coins.toLocaleString()} Coins, +${REFERRAL_INVITEE_REWARD.gems} Gems & +${REFERRAL_INVITEE_REWARD.crownXp} Crown XP!`;
+      showToast(msg, 'success');
+      return { ok: true, message: msg };
+    },
+    [
+      user,
+      wallet,
+      profile.displayName,
+      profile.avatarId,
+      crownPassSeason.seasonId,
+      crownPassXp,
+      crownPassClaimed,
+      crownPassRoyalUnlocked,
+      clearPendingReferralCode,
+      showToast,
+    ]
+  );
+
+  const claimInviterReferralReward = useCallback(
+    async (claimId: string): Promise<boolean> => {
+      if (!user) return false;
+      const target = referralClaims.find((c) => c.id === claimId && !c.inviterRewardClaimed);
+      if (!target) return false;
+
+      try {
+        await markReferralClaimRewarded(claimId);
+      } catch {
+        showToast('Could not claim invite bonus right now. Please try again.', 'error');
+        return false;
+      }
+
+      setReferralClaims((prev) =>
+        prev.map((c) => (c.id === claimId ? { ...c, inviterRewardClaimed: true } : c))
+      );
+
+      const nextCpXp = Math.min(100000, crownPassXp + REFERRAL_INVITER_REWARD.crownXp);
+      const nextWallet: UserWallet = {
+        ...wallet,
+        coins: wallet.coins + REFERRAL_INVITER_REWARD.coins,
+        gems: wallet.gems + REFERRAL_INVITER_REWARD.gems,
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp: nextCpXp,
+        crownPassClaimed,
+        crownPassRoyalUnlocked,
+      };
+      setWallet(nextWallet);
+      tabletopAudio.playCoinReward();
+
+      await updateWalletCrownPassAndReferral(user.uid, {
+        coins: nextWallet.coins,
+        gems: nextWallet.gems,
+        crownPassSeasonId: crownPassSeason.seasonId,
+        crownPassXp: nextCpXp,
+        crownPassClaimed,
+        crownPassRoyalUnlocked,
+      }).catch(() => {});
+
+      trackAnalyticsEvent('referral_inviter_reward_claimed', {
+        invitee_uid: target.inviteeUid,
+      });
+      showToast(
+        `${target.inviteeName} joined! Claimed +${REFERRAL_INVITER_REWARD.coins.toLocaleString()} Coins, +${REFERRAL_INVITER_REWARD.gems} Gems & +${REFERRAL_INVITER_REWARD.crownXp} Crown XP!`,
+        'success'
+      );
+      return true;
+    },
+    [
+      user,
+      referralClaims,
+      wallet,
+      crownPassSeason.seasonId,
+      crownPassXp,
+      crownPassClaimed,
+      crownPassRoyalUnlocked,
+      showToast,
+    ]
+  );
+
+  const claimReferralMilestone = useCallback(
+    async (milestoneId: string): Promise<boolean> => {
+      if (!user) return false;
+      const def = REFERRAL_MILESTONES.find((m) => m.id === milestoneId);
+      if (!def) return false;
+      const claimed = Array.isArray(wallet.claimedReferralMilestones) ? wallet.claimedReferralMilestones : [];
+      if (claimed.includes(milestoneId)) return false;
+      if (referralClaims.length < def.requiredFriends) {
+        showToast(`Invite ${def.requiredFriends} friends to unlock ${def.title}!`, 'info');
+        return false;
+      }
+
+      const nextClaimed = [...claimed, milestoneId].slice(0, 32);
+      let nextCosmetics = wallet.unlockedCosmetics;
+      if (def.cosmeticId && !nextCosmetics.includes(def.cosmeticId)) {
+        nextCosmetics = [...nextCosmetics, def.cosmeticId];
+      }
+      const nextTickets = Math.min(20, wallet.freeTournamentTickets + (def.tickets ?? 0));
+
+      const nextWallet: UserWallet = {
+        ...wallet,
+        coins: wallet.coins + def.coins,
+        gems: wallet.gems + def.gems,
+        unlockedCosmetics: nextCosmetics,
+        freeTournamentTickets: nextTickets,
+        claimedReferralMilestones: nextClaimed,
+      };
+      setWallet(nextWallet);
+      tabletopAudio.playCoinReward();
+
+      await updateWalletCrownPassAndReferral(user.uid, {
+        coins: nextWallet.coins,
+        gems: nextWallet.gems,
+        unlockedCosmetics: nextCosmetics,
+        freeTournamentTickets: nextTickets,
+        claimedReferralMilestones: nextClaimed,
+      }).catch(() => {});
+
+      trackAnalyticsEvent('referral_milestone_claimed', {
+        milestone_id: milestoneId,
+      });
+      showToast(`${def.title} unlocked: ${def.rewardLabel}!`, 'success');
+      return true;
+    },
+    [user, wallet, referralClaims.length, showToast]
   );
 
   const claimNoMercyStarterPowerAd = useCallback(
@@ -5193,8 +5920,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [triggerRewardedAd, user, showToast]
   );
 
-  const postMatchBreakCycleRef = React.useRef(0);
-
   const maybeShowInterstitialAfterMatch = useCallback(() => {
     const hasLiveInterstitial = !isTestAdUnitId(ADMOB_CONFIG.interstitialUnitId);
     const hasLiveRewardedInterstitial = !isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId);
@@ -5214,12 +5939,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const cycle = postMatchBreakCycleRef.current;
-    postMatchBreakCycleRef.current += 1;
+    // Play a standard, policy-compliant Google AdMob Interstitial at the natural post-match break.
+    // Google's native AdMob SDK automatically enforces the skippable / closable timer & close button.
+    if (hasLiveInterstitial) {
+      showNativeInterstitialAd().catch(() => {});
+      return;
+    }
 
-    // Alternate natural post-match breaks between Rewarded Interstitial (+100 Bonus Coins with
-    // AdMob-required 3-second intro & No Thanks opt-out) and standard Interstitial.
-    if (hasLiveRewardedInterstitial && (cycle % 2 === 0 || !hasLiveInterstitial)) {
+    // Fallback if only Rewarded Interstitial is configured (keeps AdMob-required opt-out intro)
+    if (hasLiveRewardedInterstitial) {
       setAdModal({
         kind: 'rewarded_interstitial_intro',
         placementId: 'post_match_rewarded_interstitial',
@@ -5239,19 +5967,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 creditAdQuotaAndGrant(100, 0, 0, 0, () => {
                   showToast('+100 Bonus Coins credited!', 'success');
                 });
-              } else if (hasLiveInterstitial && res?.error) {
-                showNativeInterstitialAd().catch(() => {});
               }
             })
             .catch(() => {});
         },
         onDismiss: () => setAdModal(null),
       });
-      return;
-    }
-
-    if (hasLiveInterstitial) {
-      showNativeInterstitialAd().catch(() => {});
     }
   }, [matchesSinceLastInterstitial, creditAdQuotaAndGrant, showToast]);
 
@@ -5318,6 +6039,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       hostStartRoom,
       addWaitingRoomBot,
       removeWaitingRoomBot,
+      switchWaitingRoomTeam,
       updateWaitingRoomNoMercyConfig,
       submitMultiplayerTurn,
       sendChat,
@@ -5369,6 +6091,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       superUserListRoles,
       superUserGrantAccess,
       superUserRevokeAccess,
+      crownPassSeason,
+      crownPassXp,
+      crownPassTier,
+      crownPassClaimed,
+      crownPassRoyalUnlocked,
+      crownPassClaimableCount,
+      crownPassAdBoostsRemainingToday,
+      claimCrownPassTier,
+      claimAllCrownPassRewards,
+      unlockRoyalCrownPass,
+      claimCrownPassAdBoost,
+      myReferralCode,
+      referralClaims,
+      referralClaimableCount,
+      pendingReferralCode,
+      clearPendingReferralCode,
+      refreshReferralClaims,
+      redeemFriendReferralCode,
+      claimInviterReferralReward,
+      claimReferralMilestone,
       toast,
       showToast,
     }),
@@ -5431,6 +6173,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       hostStartRoom,
       addWaitingRoomBot,
       removeWaitingRoomBot,
+      switchWaitingRoomTeam,
       updateWaitingRoomNoMercyConfig,
       submitMultiplayerTurn,
       sendChat,
@@ -5482,6 +6225,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       superUserListRoles,
       superUserGrantAccess,
       superUserRevokeAccess,
+      crownPassSeason,
+      crownPassXp,
+      crownPassTier,
+      crownPassClaimed,
+      crownPassRoyalUnlocked,
+      crownPassClaimableCount,
+      crownPassAdBoostsRemainingToday,
+      claimCrownPassTier,
+      claimAllCrownPassRewards,
+      unlockRoyalCrownPass,
+      claimCrownPassAdBoost,
+      myReferralCode,
+      referralClaims,
+      referralClaimableCount,
+      pendingReferralCode,
+      clearPendingReferralCode,
+      refreshReferralClaims,
+      redeemFriendReferralCode,
+      claimInviterReferralReward,
+      claimReferralMilestone,
       toast,
       showToast,
     ]

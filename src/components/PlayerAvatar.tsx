@@ -29,16 +29,17 @@ export function PlayerAvatar({
 
   return (
     <div
-      className={`relative rounded-full overflow-hidden shrink-0 flex items-center justify-center shadow-lg ${SIZE_CLASSES[size]} ${frame.ringClass} ${className}`}
+      className={`relative box-border rounded-full overflow-hidden shrink-0 flex items-center justify-center shadow-[0_1.5px_3px_rgba(15,23,42,0.18)] ${SIZE_CLASSES[size]} ${frame.ringClass} ${className}`}
       style={{ backgroundColor: avatar.accentBg }}
     >
       {!imgFailed && avatar.imageUrl ? (
         <img
           src={avatar.imageUrl}
           alt={alt || avatar.name}
+          referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           draggable={false}
-          className="w-full h-full object-cover scale-[1.06] select-none"
+          className="w-full h-full object-cover select-none"
         />
       ) : (
         <span className="font-display font-black text-white text-xs tracking-wide">
@@ -47,7 +48,7 @@ export function PlayerAvatar({
       )}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-inset ring-white/40"
+        className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-inset ring-white/35"
       />
     </div>
   );

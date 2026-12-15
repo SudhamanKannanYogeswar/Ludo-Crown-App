@@ -304,5 +304,70 @@ export function PinSkinEmblem({ pinSkinId, cx = 0, cy = -16.6 }: PinSkinEmblemPr
     );
   }
 
+  if (spec.emblem === 'crown_sovereign') {
+    // 30-Day Crown Pass Tier 30 Exclusive: royal sapphire halo + 5-point golden sovereign crown
+    return (
+      <g transform={`translate(${cx}, ${cy})`} className="pointer-events-none">
+        <circle cx={0} cy={0} r={10.8} fill="#1E3A8A" stroke="#FACC15" strokeWidth={1.9} />
+        <circle cx={0} cy={0} r={8.2} fill="none" stroke="#93C5FD" strokeWidth={0.9} opacity={0.8} />
+        <path
+          d="M -6.4 4.2 L -7.2 -2.6 L -3.2 0.8 L 0 -5.4 L 3.2 0.8 L 7.2 -2.6 L 6.4 4.2 Z"
+          fill="#FACC15"
+          stroke="#78350F"
+          strokeWidth={0.9}
+          strokeLinejoin="round"
+        />
+        <rect x={-6} y={4.2} width={12} height={2} rx={0.9} fill="#FDE047" stroke="#78350F" strokeWidth={0.7} />
+        <circle cx={0} cy={-5.8} r={1.25} fill="#FEF9C3" stroke="#92400E" strokeWidth={0.5} />
+        <circle cx={0} cy={1.8} r={1.3} fill="#EF4444" />
+      </g>
+    );
+  }
+
+  if (spec.emblem === 'royal_monarch') {
+    // Royal Crown Track Tier 30 Exclusive: imperial burgundy halo, twin gold wings, faceted diamond crown
+    return (
+      <g transform={`translate(${cx}, ${cy})`} className="pointer-events-none">
+        <circle cx={0} cy={0} r={10.8} fill="#881337" stroke="#FDE047" strokeWidth={2} />
+        <circle cx={0} cy={0} r={8.3} fill="none" stroke="#FDA4AF" strokeWidth={0.85} strokeDasharray="2.2 1.4" />
+        <path
+          d="M -6.8 3.8 L -7.6 -2.2 L -3.6 0.4 L 0 -6.4 L 3.6 0.4 L 7.6 -2.2 L 6.8 3.8 Z"
+          fill="#FDE047"
+          stroke="#78350F"
+          strokeWidth={0.9}
+          strokeLinejoin="round"
+        />
+        <polygon points="0,-3.2 2.2,0.5 0,3.6 -2.2,0.5" fill="#38BDF8" stroke="#FFFFFF" strokeWidth={0.65} />
+        <rect x={-6.2} y={3.9} width={12.4} height={2.1} rx={1} fill="#F59E0B" stroke="#78350F" strokeWidth={0.7} />
+        <circle cx={0} cy={-6.6} r={1.3} fill="#FFFFFF" stroke="#B45309" strokeWidth={0.5} />
+      </g>
+    );
+  }
+
+  if (spec.emblem === 'ambassador') {
+    // Invite & Earn Exclusive: emerald-gold laurel crest with radiant twin-wing star
+    return (
+      <g transform={`translate(${cx}, ${cy})`} className="pointer-events-none">
+        <circle cx={0} cy={0} r={10.8} fill="#065F46" stroke="#FDE047" strokeWidth={1.9} />
+        <path
+          d="M -7.5 3.6 Q -9 -2.5 -4.8 -6.2 M 7.5 3.6 Q 9 -2.5 4.8 -6.2"
+          fill="none"
+          stroke="#6EE7B7"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+        />
+        <polygon
+          points="0,-6.2 1.8,-1.8 6.4,-1.4 2.8,1.6 3.9,6 0,3.6 -3.9,6 -2.8,1.6 -6.4,-1.4 -1.8,-1.8"
+          fill="#FACC15"
+          stroke="#111827"
+          strokeWidth={0.8}
+          strokeLinejoin="round"
+        />
+        <circle cx={0} cy={0.3} r={1.5} fill="#FEF9C3" />
+      </g>
+    );
+  }
+
   return null;
 }
+

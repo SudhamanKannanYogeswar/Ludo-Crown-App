@@ -66,8 +66,8 @@ export function RewardsView() {
           <div className="text-xs font-extrabold text-[#475569]">
             7-DAY ESCALATING STREAK · DAY {wallet.dailyStreak}
           </div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF9C3] border-2 border-[#111827] text-[11px] font-display font-extrabold text-[#111827]">
-            <Crown className="w-3.5 h-3.5 text-[#D97706]" />
+          <div className="inline-flex items-center gap-1.5 text-xs font-display font-extrabold text-[#92400E]">
+            <Crown className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
             <span>
               Day 7 Grand Prize: {hasGoldenDice ? 'Crystal Pearl Board / +25 Gems' : 'Golden Crown Dice'}
             </span>

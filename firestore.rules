@@ -154,6 +154,8 @@ service cloud.firestore {
           'uid', 'coins', 'gems', 'unlockedCosmetics', 'dailyStreak', 'lastDailyClaimDate',
           'dailyChallengesDate', 'challengeProgress', 'claimedChallenges',
           'adRewardedCountToday', 'adDate', 'freeTournamentTickets', 'rerollTokens',
+          'crownPassSeasonId', 'crownPassXp', 'crownPassClaimed', 'crownPassRoyalUnlocked',
+          'referredByCode', 'claimedReferralMilestones',
           'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
@@ -172,6 +174,48 @@ service cloud.firestore {
         isValidDateString(data.adDate) &&
         data.freeTournamentTickets is number && data.freeTournamentTickets >= 0 && data.freeTournamentTickets <= 20 &&
         (!('rerollTokens' in data) || (data.rerollTokens is number && data.rerollTokens >= 0 && data.rerollTokens <= 3)) &&
+        (!('crownPassSeasonId' in data) || (data.crownPassSeasonId is string && data.crownPassSeasonId.size() <= 32 && data.crownPassSeasonId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+        (!('crownPassXp' in data) || (data.crownPassXp is number && data.crownPassXp >= 0 && data.crownPassXp <= 100000)) &&
+        (!('crownPassClaimed' in data) || isValidStringList(data.crownPassClaimed, 64)) &&
+        (!('crownPassRoyalUnlocked' in data) || data.crownPassRoyalUnlocked is bool) &&
+        (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 16 && data.referredByCode.matches('^[A-Z0-9]*$'))) &&
+        (!('claimedReferralMilestones' in data) || isValidStringList(data.claimedReferralMilestones, 32)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReferralCodeKey(code) {
+      return code is string && code.size() >= 6 && code.size() <= 10 && code.matches('^[A-Z0-9]{6,10}$');
+    }
+
+    function isValidReferralCodeDoc(data, code) {
+      return data.keys().hasAll(['code', 'ownerUid', 'ownerName', 'ownerAvatarId', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'ownerUid', 'ownerName', 'ownerAvatarId', 'createdAt']) &&
+        isValidReferralCodeKey(code) &&
+        data.code == code &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 32 &&
+        data.ownerAvatarId is string && data.ownerAvatarId.size() >= 1 && data.ownerAvatarId.size() <= 32 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReferralClaimDoc(data, claimId) {
+      return data.keys().hasAll([
+          'inviteeUid', 'inviteeName', 'inviteeAvatarId', 'inviterUid',
+          'referralCode', 'inviterRewardClaimed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'inviteeUid', 'inviteeName', 'inviteeAvatarId', 'inviterUid',
+          'referralCode', 'inviterRewardClaimed', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(claimId) &&
+        data.inviteeUid == claimId &&
+        isValidId(data.inviterUid) &&
+        data.inviteeUid != data.inviterUid &&
+        data.inviteeName is string && data.inviteeName.size() >= 1 && data.inviteeName.size() <= 32 &&
+        data.inviteeAvatarId is string && data.inviteeAvatarId.size() >= 1 && data.inviteeAvatarId.size() <= 32 &&
+        isValidReferralCodeKey(data.referralCode) &&
+        data.inviterRewardClaimed is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -223,7 +267,7 @@ service cloud.firestore {
           'roomCode', 'hostUid', 'visibility', 'mode', 'maxPlayers', 'entryStake',
           'status', 'openPublic', 'playerUids', 'seats', 'tokens', 'turnIndex', 'diceValue',
           'turnPhase', 'consecutiveSixes', 'winnerColor', 'winnerUid',
-          'lastActionText', 'turnCount', 'noMercy', 'noMercyState', 'createdAt', 'updatedAt'
+          'lastActionText', 'turnCount', 'teamMode', 'noMercy', 'noMercyState', 'createdAt', 'updatedAt'
         ]) &&
         isBoundedString(data.roomCode, 6, 6) && data.roomCode.matches('^[A-Z0-9]{6}$') &&
         isValidId(data.hostUid) &&
@@ -248,6 +292,7 @@ service cloud.firestore {
         isBoundedString(data.winnerUid, 0, 128) &&
         isBoundedString(data.lastActionText, 0, 200) &&
         data.turnCount is number && data.turnCount >= 0 && data.turnCount <= 10000 &&
+        (!('teamMode' in data) || (data.teamMode is bool && (!data.teamMode || data.maxPlayers == 4))) &&
         (!('noMercy' in data) || isValidNoMercyConfig(data.noMercy)) &&
         (!('noMercyState' in data) || isValidNoMercyState(data.noMercyState)) &&
         data.createdAt is timestamp &&
@@ -255,7 +300,7 @@ service cloud.firestore {
     }
 
     function isValidRoomUpdate(inc, cur, changed) {
-      return inc.size() >= 21 && inc.size() <= 23 &&
+      return inc.size() >= 21 && inc.size() <= 24 &&
         inc.hostUid == cur.hostUid &&
         inc.roomCode == cur.roomCode &&
         inc.createdAt == cur.createdAt &&
@@ -275,6 +320,7 @@ service cloud.firestore {
         inc.winnerUid is string && inc.winnerUid.size() <= 128 &&
         inc.lastActionText is string && inc.lastActionText.size() <= 200 &&
         inc.turnCount is number && inc.turnCount >= 0 && inc.turnCount <= 10000 &&
+        (!('teamMode' in inc) || inc.teamMode is bool) &&
         (!('noMercy' in changed) || !('noMercy' in inc) || isValidNoMercyConfig(inc.noMercy)) &&
         (!('noMercyState' in changed) || !('noMercyState' in inc) || isValidNoMercyState(inc.noMercyState));
     }
@@ -384,7 +430,7 @@ service cloud.firestore {
               'roomCode', 'hostUid', 'visibility', 'mode', 'maxPlayers', 'entryStake',
               'status', 'openPublic', 'playerUids', 'seats', 'tokens', 'turnIndex', 'diceValue',
               'turnPhase', 'consecutiveSixes', 'winnerColor', 'winnerUid',
-              'lastActionText', 'turnCount', 'noMercy', 'noMercyState', 'createdAt', 'updatedAt'
+              'lastActionText', 'turnCount', 'teamMode', 'noMercy', 'noMercyState', 'createdAt', 'updatedAt'
             ])
           )
         );
@@ -478,9 +524,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'roomId', 'roomCode', 'fromUid', 'fromName', 'fromAvatarId',
-          'toUid', 'mode', 'maxPlayers', 'seatsCount', 'status', 'noMercy', 'createdAt', 'updatedAt'
+          'toUid', 'mode', 'maxPlayers', 'seatsCount', 'status', 'teamMode', 'noMercy', 'createdAt', 'updatedAt'
         ]) &&
-        isBoundedString(data.roomId, 6, 6) && data.roomId.matches('^[A-Z0-9]{6}$') &&
+        isBoundedString(data.roomId, 6, 6) && data.roomCode.matches('^[A-Z0-9]{6}$') &&
         data.roomCode == data.roomId &&
         isValidId(data.fromUid) &&
         isBoundedString(data.fromName, 1, 32) &&
@@ -491,6 +537,7 @@ service cloud.firestore {
         data.maxPlayers in [2, 3, 4] &&
         data.seatsCount is number && data.seatsCount >= 1 && data.seatsCount <= 4 &&
         data.status in ['pending', 'accepted', 'declined'] &&
+        (!('teamMode' in data) || data.teamMode is bool) &&
         (!('noMercy' in data) || isValidNoMercyConfig(data.noMercy)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -642,21 +689,30 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
+        (!('referredByCode' in existing()) || existing().referredByCode == '' || incoming().referredByCode == existing().referredByCode) &&
         (
           // Action 1: Economy & Cosmetics Purchase / Match Payout / Re-Roll Token Spend
           incoming().diff(existing()).affectedKeys().hasOnly([
             'coins', 'gems', 'unlockedCosmetics', 'freeTournamentTickets', 'rerollTokens', 'updatedAt'
           ]) ||
-          // Action 2: Daily Streak (incl. Day-7 Cosmetic Unlock) & Challenge Progress / Claims
+          // Action 2: Daily Streak, Challenges, Match Progress & Crown Pass XP
           incoming().diff(existing()).affectedKeys().hasOnly([
             'coins', 'gems', 'unlockedCosmetics', 'dailyStreak', 'lastDailyClaimDate',
-            'dailyChallengesDate', 'challengeProgress', 'claimedChallenges', 'updatedAt'
+            'dailyChallengesDate', 'challengeProgress', 'claimedChallenges',
+            'crownPassSeasonId', 'crownPassXp', 'crownPassClaimed', 'crownPassRoyalUnlocked', 'updatedAt'
           ]) ||
-          // Action 3: Rewarded Video Ad Credit & Daily Quota (incl. Pre-Earned Re-Roll Tokens)
+          // Action 3: Rewarded Video Ad Credit & Daily Quota (incl. Re-Roll Tokens & Crown Pass XP Boost)
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'coins', 'gems', 'adRewardedCountToday', 'adDate', 'freeTournamentTickets', 'rerollTokens', 'updatedAt'
+            'coins', 'gems', 'adRewardedCountToday', 'adDate', 'freeTournamentTickets', 'rerollTokens',
+            'crownPassSeasonId', 'crownPassXp', 'crownPassClaimed', 'crownPassRoyalUnlocked', 'updatedAt'
           ]) ||
-          // Action 4: Verified Super Admin or scoped QA wallet test actions
+          // Action 4: Crown Pass Tier/Royal Claims & Referral Rewards / Milestones
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'coins', 'gems', 'unlockedCosmetics', 'freeTournamentTickets', 'rerollTokens',
+            'crownPassSeasonId', 'crownPassXp', 'crownPassClaimed', 'crownPassRoyalUnlocked',
+            'referredByCode', 'claimedReferralMilestones', 'updatedAt'
+          ]) ||
+          // Action 5: Verified Super Admin or scoped QA wallet test actions
           isSuperAdmin() ||
           (request.auth.uid == userId && (
             hasAdminPermission('grant_resources') ||
@@ -907,6 +963,73 @@ service cloud.firestore {
       allow delete: if isVerified() &&
         isValidId(userId) &&
         request.auth.uid == userId;
+    }
+
+    // =========================================================================
+    // 8. Shareable Player Referral Codes (/referralCodes/{code})
+    // =========================================================================
+    match /referralCodes/{code} {
+      allow get: if isSignedIn() && isValidReferralCodeKey(code);
+
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidReferralCodeDoc(incoming(), code) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerified() &&
+        isValidReferralCodeKey(code) &&
+        (existing().ownerUid == request.auth.uid || isSuperAdmin());
+    }
+
+    // =========================================================================
+    // 9. One-Time Referral Claims (/referralClaims/{claimId})
+    // =========================================================================
+    match /referralClaims/{claimId} {
+      allow get: if isSignedIn() && isValidId(claimId) && (
+        (resource == null && claimId == request.auth.uid) ||
+        (resource != null && (
+          existing().inviteeUid == request.auth.uid ||
+          existing().inviterUid == request.auth.uid ||
+          isSuperAdmin()
+        ))
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.inviterUid == request.auth.uid ||
+        resource.data.inviteeUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+
+      allow create: if isVerified() &&
+        claimId == request.auth.uid &&
+        isValidReferralClaimDoc(incoming(), claimId) &&
+        incoming().inviteeUid == request.auth.uid &&
+        incoming().inviterRewardClaimed == false &&
+        exists(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)) &&
+        get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.ownerUid == incoming().inviterUid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(claimId) &&
+        isValidReferralClaimDoc(incoming(), claimId) &&
+        existing().inviterUid == request.auth.uid &&
+        existing().inviterRewardClaimed == false &&
+        incoming().inviterRewardClaimed == true &&
+        incoming().inviteeUid == existing().inviteeUid &&
+        incoming().inviterUid == existing().inviterUid &&
+        incoming().referralCode == existing().referralCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['inviterRewardClaimed', 'updatedAt']);
+
+      allow delete: if isVerified() &&
+        isValidId(claimId) &&
+        (existing().inviteeUid == request.auth.uid || existing().inviterUid == request.auth.uid || isSuperAdmin());
     }
   }
 }

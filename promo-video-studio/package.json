@@ -1,0 +1,30 @@
+{
+  "name": "ludo-crown-promo-video-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone Remotion v4 Video-as-Code studio for Ludo Crown 9:16 Reels, YouTube Shorts, TikToks, and App Store / Google Play previews (0 KB impact on the Ludo Crown app).",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render:viral": "remotion render src/index.ts NoMercyViralHook out/ludo-crown-viral-hook.mp4 --codec=h264 --pixel-format=yuv420p",
+    "render:power": "remotion render src/index.ts PowerSpotlight out/ludo-crown-power-day01.mp4 --codec=h264 --pixel-format=yuv420p",
+    "render:clip": "remotion render src/index.ts GameplayClipReel out/ludo-crown-gameplay-reel.mp4 --codec=h264 --pixel-format=yuv420p",
+    "render:store": "remotion render src/index.ts StoreLaunchTrailer out/ludo-crown-store-preview.mp4 --codec=h264 --pixel-format=yuv420p",
+    "render:store-4x5": "remotion render src/index.ts StoreLaunchTrailer4x5 out/ludo-crown-feed-4x5.mp4 --codec=h264 --pixel-format=yuv420p",
+    "render:all-17": "node scripts/render-all-17-powers.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.242",
+    "@remotion/google-fonts": "4.0.242",
+    "@remotion/media-utils": "4.0.242",
+    "@remotion/transitions": "4.0.242",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.242",
+    "zod": "3.23.8"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.1",
+    "typescript": "5.6.3"
+  }
+}

@@ -519,8 +519,8 @@ export const NoMercyModeLogo = React.memo(function NoMercyModeLogo({
       <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#7DD3FC" />
-            <stop offset="55%" stopColor="#3B82F6" />
+            <stop offset="0%" stopColor="#60A5FA" />
+            <stop offset="55%" stopColor="#2563EB" />
             <stop offset="100%" stopColor="#1D4ED8" />
           </linearGradient>
         </defs>
@@ -530,15 +530,15 @@ export const NoMercyModeLogo = React.memo(function NoMercyModeLogo({
         {/* Left Card: Coral Bolt (fanning gently) */}
         <g className="nm-logo-draft-left" style={{ transformOrigin: '26px 46px' }}>
           <g transform="rotate(-18 22 38)">
-            <rect x="11" y="18" width="22" height="32" rx="5" fill="#FF5E7E" stroke="#111827" strokeWidth="2.6" />
+            <rect x="11" y="18" width="22" height="32" rx="5" fill="#F43F5E" stroke="#111827" strokeWidth="2.6" />
             <path d="M23 24 L17 34 L22 34 L19 43 L28 32 L23 32 Z" fill="#FEF08A" stroke="#111827" strokeWidth="1.6" strokeLinejoin="round" />
           </g>
         </g>
 
-        {/* Right Card: Mint Shield (fanning gently) */}
+        {/* Right Card: Emerald Shield (fanning gently) */}
         <g className="nm-logo-draft-right" style={{ transformOrigin: '38px 46px' }}>
           <g transform="rotate(18 42 38)">
-            <rect x="31" y="18" width="22" height="32" rx="5" fill="#34F59F" stroke="#111827" strokeWidth="2.6" />
+            <rect x="31" y="18" width="22" height="32" rx="5" fill="#22C55E" stroke="#111827" strokeWidth="2.6" />
             <path
               d="M42 25 L48 28 V34 C48 38.5 45 41.5 42 43 C39 41.5 36 38.5 36 34 V28 Z"
               fill="#FFFFFF"
@@ -653,9 +653,9 @@ export const NoMercyModeLogo = React.memo(function NoMercyModeLogo({
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#6EE7B7" />
-          <stop offset="55%" stopColor="#10B981" />
-          <stop offset="100%" stopColor="#047857" />
+          <stop offset="0%" stopColor="#4ADE80" />
+          <stop offset="55%" stopColor="#16A34A" />
+          <stop offset="100%" stopColor="#166534" />
         </linearGradient>
       </defs>
       <rect x="0" y="0" width="64" height="64" fill={`url(#${gradId})`} />

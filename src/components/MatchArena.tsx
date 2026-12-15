@@ -15,6 +15,7 @@ import {
   Ghost,
   Hand,
   Heart,
+  HelpCircle,
   Home,
   Image as ImageIcon,
   Loader2,
@@ -23,14 +24,17 @@ import {
   Palette,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Send,
+  Settings,
   Share2,
   Shield,
   Skull,
   SlidersHorizontal,
   Snowflake,
   Sparkles,
+  Timer,
   Trophy,
   UserPlus,
   Users,
@@ -58,14 +62,21 @@ import {
 } from '../data/noMercyCatalog';
 import {
   applyTokenMove,
+  areTeammates,
   buildFinalStandings,
   chooseAiTokenMove,
   createInitialTokens,
   finalizeMatchStandings,
   findNextActiveTurnIndex,
   formatOrdinalRank,
+  getEffectiveControlColor,
   getGlobalTrackIndex,
   getMovableTokenIndices,
+  getTeamForColor,
+  getTeamLabel,
+  getWinningTeam,
+  isEffectiveTeamMatch,
+  isSeatContending,
   isSeatFinished,
   resolveSeatFinishState,
   rollDiceWithPity,
@@ -108,7 +119,7 @@ import {
   TokenPositions,
 } from '../types';
 import { AdaptiveBannerAd } from './AdMobOverlays';
-import { DiceControl } from './DiceControl';
+import { DiceControl, TactileDieFace } from './DiceControl';
 import { FriendActionButton } from './FriendActionButton';
 import { LudoBoard, SeatCosmeticConfig } from './LudoBoard';
 import { getNoMercyFxDurationMs } from './NoMercyBoardFx';
@@ -281,6 +292,7 @@ export function MatchArena() {
     hostStartRoom,
     addWaitingRoomBot,
     removeWaitingRoomBot,
+    switchWaitingRoomTeam,
     updateWaitingRoomNoMercyConfig,
     submitMultiplayerTurn,
     setMySeatAutoPlay,
@@ -417,7 +429,8 @@ export function MatchArena() {
       };
     }
 
-    const count = offlineMatch?.playerCount || 4;
+    const isOfflineTeamMode = Boolean(offlineMatch?.teamMode);
+    const count = isOfflineTeamMode ? 4 : offlineMatch?.playerCount || 4;
     const colors: PlayerColor[] =
       count === 2
         ? ['red', 'yellow']
@@ -443,10 +456,13 @@ export function MatchArena() {
 
     for (let i = 1; i < colors.length; i++) {
       const bot = BOT_ROSTER[(i - 1) % BOT_ROSTER.length];
+      const isPartnerBot = isOfflineTeamMode && colors[i] === 'yellow';
       const overrideName =
         i === 1 && offlineMatch?.tournamentContext?.opponentName
           ? offlineMatch.tournamentContext.opponentName
-          : bot.name;
+          : isPartnerBot
+            ? `${bot.name.replace(/\s*\(Bot\)\s*/gi, '')} (Ally)`
+            : bot.name;
       seats.push({
         uid: `bot_${bot.uid}_${i}`,
         name: overrideName,
@@ -472,9 +488,13 @@ export function MatchArena() {
       status: 'playing',
       winnerColor: '',
       winnerName: '',
-      lastActionText: nmCfg
-        ? `NO MERCY! Tap ROLL DICE or cast a Power.`
-        : `Your turn! Tap ROLL DICE to begin.`,
+      lastActionText: isOfflineTeamMode
+        ? nmCfg
+          ? '2v2 NO MERCY! Team Gold (You + Yellow) vs Team Blue — Roll!'
+          : '2v2 Team Up! Team Gold (You + Yellow) vs Team Blue — Tap ROLL DICE!'
+        : nmCfg
+          ? `NO MERCY! Tap ROLL DICE or cast a Power.`
+          : `Your turn! Tap ROLL DICE to begin.`,
       turnCount: 0,
       ...(nmCfg ? { noMercy: nmCfg, noMercyState: nmState } : {}),
     };
@@ -561,6 +581,7 @@ export function MatchArena() {
   const [exitBusy, setExitBusy] = useState(false);
   const [waitingExtrasOpen, setWaitingExtrasOpen] = useState(false);
   const [waitingBotLoadingSlot, setWaitingBotLoadingSlot] = useState<string | null>(null);
+  const [switchingTeamColor, setSwitchingTeamColor] = useState<PlayerColor | null>(null);
   const [acquiredPowerFx, setAcquiredPowerFx] = useState<{
     powerId: NoMercyPowerId;
     key: number;
@@ -569,6 +590,9 @@ export function MatchArena() {
   const [rematchLoading, setRematchLoading] = useState(false);
   const [controlSyncBusy, setControlSyncBusy] = useState(false);
   const [activeTargeting, setActiveTargeting] = useState<ActivePowerTargeting | null>(null);
+  const [tableMenuOpen, setTableMenuOpen] = useState(false);
+  const [nmGuideOpen, setNmGuideOpen] = useState(false);
+  const [nmHeaderClockMs, setNmHeaderClockMs] = useState(() => Date.now());
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false
   );
@@ -580,6 +604,10 @@ export function MatchArena() {
         setExitConfirmOpen(false);
       } else if (offlineExitConfirmOpen) {
         setOfflineExitConfirmOpen(false);
+      } else if (nmGuideOpen) {
+        setNmGuideOpen(false);
+      } else if (tableMenuOpen) {
+        setTableMenuOpen(false);
       } else if (inviteModalOpen) {
         setInviteModalOpen(false);
       } else if (waitingExtrasOpen) {
@@ -595,6 +623,8 @@ export function MatchArena() {
   }, [
     exitConfirmOpen,
     offlineExitConfirmOpen,
+    nmGuideOpen,
+    tableMenuOpen,
     inviteModalOpen,
     waitingExtrasOpen,
     tauntTrayOpen,
@@ -1561,6 +1591,20 @@ export function MatchArena() {
   const isNoMercy = Boolean(noMercyConfig?.enabled && noMercyState);
 
   useEffect(() => {
+    if (
+      !isNoMercy ||
+      gameStatus !== 'playing' ||
+      noMercyState?.variant !== 'chase_leader' ||
+      noMercyState?.leaderPhaseActive
+    ) {
+      return;
+    }
+    setNmHeaderClockMs(Date.now());
+    const id = setInterval(() => setNmHeaderClockMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [isNoMercy, gameStatus, noMercyState?.variant, noMercyState?.leaderPhaseActive]);
+
+  useEffect(() => {
     if (turnCount === 0) {
       streakSnapshotRef.current = null;
     }
@@ -1596,6 +1640,14 @@ export function MatchArena() {
   );
 
   const activeColors = useMemo(() => seats.map((s) => s.color), [seats]);
+  const isTeamMode = useMemo(
+    () =>
+      isEffectiveTeamMatch(
+        seats,
+        isOnline ? Boolean(activeRoom?.teamMode) : Boolean(offlineMatch?.teamMode)
+      ),
+    [seats, isOnline, activeRoom?.teamMode, offlineMatch?.teamMode]
+  );
   const currentSeat = seats[turnIndex] || seats[0];
   const displayActiveColor: PlayerColor = remotePlayback.active
     ? remotePlayback.actorColor
@@ -1605,7 +1657,25 @@ export function MatchArena() {
     [seats, myUid]
   );
   const eliminatedColors = isNoMercy ? noMercyState?.eliminated : undefined;
-  const myFinished = Boolean(mySeat && !isPassAndPlay && isSeatFinished(mySeat, tokens));
+  const effectiveMoveColor: PlayerColor = useMemo(
+    () =>
+      currentSeat
+        ? getEffectiveControlColor(tokens, seats, currentSeat.color, isTeamMode, eliminatedColors)
+        : 'red',
+    [tokens, seats, currentSeat, isTeamMode, eliminatedColors]
+  );
+  const isPartnerAssist = Boolean(
+    isTeamMode && currentSeat && effectiveMoveColor !== currentSeat.color
+  );
+  const boardTurnColor: PlayerColor = remotePlayback.active
+    ? remotePlayback.actorColor
+    : effectiveMoveColor;
+  const myFinished = Boolean(
+    mySeat &&
+      !isPassAndPlay &&
+      isSeatFinished(mySeat, tokens) &&
+      !isSeatContending(mySeat, tokens, eliminatedColors, seats, isTeamMode)
+  );
   const myEliminated = Boolean(
     isNoMercy && mySeat && !isPassAndPlay && noMercyState?.eliminated?.[mySeat.color]
   );
@@ -1621,8 +1691,10 @@ export function MatchArena() {
     [seats, tokens, isNoMercy, noMercyState]
   );
   const matchShouldCompleteNow = useMemo(
-    () => gameStatus === 'playing' && shouldMatchBeCompleted(seats, tokens, eliminatedColors),
-    [gameStatus, seats, tokens, eliminatedColors]
+    () =>
+      gameStatus === 'playing' &&
+      shouldMatchBeCompleted(seats, tokens, eliminatedColors, isTeamMode),
+    [gameStatus, seats, tokens, eliminatedColors, isTeamMode]
   );
   const existingWinnerColor = isOnline ? activeRoom?.winnerColor || '' : localGame.winnerColor;
   const existingWinnerUid = isOnline ? activeRoom?.winnerUid || '' : '';
@@ -1676,7 +1748,7 @@ export function MatchArena() {
     !remotePlayback.active &&
     !(isOnline && !networkOnline) &&
     Boolean(currentSeat) &&
-    !isSeatFinished(currentSeat, tokens) &&
+    isSeatContending(currentSeat, tokens, eliminatedColors, seats, isTeamMode) &&
     !(isNoMercy && noMercyState?.eliminated?.[currentSeat.color]) &&
     !currentSeat.isBot &&
     !(isOnline && currentSeat.autoPlay) &&
@@ -1692,7 +1764,7 @@ export function MatchArena() {
   const currentSeatTimedOutTurn = Boolean(currentSeat?.timedOutCurrentTurn);
   const currentSeatFinished = Boolean(
     currentSeat &&
-      (isSeatFinished(currentSeat, tokens) ||
+      (!isSeatContending(currentSeat, tokens, eliminatedColors, seats, isTeamMode) ||
         Boolean(isNoMercy && noMercyState?.eliminated?.[currentSeat.color]))
   );
   // Include power-cast FX id and seat autoPlay/away state so casting a No Mercy power or tapping
@@ -1934,24 +2006,27 @@ export function MatchArena() {
       const nitro = noMercyState.nitroBonus?.[currentSeat.color] || 0;
       return getNoMercyMovableTokenIndices(
         tokens,
-        currentSeat.color,
+        effectiveMoveColor,
         rawDiceValue + nitro,
         noMercyState.walls || [],
         rawDiceValue,
-        noMercyState.trailGuards || []
+        noMercyState.trailGuards || [],
+        isTeamMode
       );
     }
-    return getMovableTokenIndices(tokens, currentSeat.color, rawDiceValue);
+    return getMovableTokenIndices(tokens, effectiveMoveColor, rawDiceValue);
   }, [
     gameStatus,
     turnPhase,
     rawDiceValue,
     currentSeat,
+    effectiveMoveColor,
     tokens,
     holdPause,
     remotePlayback.active,
     isNoMercy,
     noMercyState,
+    isTeamMode,
   ]);
 
   // Auto-play when human player has only 1 legal move (still allows immediate manual tap!)
@@ -1961,12 +2036,23 @@ export function MatchArena() {
     }
     if (movableTokenIndices.length === 1) return true;
     if (movableTokenIndices.length > 1 && currentSeat) {
-      const colorTokens = tokens[currentSeat.color];
+      const colorTokens = tokens[effectiveMoveColor];
       const firstStep = colorTokens[movableTokenIndices[0]];
       return movableTokenIndices.every((idx) => colorTokens[idx] === firstStep);
     }
     return false;
-  }, [isMyTurn, gameStatus, turnPhase, rollingAnim, boardAnimating, holdPause, movableTokenIndices, currentSeat, tokens]);
+  }, [
+    isMyTurn,
+    gameStatus,
+    turnPhase,
+    rollingAnim,
+    boardAnimating,
+    holdPause,
+    movableTokenIndices,
+    currentSeat,
+    effectiveMoveColor,
+    tokens,
+  ]);
 
   const buildPlayerMatchSummary = useCallback(
     (opts: {
@@ -1991,9 +2077,19 @@ export function MatchArena() {
       const focusStanding =
         standings.find((st) => st.uid === focus?.uid && st.color === focus?.color) || standings[0];
       const myRank = focusStanding?.rank ?? 1;
+      const winningTeam = isTeamMode
+        ? getWinningTeam(opts.seatsList, opts.tokensSnapshot, eliminatedColors) ||
+          (opts.winnerColorOverride
+            ? getTeamForColor(opts.winnerColorOverride as PlayerColor)
+            : champion
+              ? getTeamForColor(champion.color)
+              : null)
+        : null;
       const won = isPassAndPlay
         ? Boolean(champion && !champion.isBot)
-        : myRank === 1;
+        : isTeamMode && focus && winningTeam
+          ? getTeamForColor(focus.color) === winningTeam
+          : myRank === 1;
       const isTournament = !isOnline && Boolean(offlineMatch?.tournamentContext);
 
       let coinsEarned = 60;
@@ -2001,7 +2097,7 @@ export function MatchArena() {
       let eloDelta = 0;
 
       if (isOnline && activeRoom) {
-        if (myRank === 1) {
+        if (won || myRank === 1) {
           coinsEarned = Math.max(200, activeRoom.entryStake * 2 + 120);
           xpEarned = 140;
           eloDelta = 28;
@@ -2022,7 +2118,7 @@ export function MatchArena() {
         coinsEarned = 100;
         xpEarned = 75;
         eloDelta = 0;
-      } else if (myRank === 1) {
+      } else if (won || myRank === 1) {
         coinsEarned = isTournament
           ? offlineMatch!.tournamentContext!.round === 'final'
             ? offlineMatch!.tournamentContext!.prizePool
@@ -2070,10 +2166,12 @@ export function MatchArena() {
       const winnerColor =
         ((opts.winnerColorOverride || champion?.color || 'red') as PlayerColor) || 'red';
       const winnerName =
-        (isPassAndPlay && !opts.isFinalResults && opts.focusSeat
-          ? opts.focusSeat.name
-          : champion?.name || opts.seatsList.find((s) => s.color === winnerColor)?.name) ||
-        winnerColor.toUpperCase();
+        isTeamMode && winningTeam
+          ? getTeamLabel(winningTeam)
+          : (isPassAndPlay && !opts.isFinalResults && opts.focusSeat
+              ? opts.focusSeat.name
+              : champion?.name || opts.seatsList.find((s) => s.color === winnerColor)?.name) ||
+            winnerColor.toUpperCase();
 
       return {
         won,
@@ -2090,16 +2188,28 @@ export function MatchArena() {
         eloDelta,
         turnsPlayed: opts.turns,
         doubledWithAd: doubledRewardRef.current,
-        finishRank: myRank,
+        finishRank: won && isTeamMode ? 1 : myRank,
         isFinalResults: opts.isFinalResults,
         standings,
         autoPlayForfeitedRewards: usedAutoPlayAtFinish,
+        ...(isTeamMode ? { teamMode: true, ...(winningTeam ? { winningTeam } : {}) } : {}),
         ...(isNoMercy && noMercyConfig ? { noMercy: noMercyConfig } : {}),
         ...(streakBonusCoins > 0 ? { streakBonusCoins } : {}),
         ...(typeof winStreakAfter === 'number' ? { winStreakAfter } : {}),
       };
     },
-    [isOnline, isPassAndPlay, activeRoom, myUid, offlineMatch, eliminatedColors, isNoMercy, noMercyConfig, noMercyState]
+    [
+      isOnline,
+      isPassAndPlay,
+      isTeamMode,
+      activeRoom,
+      myUid,
+      offlineMatch,
+      eliminatedColors,
+      isNoMercy,
+      noMercyConfig,
+      noMercyState,
+    ]
   );
 
   // Observe podium finishes while the match continues so winners can celebrate & choose Spectate Match!
@@ -2119,6 +2229,18 @@ export function MatchArena() {
       } else {
         tabletopAudio.playSafeStar();
       }
+
+      if (isTeamMode) {
+        triggerSeatBubble(seat.color, '4/4! Partner Assist!');
+        flashBanner(
+          'PARTNER ASSIST!',
+          'home',
+          `${cleanName} finished 4/4 & now assists their partner!`,
+          2100
+        );
+        continue;
+      }
+
       triggerSeatBubble(seat.color, `Finished ${ordinal}!`);
       flashBanner(
         `${ordinal.toUpperCase()} PLACE!`,
@@ -2154,6 +2276,7 @@ export function MatchArena() {
     turnCount,
     myUid,
     isPassAndPlay,
+    isTeamMode,
     existingWinnerColor,
     buildPlayerMatchSummary,
     recordMatchCompletion,
@@ -2390,12 +2513,20 @@ export function MatchArena() {
       setActiveTargeting(null);
       turnActionLockRef.current = true;
       try {
+        const powerOwnColor = getEffectiveControlColor(
+          tokens,
+          seats,
+          actorSeat.color,
+          isTeamMode,
+          noMercyState.eliminated
+        );
         const res = activateNoMercyPower({
           tokens,
           seats,
           config: noMercyConfig,
           noMercyState,
           actorColor: actorSeat.color,
+          ownColor: powerOwnColor,
           actorName: actorSeat.name.replace(' (Bot)', ''),
           powerId,
           targetColor,
@@ -2404,6 +2535,7 @@ export function MatchArena() {
           targetTrackIdx,
           secondaryTrackIdx,
           chosenPowerId,
+          teamMode: isTeamMode,
         });
 
         if (!res.applied) {
@@ -2419,7 +2551,12 @@ export function MatchArena() {
         maybeTriggerChaseLeaderPhase(seats, res.nextTokens, nextNm);
 
         let nextSeats = seats;
-        if (isOnline && source === 'human' && !actorSeat.isBot && !isSeatFinished(actorSeat, tokens)) {
+        if (
+          isOnline &&
+          source === 'human' &&
+          !actorSeat.isBot &&
+          isSeatContending(actorSeat, tokens, noMercyState.eliminated, seats, isTeamMode)
+        ) {
           const nowMs = Date.now();
           nextSeats = seats.map((s) =>
             !s.isBot && s.uid === actorSeat.uid
@@ -2442,7 +2579,7 @@ export function MatchArena() {
 
         const powerCompletedMatch =
           Boolean(res.survivorWinner) ||
-          shouldMatchBeCompleted(nextSeats, res.nextTokens, nextNm.eliminated);
+          shouldMatchBeCompleted(nextSeats, res.nextTokens, nextNm.eliminated, isTeamMode);
 
         if (powerCompletedMatch) {
           const finalized = finalizeMatchStandings({
@@ -2454,6 +2591,7 @@ export function MatchArena() {
             existingWinnerUid,
             existingWinnerName,
             preferredChampion: res.survivorWinner,
+            teamMode: isTeamMode,
           });
           nextSeats = finalized.finalSeats;
           nextStatus = 'finished';
@@ -2540,6 +2678,7 @@ export function MatchArena() {
     },
     [
       isNoMercy,
+      isTeamMode,
       noMercyConfig,
       noMercyState,
       gameStatus,
@@ -2585,18 +2724,18 @@ export function MatchArena() {
       const def = getNoMercyPowerDef(powerId);
       const hasEnemyOuter = seats.some(
         (s) =>
-          s.color !== currentSeat.color &&
+          !areTeammates(currentSeat.color, s.color, isTeamMode) &&
           !noMercyState.eliminated?.[s.color] &&
           (tokens[s.color] || []).some((step) => step >= 0 && step <= 50)
       );
       const hasExposedEnemyOuter = seats.some(
         (s) =>
-          s.color !== currentSeat.color &&
+          !areTeammates(currentSeat.color, s.color, isTeamMode) &&
           !noMercyState.eliminated?.[s.color] &&
           (tokens[s.color] || []).some((step) => isPinExposedOnOuterTrack(s.color, step))
       );
-      const hasOwnOuter = (tokens[currentSeat.color] || []).some((step) => step >= 0 && step <= 50);
-      const hasOwnAnyTrack = (tokens[currentSeat.color] || []).some((step) => step >= 0 && step < 56);
+      const hasOwnOuter = (tokens[effectiveMoveColor] || []).some((step) => step >= 0 && step <= 50);
+      const hasOwnAnyTrack = (tokens[effectiveMoveColor] || []).some((step) => step >= 0 && step < 56);
 
       if (powerId === 'lucky_six' && noMercyState.luckySix?.[currentSeat.color]) {
         showToast('Lucky 6 is already charged — tap Roll Dice!', 'info');
@@ -2647,7 +2786,7 @@ export function MatchArena() {
 
       if (def.targetType === 'swap_pair') {
         if (!hasOwnOuter) {
-          showToast('Deploy at least one of your pins onto the outer track first!', 'info');
+          showToast('Deploy at least one pin onto the outer track first!', 'info');
           return;
         }
         if (!hasExposedEnemyOuter) {
@@ -2659,12 +2798,12 @@ export function MatchArena() {
           );
           return;
         }
-        const ownGlobals = (tokens[currentSeat.color] || [])
-          .map((s) => getGlobalTrackIndex(currentSeat.color, s))
+        const ownGlobals = (tokens[effectiveMoveColor] || [])
+          .map((s) => getGlobalTrackIndex(effectiveMoveColor, s))
           .filter((g): g is number => g !== null);
         const hasDistinctSwapPair = seats.some(
           (s) =>
-            s.color !== currentSeat.color &&
+            !areTeammates(currentSeat.color, s.color, isTeamMode) &&
             !noMercyState.eliminated?.[s.color] &&
             (tokens[s.color] || []).some((step) => {
               if (!isPinExposedOnOuterTrack(s.color, step)) return false;
@@ -2682,7 +2821,7 @@ export function MatchArena() {
 
       if (def.targetType === 'own_pin') {
         if (!hasOwnOuter) {
-          showToast('Deploy at least one of your pins onto the outer track first!', 'info');
+          showToast('Deploy at least one pin onto the outer track first!', 'info');
           return;
         }
         setActiveTargeting({ powerId, stage: 'pick_own_pin' });
@@ -2707,6 +2846,8 @@ export function MatchArena() {
       isNoMercy,
       noMercyState,
       currentSeat,
+      effectiveMoveColor,
+      isTeamMode,
       isMyTurn,
       turnPhase,
       effectiveRollingAnim,
@@ -2725,7 +2866,7 @@ export function MatchArena() {
     (color: PlayerColor, tokenIdx: number) => {
       if (!activeTargeting || !currentSeat) return;
       if (activeTargeting.stage === 'pick_own_pin') {
-        if (color !== currentSeat.color) return;
+        if (color !== effectiveMoveColor) return;
         if (activeTargeting.powerId === 'dont_follow') {
           executeNoMercyPower({
             actorSeat: currentSeat,
@@ -2736,10 +2877,13 @@ export function MatchArena() {
           return;
         }
         if (activeTargeting.powerId === 'pin_swap') {
-          const ownG = getGlobalTrackIndex(currentSeat.color, tokens[currentSeat.color]?.[tokenIdx] ?? -1);
+          const ownG = getGlobalTrackIndex(
+            effectiveMoveColor,
+            tokens[effectiveMoveColor]?.[tokenIdx] ?? -1
+          );
           const hasEnemyOnOtherTile = seats.some(
             (s) =>
-              s.color !== currentSeat.color &&
+              !areTeammates(currentSeat.color, s.color, isTeamMode) &&
               !noMercyState?.eliminated?.[s.color] &&
               (tokens[s.color] || []).some((step) => {
                 if (!isPinExposedOnOuterTrack(s.color, step)) return false;
@@ -2760,7 +2904,7 @@ export function MatchArena() {
         return;
       }
       if (activeTargeting.stage === 'pick_enemy_pin') {
-        if (color === currentSeat.color) return;
+        if (areTeammates(currentSeat.color, color, isTeamMode)) return;
         executeNoMercyPower({
           actorSeat: currentSeat,
           powerId: activeTargeting.powerId,
@@ -2771,7 +2915,17 @@ export function MatchArena() {
         });
       }
     },
-    [activeTargeting, currentSeat, executeNoMercyPower, tokens, seats, noMercyState?.eliminated, showToast]
+    [
+      activeTargeting,
+      currentSeat,
+      effectiveMoveColor,
+      isTeamMode,
+      executeNoMercyPower,
+      tokens,
+      seats,
+      noMercyState?.eliminated,
+      showToast,
+    ]
   );
 
   const handleNoMercyTrackSelect = useCallback(
@@ -2832,8 +2986,7 @@ export function MatchArena() {
     ) => {
       if (
         !actorSeat ||
-        isSeatFinished(actorSeat, tokens) ||
-        (isNoMercy && noMercyState?.eliminated?.[actorSeat.color]) ||
+        !isSeatContending(actorSeat, tokens, eliminatedColors, seats, isTeamMode) ||
         turnActionLockRef.current ||
         rollingAnim ||
         boardAnimating ||
@@ -2885,7 +3038,7 @@ export function MatchArena() {
           expireStaleTrailGuardsForColor(nextNm, actorSeat.color);
           decrementWallsOnTurnEnd(nextNm);
           maybeTriggerChaseLeaderPhase(seats, tokens, nextNm);
-          const nextIdx = findNextNoMercyTurnIndex(seats, tokens, nextNm, turnIndex);
+          const nextIdx = findNextNoMercyTurnIndex(seats, tokens, nextNm, turnIndex, isTeamMode);
           const nextName =
             !isPassAndPlay && seats[nextIdx]?.uid === myUid && !seats[nextIdx]?.isBot
               ? 'Your turn'
@@ -2944,10 +3097,17 @@ export function MatchArena() {
       setRollingAnim(true);
       tabletopAudio.playDiceRoll();
 
+      const rollControlColor = getEffectiveControlColor(
+        tokens,
+        seats,
+        actorSeat.color,
+        isTeamMode,
+        eliminatedColors
+      );
       const hasLuckySix = Boolean(isNoMercy && noMercyState?.luckySix?.[actorSeat.color]);
       const rolled =
         overrideRoll ??
-        (hasLuckySix ? 6 : rollDiceWithPity(tokens, actorSeat.color, actorSeat.dryRolls || 0));
+        (hasLuckySix ? 6 : rollDiceWithPity(tokens, rollControlColor, actorSeat.dryRolls || 0));
       let rollNmForMove: NoMercyRoomState | undefined;
       if (isNoMercy && noMercyState) {
         const hasStaleOwnTrail = (noMercyState.trailGuards || []).some(
@@ -2973,7 +3133,7 @@ export function MatchArena() {
         source === 'autoplay' &&
         !actorSeat.autoPlay &&
         !actorSeat.away &&
-        !isSeatFinished(actorSeat, tokens) &&
+        isSeatContending(actorSeat, tokens, eliminatedColors, seats, isTeamMode) &&
         prevMissedTurns < 1;
 
       const actorDisplayName =
@@ -2986,7 +3146,7 @@ export function MatchArena() {
       // Defer missedTurns / timedOutCurrentTurn until we know if legal.length > 0!
       // IMPORTANT: Always refresh lastSeenMs & clear autoPlay/away/missedTurns on active human rolls!
       const rollingSeatPatch = (enteringMovePhase: boolean): { seats: RoomSeat[]; changed: boolean } => {
-        if (!isOnline || actorSeat.isBot || isSeatFinished(actorSeat, tokens)) {
+        if (!isOnline || actorSeat.isBot || !isSeatContending(actorSeat, tokens, eliminatedColors, seats, isTeamMode)) {
           return { seats, changed: false };
         }
         let changed = false;
@@ -3097,8 +3257,8 @@ export function MatchArena() {
           }
           const nextIdx =
             isNoMercy && nextNmTriple
-              ? findNextNoMercyTurnIndex(dryReset.seats, tokens, nextNmTriple, turnIndex)
-              : findNextActiveTurnIndex(dryReset.seats, tokens, turnIndex);
+              ? findNextNoMercyTurnIndex(dryReset.seats, tokens, nextNmTriple, turnIndex, isTeamMode)
+              : findNextActiveTurnIndex(dryReset.seats, tokens, turnIndex, eliminatedColors, isTeamMode);
           const holdMsg = `${actorDisplayName} rolled three 6s — turn passes!`;
           setHoldPause(true);
           setHoldDiceOverride(6);
@@ -3170,13 +3330,14 @@ export function MatchArena() {
           isNoMercy && activeNmForRoll
             ? getNoMercyMovableTokenIndices(
                 tokens,
-                actorSeat.color,
+                rollControlColor,
                 effectiveSteps,
                 activeNmForRoll.walls || [],
                 rolled,
-                activeNmForRoll.trailGuards || []
+                activeNmForRoll.trailGuards || [],
+                isTeamMode
               )
-            : getMovableTokenIndices(tokens, actorSeat.color, rolled);
+            : getMovableTokenIndices(tokens, rollControlColor, rolled);
 
         // No legal move (including rolling a 6 when last pin needs < 6) — turn MUST pass with consecutiveSixes = 0.
         // If human has an eligible Re-Roll (rolled < 6 only), hold 3.5s so they can tap Re-Roll;
@@ -3200,12 +3361,12 @@ export function MatchArena() {
           const dryElim = isNoMercy ? nextNmDry?.eliminated : undefined;
           const nextIdx =
             isNoMercy && nextNmDry
-              ? findNextNoMercyTurnIndex(dryInc.seats, tokens, nextNmDry, turnIndex)
-              : findNextActiveTurnIndex(dryInc.seats, tokens, turnIndex, dryElim);
+              ? findNextNoMercyTurnIndex(dryInc.seats, tokens, nextNmDry, turnIndex, isTeamMode)
+              : findNextActiveTurnIndex(dryInc.seats, tokens, turnIndex, dryElim, isTeamMode);
 
           // Safety guard: never pass a dry roll back to the same seat (finalize if no other contenders exist)
           const dryShouldEndMatch =
-            nextIdx === turnIndex || shouldMatchBeCompleted(dryInc.seats, tokens, dryElim);
+            nextIdx === turnIndex || shouldMatchBeCompleted(dryInc.seats, tokens, dryElim, isTeamMode);
           const dryFinalized = dryShouldEndMatch
             ? finalizeMatchStandings({
                 seats: dryInc.seats,
@@ -3215,6 +3376,7 @@ export function MatchArena() {
                 existingWinnerColor,
                 existingWinnerUid,
                 existingWinnerName,
+                teamMode: isTeamMode,
               })
             : null;
 
@@ -3359,7 +3521,7 @@ export function MatchArena() {
 
         const seatPresenceRes = rollingSeatPatch(true);
         const dryReset = updateSeatDryRolls(seatPresenceRes.seats, actorSeat, 0);
-        const colorTokens = tokens[actorSeat.color];
+        const colorTokens = tokens[rollControlColor];
         const allSameSpot = legal.every((i) => colorTokens[i] === colorTokens[legal[0]]);
         const rollTag = nitroSteps > 0 ? `${rolled}+${nitroSteps} Nitro` : `${rolled}`;
         const text =
@@ -3452,6 +3614,8 @@ export function MatchArena() {
       existingWinnerColor,
       existingWinnerUid,
       isNoMercy,
+      isTeamMode,
+      eliminatedColors,
       noMercyState,
       recordGameplayEvent,
       submitMultiplayerTurn,
@@ -3473,8 +3637,7 @@ export function MatchArena() {
     ) => {
       if (
         !actorSeat ||
-        isSeatFinished(actorSeat, tokens) ||
-        (isNoMercy && noMercyState?.eliminated?.[actorSeat.color]) ||
+        !isSeatContending(actorSeat, tokens, eliminatedColors, seats, isTeamMode) ||
         boardAnimating ||
         holdPause ||
         remotePlayback.active ||
@@ -3522,19 +3685,27 @@ export function MatchArena() {
         if (!isOnline || actorSeat.isBot) return;
       }
 
+      const moveControlColor = getEffectiveControlColor(
+        tokens,
+        seats,
+        actorSeat.color,
+        isTeamMode,
+        eliminatedColors
+      );
       const nitroSteps = isNoMercy && noMercyState ? noMercyState.nitroBonus?.[actorSeat.color] || 0 : 0;
       const effectiveSteps = rawDiceValue + nitroSteps;
       const legal =
         isNoMercy && noMercyState
           ? getNoMercyMovableTokenIndices(
               tokens,
-              actorSeat.color,
+              moveControlColor,
               effectiveSteps,
               noMercyState.walls || [],
               rawDiceValue,
-              noMercyState.trailGuards || []
+              noMercyState.trailGuards || [],
+              isTeamMode
             )
-          : getMovableTokenIndices(tokens, actorSeat.color, rawDiceValue);
+          : getMovableTokenIndices(tokens, moveControlColor, rawDiceValue);
       if (!legal.includes(tokenIdx)) return;
 
       const isGraceMoveTimeout = isOnline && source === 'autoplay' && Boolean(actorSeat.timedOutCurrentTurn);
@@ -3545,7 +3716,7 @@ export function MatchArena() {
         !isGraceMoveTimeout &&
         !actorSeat.autoPlay &&
         !actorSeat.away &&
-        !isSeatFinished(actorSeat, tokens) &&
+        isSeatContending(actorSeat, tokens, eliminatedColors, seats, isTeamMode) &&
         (actorSeat.missedTurns || 0) < 1;
 
       const actorDisplayName =
@@ -3559,7 +3730,7 @@ export function MatchArena() {
       let baseSeats = seats;
       let autoSeatsPatched = false;
 
-      if (isOnline && !actorSeat.isBot && !isSeatFinished(actorSeat, tokens)) {
+      if (isOnline && !actorSeat.isBot && isSeatContending(actorSeat, tokens, eliminatedColors, seats, isTeamMode)) {
         const nowMs = Date.now();
         baseSeats = seats.map((s) => {
           if (s.isBot || s.uid !== actorSeat.uid) return s;
@@ -3617,10 +3788,12 @@ export function MatchArena() {
             config: noMercyConfig,
             noMercyState,
             actorColor: actorSeat.color,
+            movedColor: moveControlColor,
             actorName: actorDisplayName,
             tokenIndex: tokenIdx,
             effectiveSteps,
             diceRolled: rawDiceValue,
+            teamMode: isTeamMode,
           });
 
           let nextTokens = nmOutcome.nextTokens;
@@ -3641,6 +3814,8 @@ export function MatchArena() {
             actorUsedAutoPlay: source === 'autoplay' && seatAutoPlayForFinish,
             eliminatedColors: nextNoMercy.eliminated,
             scores: nextNoMercy.scores,
+            teamMode: isTeamMode,
+            movedColor: moveControlColor,
           });
 
           let finalSeats = resolved.updatedSeats;
@@ -3654,7 +3829,13 @@ export function MatchArena() {
 
           if (!nmOutcome.earnedBonusTurn && !resolved.matchCompleted && !survivorWinner) {
             decrementWallsOnTurnEnd(nextNoMercy);
-            finalNextTurnIdx = findNextNoMercyTurnIndex(finalSeats, nextTokens, nextNoMercy, turnIndex);
+            finalNextTurnIdx = findNextNoMercyTurnIndex(
+              finalSeats,
+              nextTokens,
+              nextNoMercy,
+              turnIndex,
+              isTeamMode
+            );
           }
 
           maybeTriggerChaseLeaderPhase(finalSeats, nextTokens, nextNoMercy);
@@ -3664,7 +3845,9 @@ export function MatchArena() {
               finalSeats,
               nextTokens,
               nextNoMercy,
-              turnCount + 1
+              turnCount + 1,
+              Date.now(),
+              isTeamMode
             );
             if (stormRes.triggered) {
               nextTokens = stormRes.nextTokens;
@@ -3681,7 +3864,7 @@ export function MatchArena() {
           const postStormCompleted =
             finalStatus !== 'finished' &&
             (Boolean(survivorWinner) ||
-              shouldMatchBeCompleted(finalSeats, nextTokens, nextNoMercy.eliminated));
+              shouldMatchBeCompleted(finalSeats, nextTokens, nextNoMercy.eliminated, isTeamMode));
 
           if (survivorWinner || postStormCompleted) {
             const finalized = finalizeMatchStandings({
@@ -3693,6 +3876,7 @@ export function MatchArena() {
               existingWinnerUid: finalWinnerUid,
               existingWinnerName: finalWinnerName,
               preferredChampion: survivorWinner,
+              teamMode: isTeamMode,
             });
             finalSeats = finalized.finalSeats;
             finalStatus = 'finished';
@@ -3796,11 +3980,12 @@ export function MatchArena() {
 
         const outcome = applyTokenMove(
           tokens,
-          actorSeat.color,
+          moveControlColor,
           tokenIdx,
           rawDiceValue,
           actorDisplayName,
-          activeColors
+          activeColors,
+          isTeamMode
         );
 
         const resolved = resolveSeatFinishState({
@@ -3815,6 +4000,8 @@ export function MatchArena() {
           existingWinnerUid,
           existingWinnerName,
           actorUsedAutoPlay: source === 'autoplay' && seatAutoPlayForFinish,
+          teamMode: isTeamMode,
+          movedColor: moveControlColor,
         });
 
         if (outcome.capturedColors.length > 0) {
@@ -3935,6 +4122,8 @@ export function MatchArena() {
       existingWinnerUid,
       existingWinnerName,
       isNoMercy,
+      isTeamMode,
+      eliminatedColors,
       noMercyConfig,
       noMercyState,
       recordGameplayEvent,
@@ -3959,6 +4148,7 @@ export function MatchArena() {
     existingWinnerColor,
     existingWinnerUid,
     isNoMercy,
+    isTeamMode,
     noMercyConfig,
     noMercyState,
     executeDiceRoll,
@@ -3979,6 +4169,7 @@ export function MatchArena() {
     existingWinnerColor,
     existingWinnerUid,
     isNoMercy,
+    isTeamMode,
     noMercyConfig,
     noMercyState,
     executeDiceRoll,
@@ -4116,6 +4307,7 @@ export function MatchArena() {
           scores: nmOverride ? nmOverride.scores : latestScores,
           existingWinnerColor: latest.existingWinnerColor,
           existingWinnerUid: latest.existingWinnerUid,
+          teamMode: latest.isTeamMode,
         });
         if (isOnline) {
           const payload = {
@@ -4153,7 +4345,7 @@ export function MatchArena() {
       };
 
       // Safety fallback: if match completion criteria are already met (e.g. all remaining contenders finished/KO'd), close cleanly!
-      if (shouldMatchBeCompleted(latest.seats, latest.tokens, latestElim)) {
+      if (shouldMatchBeCompleted(latest.seats, latest.tokens, latestElim, latest.isTeamMode)) {
         commitDeadlockFinalization('Match complete!');
         return;
       }
@@ -4165,16 +4357,32 @@ export function MatchArena() {
           nextNmSkip = cloneNoMercyState(latest.noMercyState);
           decrementWallsOnTurnEnd(nextNmSkip);
           maybeTriggerChaseLeaderPhase(latest.seats, latest.tokens, nextNmSkip);
-          nextIdx = findNextNoMercyTurnIndex(latest.seats, latest.tokens, nextNmSkip, latest.turnIndex);
+          nextIdx = findNextNoMercyTurnIndex(
+            latest.seats,
+            latest.tokens,
+            nextNmSkip,
+            latest.turnIndex,
+            latest.isTeamMode
+          );
         } else {
-          nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex, latestElim);
+          nextIdx = findNextActiveTurnIndex(
+            latest.seats,
+            latest.tokens,
+            latest.turnIndex,
+            latestElim,
+            latest.isTeamMode
+          );
         }
         const nextCandidate = latest.seats[nextIdx];
         const nextCandidateInvalid =
           !nextCandidate ||
-          nextCandidate.forfeited ||
-          isSeatFinished(nextCandidate, latest.tokens) ||
-          Boolean(latestElim?.[nextCandidate.color]);
+          !isSeatContending(
+            nextCandidate,
+            latest.tokens,
+            latestElim,
+            latest.seats,
+            latest.isTeamMode
+          );
         if (nextCandidateInvalid) {
           commitDeadlockFinalization('Match complete!', nextNmSkip);
           return;
@@ -4219,6 +4427,14 @@ export function MatchArena() {
         return;
       }
 
+      const driverControlColor = getEffectiveControlColor(
+        latest.tokens,
+        latest.seats,
+        seatNow.color,
+        latest.isTeamMode,
+        latestElim
+      );
+
       if (latest.turnPhase === 'roll') {
         if (
           latest.isNoMercy &&
@@ -4231,7 +4447,9 @@ export function MatchArena() {
             latest.seats,
             latest.noMercyState,
             seatNow.color,
-            latest.noMercyConfig
+            latest.noMercyConfig,
+            latest.isTeamMode,
+            driverControlColor
           );
           if (botPower) {
             botPowerCastTurnRef.current = botTurnBaseKey;
@@ -4258,19 +4476,21 @@ export function MatchArena() {
         const effectiveSteps = latest.rawDiceValue + nitro;
         let chosen = chooseAiTokenMove(
           latest.tokens,
-          seatNow.color,
+          driverControlColor,
           effectiveSteps,
           latest.activeColors,
-          difficulty
+          difficulty,
+          latest.isTeamMode
         );
         if (latest.isNoMercy && latest.noMercyState) {
           const legalNm = getNoMercyMovableTokenIndices(
             latest.tokens,
-            seatNow.color,
+            driverControlColor,
             effectiveSteps,
             latest.noMercyState.walls || [],
             latest.rawDiceValue,
-            latest.noMercyState.trailGuards || []
+            latest.noMercyState.trailGuards || [],
+            latest.isTeamMode
           );
           chosen = legalNm.includes(chosen) ? chosen : (legalNm[0] ?? -1);
         }
@@ -4286,16 +4506,32 @@ export function MatchArena() {
             decrementTrailGuardsOnDryRoll(nextNmPass, seatNow.color);
             decrementWallsOnTurnEnd(nextNmPass);
             maybeTriggerChaseLeaderPhase(latest.seats, latest.tokens, nextNmPass);
-            nextIdx = findNextNoMercyTurnIndex(latest.seats, latest.tokens, nextNmPass, latest.turnIndex);
+            nextIdx = findNextNoMercyTurnIndex(
+              latest.seats,
+              latest.tokens,
+              nextNmPass,
+              latest.turnIndex,
+              latest.isTeamMode
+            );
           } else {
-            nextIdx = findNextActiveTurnIndex(latest.seats, latest.tokens, latest.turnIndex, latestElim);
+            nextIdx = findNextActiveTurnIndex(
+              latest.seats,
+              latest.tokens,
+              latest.turnIndex,
+              latestElim,
+              latest.isTeamMode
+            );
           }
           const nextCandidate = latest.seats[nextIdx];
           if (
             !nextCandidate ||
-            nextCandidate.forfeited ||
-            isSeatFinished(nextCandidate, latest.tokens) ||
-            Boolean(latestElim?.[nextCandidate.color])
+            !isSeatContending(
+              nextCandidate,
+              latest.tokens,
+              latestElim,
+              latest.seats,
+              latest.isTeamMode
+            )
           ) {
             commitDeadlockFinalization('Match complete!', nextNmPass);
             return;
@@ -4384,7 +4620,7 @@ export function MatchArena() {
       const latest = driverLatestRef.current;
       const latestElim = latest.isNoMercy ? latest.noMercyState?.eliminated : undefined;
       const latestScores = latest.isNoMercy ? latest.noMercyState?.scores : undefined;
-      if (!shouldMatchBeCompleted(latest.seats, latest.tokens, latestElim)) return;
+      if (!shouldMatchBeCompleted(latest.seats, latest.tokens, latestElim, latest.isTeamMode)) return;
 
       const finalized = finalizeMatchStandings({
         seats: latest.seats,
@@ -4393,6 +4629,7 @@ export function MatchArena() {
         scores: latestScores,
         existingWinnerColor: latest.existingWinnerColor,
         existingWinnerUid: latest.existingWinnerUid,
+        teamMode: latest.isTeamMode,
       });
 
       const showClientFallbackSummary = () => {
@@ -4579,6 +4816,7 @@ export function MatchArena() {
       hostName: profile.displayName,
       maxPlayers: activeRoom.maxPlayers,
       mode: activeRoom.mode,
+      teamMode: activeRoom.teamMode,
     });
     const result = await shareViaWhatsApp({
       title: `Join my Ludo Crown Table (${activeRoom.roomCode})`,
@@ -4597,6 +4835,7 @@ export function MatchArena() {
       hostName: profile.displayName,
       maxPlayers: activeRoom.maxPlayers,
       mode: activeRoom.mode,
+      teamMode: activeRoom.teamMode,
     });
     const result = await shareInviteOrResult({
       title: `Join my Ludo Crown Table (${activeRoom.roomCode})`,
@@ -4856,6 +5095,8 @@ export function MatchArena() {
   const arenaBackStateRef = useRef({
     exitConfirmOpen,
     offlineExitConfirmOpen,
+    nmGuideOpen,
+    tableMenuOpen,
     inviteModalOpen,
     waitingExtrasOpen,
     tauntTrayOpen,
@@ -4874,6 +5115,8 @@ export function MatchArena() {
   arenaBackStateRef.current = {
     exitConfirmOpen,
     offlineExitConfirmOpen,
+    nmGuideOpen,
+    tableMenuOpen,
     inviteModalOpen,
     waitingExtrasOpen,
     tauntTrayOpen,
@@ -4899,6 +5142,14 @@ export function MatchArena() {
       }
       if (s.offlineExitConfirmOpen) {
         setOfflineExitConfirmOpen(false);
+        return;
+      }
+      if (s.nmGuideOpen) {
+        setNmGuideOpen(false);
+        return;
+      }
+      if (s.tableMenuOpen) {
+        setTableMenuOpen(false);
         return;
       }
       if (s.inviteModalOpen) {
@@ -5142,10 +5393,25 @@ export function MatchArena() {
     });
   };
 
+  const cleanLiveStatusText = (raw: string | null | undefined): string => {
+    if (!raw) return '';
+    return raw
+      .replace(/\s*\(Bot\)\s*/gi, ' ')
+      .replace(/\s+—\s+moving pawn\.{0,3}/i, ' · Moving...')
+      .replace(/\s+—\s+choosing a pawn\.{0,3}/i, ' · Choosing...')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  };
+
   const renderSeatPill = (seat: RoomSeat) => {
     const seatRank = seat.finishRank;
     const isEliminatedNm = Boolean(isNoMercy && noMercyState?.eliminated?.[seat.color]);
-    const seatDone = typeof seatRank === 'number' || isEliminatedNm;
+    const seatTeam = isTeamMode ? getTeamForColor(seat.color) : null;
+    const seatContendingNow = isSeatContending(seat, tokens, eliminatedColors, seats, isTeamMode);
+    const seatAssistActive = Boolean(
+      isTeamMode && !isEliminatedNm && isSeatFinished(seat, tokens) && seatContendingNow
+    );
+    const seatDone = (typeof seatRank === 'number' && !seatAssistActive) || isEliminatedNm;
     const active = !seatDone && seat.color === displayActiveColor && gameStatus === 'playing';
     const isRemoteSeatRolling =
       !seatDone &&
@@ -5169,10 +5435,42 @@ export function MatchArena() {
     );
 
     const isAutoSeat = !seatDone && isOnline && !seat.isBot && Boolean(seat.autoPlay || seat.away);
-    const countdownLeft =
-      active && isOnline && !seat.isBot && !isAutoSeat && !isRemoteSeatRolling && turnIdleSeconds >= 3
-        ? Math.max(1, ONLINE_TURN_TIMEOUT_SECONDS - turnIdleSeconds)
-        : null;
+    const showGraceWarning =
+      !seatDone && !isAutoSeat && isOnline && !seat.isBot && (seat.missedTurns || 0) === 1;
+    const isLiveTimedTurn = Boolean(
+      active && isOnline && !seat.isBot && !isAutoSeat && !isRemoteSeatRolling
+    );
+    const countdownLeft = isLiveTimedTurn
+      ? Math.max(1, ONLINE_TURN_TIMEOUT_SECONDS - Math.max(0, turnIdleSeconds))
+      : null;
+    const timerRemainPct = isLiveTimedTurn
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            ((ONLINE_TURN_TIMEOUT_SECONDS - Math.max(0, turnIdleSeconds)) /
+              ONLINE_TURN_TIMEOUT_SECONDS) *
+              100
+          )
+        )
+      : 100;
+    const isTimerUrgent = Boolean(isLiveTimedTurn && timerRemainPct <= 28);
+    const timerBarColor = !isLiveTimedTurn
+      ? meta.fill
+      : timerRemainPct > 50
+        ? '#10B981'
+        : timerRemainPct > 28
+          ? '#F59E0B'
+          : '#E11D48';
+    const timerBarGradient = !isLiveTimedTurn
+      ? `linear-gradient(90deg, ${meta.dark}, ${meta.ring}, ${meta.fill}, ${meta.dark})`
+      : timerRemainPct > 50
+        ? 'linear-gradient(90deg, #059669, #34D399, #10B981, #059669)'
+        : timerRemainPct > 28
+          ? 'linear-gradient(90deg, #D97706, #FDE047, #F59E0B, #D97706)'
+          : 'linear-gradient(90deg, #BE123C, #FB7185, #F43F5E, #BE123C)';
+    const isMyActiveTurnCard = Boolean(active && isMe && !isAutoSeat);
+    const homeCount = (tokens[seat.color] || []).filter((s) => s === 56).length;
 
     const rankBadgeStyle =
       seatRank === 1
@@ -5183,175 +5481,284 @@ export function MatchArena() {
             ? 'bg-gradient-to-b from-[#FED7AA] to-[#FB923C] border-[#C2410C] text-[#7C2D12]'
             : 'bg-[#E2E8F0] border-[#94A3B8] text-[#334155]';
 
+    const inactiveCardStyle =
+      seatTeam === 'A'
+        ? 'bg-gradient-to-b from-[#FFFDF5] to-[#FEF9E7] border-[#F59E0B]/65 shadow-[0_2px_0_rgba(217,119,6,0.22)]'
+        : seatTeam === 'B'
+          ? 'bg-gradient-to-b from-[#FFFFFF] to-[#EFF6FF] border-[#3B82F6]/55 shadow-[0_2px_0_rgba(37,99,235,0.2)]'
+          : 'bg-gradient-to-b from-white to-[#F8FBFF] border-[#CBD5E1] shadow-[0_2px_0_rgba(148,163,184,0.35)]';
+
+    const showLiveSeatDie = Boolean(
+      active && (effectiveRollingAnim || (diceValue >= 1 && diceValue <= 6))
+    );
+    const seatDieLandedSix = Boolean(showLiveSeatDie && !effectiveRollingAnim && diceValue === 6);
+
+    const hasSubRowStats = Boolean(
+      (isMe && !isPassAndPlay && (profile.winStreak || 0) >= 2) ||
+        (isNoMercy && noMercyState?.variant === 'battle_royale' && !isEliminatedNm) ||
+        (isNoMercy && noMercyState?.variant === 'chase_leader') ||
+        isCrownedLeader ||
+        nmShields > 0 ||
+        nmDodges > 0 ||
+        nmFrozen > 0 ||
+        showGraceWarning ||
+        homeCount > 0 ||
+        seatTeam
+    );
+
     return (
       <div
         key={seat.uid}
-        className={`relative rounded-xl px-2 py-1 border-2 flex items-center gap-1.5 transition-all duration-200 min-w-0 min-h-[38px] ${
+        className={`relative rounded-2xl border-2 px-2 py-1 flex flex-col justify-center min-w-0 h-[52px] transition-all duration-200 ${
           isEliminatedNm
             ? 'bg-[#FFF1F2] border-[#FDA4AF] opacity-65'
             : seatDone
               ? seatRank === 1
-                ? 'bg-gradient-to-r from-[#FFFDF0] to-[#FEF9C3] border-[#EAB308] shadow-[0_2px_0_#CA8A04]'
+                ? 'bg-gradient-to-r from-[#FFFDF0] to-[#FEF9C3] border-[#EAB308] shadow-[0_2.5px_0_#CA8A04]'
                 : 'bg-[#F8FAFC] border-[#94A3B8]'
-              : active
-                ? 'bg-[#FEF9C3] border-[#111827] shadow-[0_2px_0_#111827]'
-                : isCrownedLeader
-                  ? 'bg-[#FFFBEB] border-[#F59E0B]'
-                  : 'bg-white/95 border-[#CBD5E1]'
+              : isMyActiveTurnCard
+                ? 'bg-gradient-to-b from-[#FFFDF0] via-[#FEF08A] to-[#FDE047] border-[#111827] shadow-[0_3px_0_#111827]'
+                : active
+                  ? 'bg-gradient-to-b from-white via-[#F8FAFC] to-[#EFF6FF] border-[#111827] shadow-[0_3px_0_#111827]'
+                  : isCrownedLeader
+                    ? 'bg-gradient-to-b from-[#FFFBEB] to-[#FEF3C7] border-[#D97706] shadow-[0_2px_0_rgba(217,119,6,0.35)]'
+                    : inactiveCardStyle
         }`}
       >
+        {/* Clipped Glossy Specular Sheen Sweep on Active Turn Card */}
+        {active && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-[14px] overflow-hidden"
+          >
+            <span
+              className="absolute inset-y-0 -left-1/3 w-1/2 animate-turn-card-sheen"
+              style={{
+                background: isMyActiveTurnCard
+                  ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.72), transparent)'
+                  : `linear-gradient(90deg, transparent, ${meta.ring}38, transparent)`,
+              }}
+            />
+          </div>
+        )}
+
         {bubble && (
-          <div className="absolute -top-6 left-2 z-20 px-2.5 py-0.5 rounded-lg bg-[#111827] border border-white/20 text-white text-[10px] font-extrabold shadow-lg whitespace-nowrap animate-pop-in">
+          <div className="absolute -top-6 left-2 z-20 px-2.5 py-0.5 rounded-lg bg-[#111827] border border-white/25 text-white text-[10px] font-extrabold shadow-lg whitespace-nowrap animate-pop-in">
             {bubble}
           </div>
         )}
-        <div className={`relative shrink-0 ${active ? 'animate-character-idle' : ''}`}>
-          <PlayerAvatar
-            avatarId={seat.avatarId}
-            frameId={seat.avatarFrame}
-            size="xs"
-            alt={seat.name}
-          />
-          <span
-            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-[1.5px] border-white shadow-xs"
-            style={{ backgroundColor: meta.fill }}
-            aria-label={meta.label}
-          />
-        </div>
 
-        <div className="min-w-0 flex-1 flex items-center justify-between gap-1">
-          <div className="min-w-0 flex items-center gap-1">
-            <span className="text-[11px] sm:text-xs font-extrabold truncate leading-tight text-[#111827]">
-              {isMe ? 'You' : seat.name.replace(/\s*\(Bot\)\s*/gi, '')}
-            </span>
-            {isMe && !isPassAndPlay && (profile.winStreak || 0) >= 2 && (
-              <span
-                className="inline-flex items-center gap-0.5 text-[10px] font-mono font-black text-[#EA580C] shrink-0 leading-none"
-                title={`${profile.winStreak}-win streak`}
-              >
-                <Flame className="w-2.5 h-2.5 fill-current" />
-                {profile.winStreak}
-              </span>
-            )}
-            {isNoMercy && noMercyState?.variant === 'battle_royale' && !isEliminatedNm && (
-              <span className="inline-flex items-center gap-0.5 text-[10px] text-[#E11D48] font-black shrink-0 leading-none">
-                <Heart className="w-2.5 h-2.5 fill-current" />
-                {nmLives}
-              </span>
-            )}
-            {isNoMercy && noMercyState?.variant === 'chase_leader' && (
-              <span className="text-[10px] font-mono font-black text-[#B45309] shrink-0 leading-none">
-                {nmScore}p
-              </span>
-            )}
+        {/* Main Row: Rock-Solid Contained Avatar + 2-Line Info Stack + Live Roll Die */}
+        <div className="relative flex items-center gap-1.5 min-w-0">
+          <div className="relative shrink-0">
+            <PlayerAvatar
+              avatarId={seat.avatarId}
+              frameId={seat.avatarFrame}
+              size="xs"
+              alt={seat.name}
+            />
+            <span
+              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-[1.5px] border-white shadow-xs"
+              style={{ backgroundColor: meta.fill }}
+              aria-label={meta.label}
+            />
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {isEliminatedNm ? (
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border bg-[#FFE4E6] border-[#E11D48] text-[#BE123C] text-[9px] font-display font-black leading-none">
-                <Skull className="w-2.5 h-2.5" />
-                KO
+          {/* Clean Locked-Height 2-Row Content Stack — Zero Overlap, Zero Height Shift */}
+          <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+            {/* Row 1: Player Name + Essential Status (hidden when Live Roll Die occupies right slot) */}
+            <div className="min-w-0 flex items-center justify-between gap-1">
+              <span className="text-[11.5px] sm:text-xs font-display font-extrabold truncate leading-tight text-[#111827]">
+                {isMe ? 'You' : seat.name.replace(/\s*\(Bot\)\s*/gi, '')}
               </span>
-            ) : typeof seatRank === 'number' ? (
-              <span
-                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-display font-black leading-none ${rankBadgeStyle}`}
-              >
-                {seatRank === 1 && <Crown className="w-2.5 h-2.5" />}
-                #{seatRank}
-              </span>
-            ) : (
-              <>
-                {isCrownedLeader && (
-                  <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-[#FACC15] border border-[#111827] text-[#111827] text-[8px] font-display font-black leading-none">
-                    <Crown className="w-2.5 h-2.5" />
-                  </span>
-                )}
-                {nmShields > 0 && (
-                  <span
-                    className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md border text-[8px] font-black leading-none bg-[#E0F2FE] border-[#38BDF8] text-[#0369A1]"
-                    title={`${nmShields} Iron Shield charge`}
-                  >
-                    <Shield className="w-2.5 h-2.5" />
-                    {nmShields}
-                  </span>
-                )}
-                {nmDodges > 0 && (
-                  <span
-                    className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md border text-[8px] font-black leading-none bg-[#CCFBF1] border-[#2DD4BF] text-[#0F766E]"
-                    title={`${nmDodges} Shadow Dodge charge`}
-                  >
-                    <Ghost className="w-2.5 h-2.5" />
-                    {nmDodges}
-                  </span>
-                )}
-                {nmFrozen > 0 && (
-                  <span
-                    className="inline-flex items-center px-1 py-0.5 rounded-md border text-[8px] font-black leading-none bg-[#CFFAFE] border-[#06B6D4] text-[#0E7490]"
-                    title="Frozen"
-                  >
-                    <Snowflake className="w-2.5 h-2.5" />
-                  </span>
-                )}
-                {isOnline && isMe && gameStatus === 'playing' && (
-                  <button
-                    type="button"
-                    disabled={controlSyncBusy}
-                    onClick={() => void handleToggleAutoPlay(!seat.autoPlay)}
-                    aria-pressed={Boolean(seat.autoPlay)}
-                    title={
-                      seat.autoPlay
-                        ? 'Auto-Play ON — tap to resume control (no rewards if finished on Auto)'
-                        : 'Toggle Auto-Play for your turns'
-                    }
-                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-display font-black leading-none cursor-pointer transition-all disabled:opacity-60 ${
-                      seat.autoPlay
-                        ? 'bg-[#F59E0B] border-[#111827] text-[#111827] shadow-[0_1px_0_#111827]'
-                        : 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569] hover:border-[#111827] hover:text-[#111827]'
-                    }`}
-                  >
-                    <Bot className="w-2.5 h-2.5" />
-                    <span>{controlSyncBusy ? '...' : seat.autoPlay ? 'AUTO' : 'Auto'}</span>
-                  </button>
-                )}
-                {!isMe && isAutoSeat && (
-                  <span
-                    className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-[#FEF3C7] border border-[#D97706] text-[#B45309] text-[8px] font-display font-black leading-none"
-                    title="Auto-Play Bot covering turns until player returns"
-                  >
-                    <Bot className="w-2.5 h-2.5" />
-                  </span>
-                )}
-                {!isAutoSeat && isOnline && !seat.isBot && (seat.missedTurns || 0) === 1 && (
-                  <span
-                    className="inline-flex items-center px-1 py-0.5 rounded-md bg-[#FFEDD5] border border-[#EA580C] text-[#C2410C] text-[8px] font-display font-black leading-none"
-                    title="1 missed turn — 1 more missed turn enables Auto-Play"
-                  >
-                    1/2
-                  </span>
-                )}
-                {active && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md text-[9px] font-display font-black shrink-0 leading-none ${
-                      isRemoteSeatRolling
-                        ? 'bg-[#E11D48] text-white animate-pulse'
-                        : countdownLeft !== null
-                          ? 'bg-[#D97706] text-white animate-pulse'
-                          : 'bg-[#1D4ED8] text-white'
-                    }`}
-                  >
-                    {isRemoteSeatRolling
-                      ? 'ROLL'
-                      : countdownLeft !== null
-                        ? `${countdownLeft}s`
-                        : isMe && !isAutoSeat
-                          ? 'YOU'
-                          : 'TURN'}
-                  </span>
-                )}
-              </>
-            )}
+
+              {!showLiveSeatDie && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {isEliminatedNm ? (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border bg-[#FFE4E6] border-[#E11D48] text-[#BE123C] text-[9px] font-display font-black leading-none">
+                      <Skull className="w-2.5 h-2.5" />
+                      KO
+                    </span>
+                  ) : typeof seatRank === 'number' && !seatAssistActive ? (
+                    <span
+                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-display font-black leading-none ${rankBadgeStyle}`}
+                    >
+                      {seatRank === 1 && <Crown className="w-2.5 h-2.5" />}
+                      #{seatRank}
+                    </span>
+                  ) : isTimerUrgent && countdownLeft !== null ? (
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#E11D48] border border-[#111827] text-white text-[9px] font-mono font-black leading-none animate-pulse">
+                      {countdownLeft}s
+                    </span>
+                  ) : isMyActiveTurnCard ? (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#111827] text-[#FEF08A] text-[8.5px] font-display font-black leading-none">
+                      <Sparkles className="w-2.5 h-2.5 fill-[#FACC15] text-[#FACC15]" />
+                      <span>YOU</span>
+                    </span>
+                  ) : seatAssistActive ? (
+                    <span
+                      className="px-1.5 py-0.5 rounded-md border bg-[#ECFDF5] border-[#10B981] text-[#047857] text-[8px] font-display font-black leading-none"
+                      title="All 4 pawns home — assisting teammate"
+                    >
+                      ALLY
+                    </span>
+                  ) : isAutoSeat ? (
+                    <span
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FEF3C7] border border-[#D97706] text-[#92400E] text-[8px] font-display font-black leading-none"
+                      title="Auto-Play active"
+                    >
+                      <Bot className="w-2.5 h-2.5" />
+                      AUTO
+                    </span>
+                  ) : null}
+                </div>
+              )}
+            </div>
+
+            {/* Row 2: Clean Unboxed Typographic Metadata (Team · Score · Buffs) */}
+            <div className="min-w-0 flex items-center gap-1.5 leading-none overflow-hidden">
+              {seatTeam && (
+                <span
+                  className={`text-[9px] font-display font-black tracking-wide shrink-0 ${
+                    seatTeam === 'A' ? 'text-[#B45309]' : 'text-[#1D4ED8]'
+                  }`}
+                >
+                  {seatTeam === 'A' ? 'Gold' : 'Blue'}
+                </span>
+              )}
+              {isNoMercy && noMercyState?.variant === 'battle_royale' && !isEliminatedNm && (
+                <span className="inline-flex items-center gap-0.5 text-[10px] text-[#E11D48] font-mono font-black tabular-nums shrink-0">
+                  <Heart className="w-2.5 h-2.5 fill-current" />
+                  {nmLives}
+                </span>
+              )}
+              {isNoMercy && noMercyState?.variant === 'chase_leader' && (
+                <span className="text-[10px] font-mono font-black tabular-nums text-[#92400E] shrink-0">
+                  {nmScore}p
+                </span>
+              )}
+              {isCrownedLeader && (
+                <span
+                  className="inline-flex items-center text-[#D97706] shrink-0"
+                  title="Current Leader"
+                >
+                  <Crown className="w-2.5 h-2.5 fill-[#FACC15]" />
+                </span>
+              )}
+              {nmShields > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 text-[9.5px] font-mono font-black text-[#1D4ED8] shrink-0"
+                  title={`${nmShields} Iron Shield`}
+                >
+                  <Shield className="w-2.5 h-2.5 fill-[#BAE6FD]" />
+                  {nmShields}
+                </span>
+              )}
+              {nmDodges > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 text-[9.5px] font-mono font-black text-[#0F766E] shrink-0"
+                  title={`${nmDodges} Shadow Dodge`}
+                >
+                  <Ghost className="w-2.5 h-2.5" />
+                  {nmDodges}
+                </span>
+              )}
+              {nmFrozen > 0 && (
+                <span
+                  className="inline-flex items-center text-[#0284C7] shrink-0"
+                  title="Frozen"
+                >
+                  <Snowflake className="w-2.5 h-2.5" />
+                </span>
+              )}
+              {isMe && !isPassAndPlay && (profile.winStreak || 0) >= 2 && (
+                <span
+                  className="inline-flex items-center gap-0.5 text-[9.5px] font-mono font-black tabular-nums text-[#EA580C] shrink-0"
+                  title={`${profile.winStreak}-win streak`}
+                >
+                  <Flame className="w-2.5 h-2.5 fill-current" />
+                  {profile.winStreak}
+                </span>
+              )}
+              {showGraceWarning && (
+                <span
+                  className="px-1 py-0.5 rounded bg-[#FFEDD5] border border-[#EA580C] text-[#C2410C] text-[8px] font-display font-black leading-none shrink-0"
+                  title="1 missed turn — 1 more enables Auto-Play"
+                >
+                  1/2
+                </span>
+              )}
+              {!isNoMercy && homeCount > 0 && (
+                <span className="text-[9.5px] font-mono font-bold tabular-nums text-[#059669] shrink-0">
+                  {homeCount}/4
+                </span>
+              )}
+              {!hasSubRowStats && (
+                <span className="text-[9.5px] font-semibold text-[#64748B] truncate">
+                  {meta.label}
+                </span>
+              )}
+            </div>
           </div>
+
+          {/* Live 3D Seat Dice Window — Always visible when ANY player rolls or lands a face */}
+          {showLiveSeatDie && (
+            <div
+              key={`${seat.color}-die-${effectiveRollingAnim ? 'rolling' : `${diceValue}-${turnCount}`}`}
+              className={`relative shrink-0 flex items-center justify-center ${
+                !effectiveRollingAnim ? 'animate-seat-die-pop' : ''
+              }`}
+              aria-label={
+                effectiveRollingAnim
+                  ? `${seat.name} rolling dice`
+                  : `${seat.name} rolled ${diceValue}`
+              }
+            >
+              {seatDieLandedSix && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-1 rounded-xl border-2 border-[#F59E0B] animate-seat-six-ring"
+                />
+              )}
+              <TactileDieFace
+                value={diceValue}
+                rolling={effectiveRollingAnim}
+                diceThemeId={profile.diceTheme}
+                goldSixHighlight={seatDieLandedSix}
+                size="xs"
+              />
+            </div>
+          )}
         </div>
+
+        {/* Recessed Glowing Liquid-Energy Timer Bar with Spark Head (Neatly inset inside card) */}
+        {active && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none relative mt-1 h-[4px] w-full rounded-full bg-[#0F172A]/12 shadow-inner"
+          >
+            <div
+              className={`relative h-full rounded-full animate-timer-flow transition-[width] duration-700 ease-linear ${
+                isTimerUrgent ? 'animate-timer-urgent' : ''
+              }`}
+              style={{
+                width: `${Math.max(isLiveTimedTurn ? 4 : 100, timerRemainPct)}%`,
+                backgroundImage: timerBarGradient,
+                boxShadow: `0 0 6px ${timerBarColor}99`,
+              }}
+            >
+              {/* Bright Glowing Spark Tip at the Leading Edge */}
+              {isLiveTimedTurn && timerRemainPct > 3 && (
+                <span
+                  className="absolute -right-[3px] top-1/2 w-[6px] h-[6px] rounded-full bg-white animate-timer-spark"
+                  style={{
+                    boxShadow: `0 0 5px 1.5px ${timerBarColor}, 0 0 10px ${timerBarColor}`,
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        )}
       </div>
     );
   };
@@ -5460,26 +5867,26 @@ export function MatchArena() {
     > = {
       red: {
         bg: 'bg-gradient-to-b from-[#FFF1F5] to-[#FECDD3]',
-        pillBg: 'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48]',
+        pillBg: 'bg-gradient-to-b from-[#F43F5E] to-[#BE123C]',
         pillText: 'text-white',
         readyText: 'text-[#BE123C]',
-        badgeBg: 'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48]',
+        badgeBg: 'bg-gradient-to-b from-[#F43F5E] to-[#BE123C]',
         badgeText: 'text-white',
       },
       green: {
-        bg: 'bg-gradient-to-b from-[#ECFFF6] to-[#A7F3D0]',
-        pillBg: 'bg-gradient-to-b from-[#34F59F] to-[#059669]',
+        bg: 'bg-gradient-to-b from-[#F0FDF4] to-[#BBF7D0]',
+        pillBg: 'bg-gradient-to-b from-[#1EA84C] to-[#166534]',
         pillText: 'text-white',
-        readyText: 'text-[#047857]',
-        badgeBg: 'bg-gradient-to-b from-[#34F59F] to-[#059669]',
+        readyText: 'text-[#15803D]',
+        badgeBg: 'bg-gradient-to-b from-[#1EA84C] to-[#166534]',
         badgeText: 'text-white',
       },
       blue: {
-        bg: 'bg-gradient-to-b from-[#EFF8FF] to-[#BAE6FD]',
-        pillBg: 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8]',
+        bg: 'bg-gradient-to-b from-[#EFF6FF] to-[#BFDBFE]',
+        pillBg: 'bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8]',
         pillText: 'text-white',
         readyText: 'text-[#1D4ED8]',
-        badgeBg: 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8]',
+        badgeBg: 'bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8]',
         badgeText: 'text-white',
       },
       yellow: {
@@ -5525,6 +5932,18 @@ export function MatchArena() {
       }
     };
 
+    const handleSwitchWaitingTeamSeat = async (targetColor: PlayerColor) => {
+      if (switchingTeamColor || startingMatch) return;
+      setSwitchingTeamColor(targetColor);
+      try {
+        await switchWaitingRoomTeam(targetColor);
+      } finally {
+        setSwitchingTeamColor(null);
+      }
+    };
+
+    const isWaitingTeamRoom = Boolean(activeRoom.teamMode);
+
     const nmHeaderPillStyle =
       activeVariantId === 'custom_draft'
         ? 'bg-[#DBEAFE] border-[#111827] text-[#1D4ED8]'
@@ -5544,17 +5963,21 @@ export function MatchArena() {
             : 'game-btn-crimson'
       : 'game-btn-blue';
 
-    const waitingModeStartLabel = isNoMercyRoom
-      ? activeVariantId === 'custom_draft'
-        ? 'Start Draft Match'
-        : activeVariantId === 'battle_royale'
-          ? 'Start Royale Match'
-          : activeVariantId === 'chase_leader'
-            ? 'Start Chase Match'
-            : 'Start Classic Match'
-      : activeRoom.mode === 'quick'
-        ? 'Start Quick Match'
-        : 'Start Classic Match';
+    const waitingModeStartLabel = isWaitingTeamRoom
+      ? isNoMercyRoom
+        ? 'Start 2v2 Arena'
+        : 'Start 2v2 Match'
+      : isNoMercyRoom
+        ? activeVariantId === 'custom_draft'
+          ? 'Start Draft Match'
+          : activeVariantId === 'battle_royale'
+            ? 'Start Royale Match'
+            : activeVariantId === 'chase_leader'
+              ? 'Start Chase Match'
+              : 'Start Classic Match'
+        : activeRoom.mode === 'quick'
+          ? 'Start Quick Match'
+          : 'Start Classic Match';
 
     const waitingSeatCount = activeRoom.seats.length;
     const waitingOpenSeatsCount = Math.max(0, activeRoom.maxPlayers - waitingSeatCount);
@@ -5566,13 +5989,15 @@ export function MatchArena() {
 
     const handleLaunchWaitingOfflineFallback = async () => {
       const targetMode = activeRoom.mode;
-      const targetPlayers = activeRoom.maxPlayers;
+      const targetPlayers = activeRoom.teamMode ? 4 : activeRoom.maxPlayers;
       const targetNoMercy = activeRoom.noMercy;
+      const targetTeamMode = Boolean(activeRoom.teamMode);
       await exitActiveRoom();
       launchOfflinePractice({
         mode: targetMode,
         playerCount: targetPlayers,
         difficulty: 'tactical',
+        ...(targetTeamMode ? { teamMode: true } : {}),
         ...(targetNoMercy?.enabled ? { noMercy: targetNoMercy } : {}),
       });
     };
@@ -5583,11 +6008,11 @@ export function MatchArena() {
         <AdaptiveBannerAd position="top" />
 
         {/* Waiting Room Header */}
-        <header className="shrink-0 h-11 px-3 sm:px-6 flex items-center justify-between gap-2 bg-white/95 border-b-2 border-[#E2E8F0]">
+        <header className="shrink-0 h-11 px-2.5 sm:px-6 flex items-center justify-between gap-2 bg-white/95 border-b border-[#E2E8F0]">
           <button
             type="button"
             onClick={() => handleLeaveMatch(true)}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-display font-extrabold cursor-pointer bg-white border-2 border-[#111827] text-[#111827] hover:bg-[#F1F5F9]"
+            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-display font-extrabold cursor-pointer bg-white border border-[#CBD5E1] hover:border-[#111827] text-[#111827] hover:bg-[#F1F5F9] shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Leave</span>
@@ -5595,19 +6020,19 @@ export function MatchArena() {
 
           {isNoMercyRoom ? (
             <div
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border-2 text-[10px] font-display font-black uppercase tracking-wider whitespace-nowrap shadow-[0_2px_0_#111827] ${nmHeaderPillStyle}`}
+              className={`min-w-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full border-2 text-[10px] font-display font-black uppercase tracking-wide shadow-[0_2px_0_#111827] ${nmHeaderPillStyle}`}
             >
               {activeVariantId === 'custom_draft' ? (
-                <SlidersHorizontal className="w-3 h-3" />
+                <SlidersHorizontal className="w-3 h-3 shrink-0" />
               ) : (
-                <Zap className="w-3 h-3" />
+                <Zap className="w-3 h-3 shrink-0" />
               )}
-              <span>{nmHeaderLabel}</span>
+              <span className="truncate">{nmHeaderLabel}</span>
             </div>
           ) : (
-            <div className="text-xs font-display font-bold text-[#334155] truncate">
-              {activeRoom.visibility === 'public' ? 'Public Table' : 'Private Table'} · Stake{' '}
-              <span className="font-mono font-extrabold text-[#1D4ED8]">{activeRoom.entryStake}</span>
+            <div className="min-w-0 text-xs font-display font-bold text-[#334155] truncate text-center">
+              {activeRoom.visibility === 'public' ? 'Public Table' : 'Private Table'} ·{' '}
+              <span className="font-mono font-extrabold text-[#1D4ED8]">{activeRoom.entryStake}c</span>
             </div>
           )}
 
@@ -5697,6 +6122,7 @@ export function MatchArena() {
                   autoFillPaused={autoFillPaused}
                   publicMatchWaitSeconds={PUBLIC_MATCH_WAIT_SECONDS}
                   waitingBotLoadingSlot={waitingBotLoadingSlot}
+                  switchingTeamColor={switchingTeamColor}
                   pendingBonusPowerId={pendingNoMercyBonusPower}
                   onClaimStarterPowerAd={() =>
                     claimNoMercyStarterPowerAd({
@@ -5710,6 +6136,7 @@ export function MatchArena() {
                   onOpenInviteModal={() => setInviteModalOpen(true)}
                   onAddSlotBot={(slotColor) => void handleAddSlotBot(slotColor)}
                   onRemoveBot={(uid) => void removeWaitingRoomBot(uid)}
+                  onSwitchTeamSeat={(targetColor) => void handleSwitchWaitingTeamSeat(targetColor)}
                   onUpdateNoMercyConfig={(next) => void updateWaitingRoomNoMercyConfig(next)}
                   onToggleAutoFillPause={() => {
                     setStartError(null);
@@ -5737,7 +6164,7 @@ export function MatchArena() {
                           type="button"
                           onClick={handleCopyCode}
                           title="Copy room code"
-                          className="min-h-[36px] px-2.5 py-1 rounded-xl bg-white hover:bg-[#FEF08A] border-2 border-[#111827] font-mono text-sm sm:text-base font-black tracking-[0.1em] text-[#111827] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                          className="min-h-[36px] px-2.5 py-1 rounded-xl bg-white hover:bg-[#FEF08A] border-2 border-[#111827] font-mono text-sm sm:text-base font-black tracking-[0.08em] text-[#111827] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                         >
                           <span>{activeRoom.roomCode}</span>
                           {copiedCode ? (
@@ -5746,9 +6173,16 @@ export function MatchArena() {
                             <Copy className="w-3.5 h-3.5 text-[#475569] shrink-0" />
                           )}
                         </button>
-                        <span className="text-[11px] font-bold text-[#475569] capitalize truncate">
-                          {activeRoom.maxPlayers}P · {activeRoom.mode}
-                        </span>
+                        {isWaitingTeamRoom ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] border border-[#D97706] text-[#92400E] text-[10px] font-display font-black uppercase tracking-wide shrink-0">
+                            <Users className="w-3 h-3" />
+                            <span>2v2</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-bold text-[#475569] capitalize truncate">
+                            {activeRoom.maxPlayers}P · {activeRoom.mode}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -5758,8 +6192,8 @@ export function MatchArena() {
                           aria-label="Share on WhatsApp"
                           className="min-h-[34px] px-2.5 py-1 rounded-xl game-btn-green font-display font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
-                          <Send className="w-3 h-3 shrink-0" />
-                          <span>WhatsApp</span>
+                          <Send className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">WhatsApp</span>
                         </button>
                         <button
                           type="button"
@@ -5767,8 +6201,8 @@ export function MatchArena() {
                           aria-label="Share room code"
                           className="min-h-[34px] px-2.5 py-1 rounded-xl game-btn-blue font-display font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
-                          <Share2 className="w-3 h-3 shrink-0" />
-                          <span>Share</span>
+                          <Share2 className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">Share</span>
                         </button>
                       </div>
                     </div>
@@ -5887,136 +6321,315 @@ export function MatchArena() {
                     </div>
                   </div>
 
-                  {/* Compact Uniform 2x2 Color-Tinted Table Seats */}
-                  <div className="space-y-1.5">
+                  {/* Table Seats — 2v2 Diagonal Team Squads or Uniform 2x2 FFA Seats */}
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2 px-1">
                       <h2 className="font-display text-xs sm:text-sm font-extrabold text-[#111827]">
-                        Table seats
+                        {isWaitingTeamRoom ? '2v2 Team Squads' : 'Table seats'}
                       </h2>
                       <span className="font-mono text-[11px] font-bold text-[#475569] tabular-nums">
                         {activeRoom.seats.length} / {activeRoom.maxPlayers} joined
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 auto-rows-fr gap-2">
-                      {seatOrderColors.map((slotColor, idx) => {
-                        const seat =
-                          activeRoom.seats.find((s) => s.color === slotColor) ||
-                          activeRoom.seats[idx];
-                        const tint = seatTintMap[seat ? seat.color : slotColor];
-                        const colorLabel = PLAYER_COLOR_META[seat ? seat.color : slotColor].label;
+                    {isWaitingTeamRoom ? (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {(
+                            [
+                              {
+                                id: 'A' as const,
+                                title: 'Team Gold',
+                                subtitle: 'Red + Yellow',
+                                colors: ['red', 'yellow'] as PlayerColor[],
+                                cardCls: 'bg-[#FFFBEB] border-[#D97706]',
+                                badgeCls: 'bg-[#FEF3C7] border-[#D97706] text-[#92400E]',
+                              },
+                              {
+                                id: 'B' as const,
+                                title: 'Team Blue',
+                                subtitle: 'Green + Blue',
+                                colors: ['green', 'blue'] as PlayerColor[],
+                                cardCls: 'bg-[#EFF6FF] border-[#2563EB]',
+                                badgeCls: 'bg-[#DBEAFE] border-[#2563EB] text-[#1E40AF]',
+                              },
+                            ] as const
+                          ).map((squad) => (
+                            <div
+                              key={squad.id}
+                              className={`rounded-2xl border-2 p-2 space-y-2 ${squad.cardCls}`}
+                            >
+                              <div className="flex items-center justify-between gap-2 px-1">
+                                <span
+                                  className={`px-2 py-0.5 rounded-lg border text-[10px] font-display font-black uppercase tracking-wide ${squad.badgeCls}`}
+                                >
+                                  {squad.title}
+                                </span>
+                                <span className="text-[10px] font-bold text-[#475569]">
+                                  {squad.subtitle}
+                                </span>
+                              </div>
+                              <div className="space-y-1.5">
+                                {squad.colors.map((slotColor) => {
+                                  const seat = activeRoom.seats.find((s) => s.color === slotColor);
+                                  const tint = seatTintMap[slotColor];
+                                  const colorLabel = PLAYER_COLOR_META[slotColor].label;
+                                  const myCurrentSeat = activeRoom.seats.find((s) => s.uid === myUid);
+                                  const canSwitchHere = Boolean(
+                                    !seat && myCurrentSeat && myCurrentSeat.color !== slotColor
+                                  );
 
-                        if (!seat) {
+                                  if (!seat) {
+                                    return (
+                                      <div
+                                        key={`team-open-${slotColor}`}
+                                        className="min-h-[76px] rounded-xl border-2 border-dashed border-[#60A5FA] bg-white/95 p-2 flex flex-col justify-between gap-1.5"
+                                      >
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span
+                                            className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText} border border-[#111827]/20`}
+                                          >
+                                            {colorLabel}
+                                          </span>
+                                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2563EB] truncate">
+                                            {isWaitingAutoSearching && (
+                                              <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                                            )}
+                                            <span>{isWaitingAutoSearching ? 'Searching...' : 'Open Seat'}</span>
+                                          </span>
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5">
+                                          {canSwitchHere && (
+                                            <button
+                                              type="button"
+                                              disabled={Boolean(switchingTeamColor)}
+                                              onClick={() => void handleSwitchWaitingTeamSeat(slotColor)}
+                                              className="min-h-[36px] flex-1 px-2 py-1 rounded-xl game-btn-gold text-[11px] font-display font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                            >
+                                              {switchingTeamColor === slotColor ? 'Moving...' : 'Join Seat'}
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => setInviteModalOpen(true)}
+                                            className="min-h-[36px] px-2.5 py-1 rounded-xl game-btn-white text-[11px] font-display font-extrabold cursor-pointer whitespace-nowrap"
+                                          >
+                                            Invite
+                                          </button>
+                                          {isHost && (
+                                            <button
+                                              type="button"
+                                              disabled={waitingBotLoadingSlot === slotColor}
+                                              onClick={() => handleAddSlotBot(slotColor)}
+                                              className={`min-h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-display font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.pillBg} ${tint.pillText}`}
+                                            >
+                                              {waitingBotLoadingSlot === slotColor ? '...' : '+ Bot'}
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  }
+
+                                  const isSeatHost = seat.uid === activeRoom.hostUid;
+                                  const isSeatMe = seat.uid === myUid;
+                                  return (
+                                    <div
+                                      key={seat.uid}
+                                      className={`min-h-[76px] rounded-xl border-2 p-2 flex flex-col justify-between gap-1.5 ${tint.bg} border-[#111827] shadow-[0_2px_0_#111827]`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText}`}
+                                        >
+                                          {colorLabel}
+                                        </span>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${tint.readyText}`}>
+                                            <Check className="w-3 h-3" />
+                                            Ready
+                                          </span>
+                                          {isHost && seat.isBot && (
+                                            <button
+                                              type="button"
+                                              onClick={() => void removeWaitingRoomBot(seat.uid)}
+                                              aria-label={`Remove ${seat.name}`}
+                                              className="w-6 h-6 rounded-full bg-white/80 hover:bg-rose-600 text-[#111827] hover:text-white border border-[#111827]/20 flex items-center justify-center cursor-pointer"
+                                            >
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <div
+                                            className={`w-7 h-7 rounded-full border-2 border-[#111827] ${tint.badgeBg} ${tint.badgeText} font-display font-black text-[10px] flex items-center justify-center shrink-0`}
+                                          >
+                                            {getInitialsLocal(seat.name)}
+                                          </div>
+                                          <div className="min-w-0">
+                                            <div className="font-display text-xs font-extrabold truncate leading-tight text-[#111827]">
+                                              {seat.name}
+                                            </div>
+                                            <div className="text-[10px] font-semibold truncate text-[#475569] leading-tight">
+                                              {isSeatHost
+                                                ? isSeatMe
+                                                  ? 'You · Host'
+                                                  : 'Host'
+                                                : isSeatMe
+                                                  ? 'You'
+                                                  : seat.isBot
+                                                    ? 'Bot'
+                                                    : 'Teammate'}
+                                            </div>
+                                          </div>
+                                        </div>
+                                        {!isSeatMe && !seat.isBot && (
+                                          <FriendActionButton
+                                            target={{
+                                              uid: seat.uid,
+                                              displayName: seat.name,
+                                              avatarId: seat.avatarId,
+                                            }}
+                                            compact
+                                          />
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] px-2.5 py-1.5 text-[11px] font-semibold text-[#334155]">
+                          Diagonal allies never capture each other. Finish your 4 pawns to roll for your partner — first team with all 8 pawns home wins!
+                        </div>
+                      </>
+                    ) : (
+                      <div className="grid grid-cols-2 auto-rows-fr gap-2">
+                        {seatOrderColors.map((slotColor, idx) => {
+                          const seat =
+                            activeRoom.seats.find((s) => s.color === slotColor) ||
+                            activeRoom.seats[idx];
+                          const tint = seatTintMap[seat ? seat.color : slotColor];
+                          const colorLabel = PLAYER_COLOR_META[seat ? seat.color : slotColor].label;
+
+                          if (!seat) {
+                            return (
+                              <div
+                                key={`open-${slotColor}-${idx}`}
+                                className="h-full min-h-[78px] rounded-2xl border-2 border-dashed border-[#60A5FA] bg-white/95 p-2 flex flex-col justify-between gap-1.5 shadow-xs"
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText} border border-[#111827]/20`}
+                                  >
+                                    {colorLabel}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2563EB] truncate">
+                                    {isWaitingAutoSearching && (
+                                      <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                                    )}
+                                    <span>{isWaitingAutoSearching ? 'Searching...' : 'Open'}</span>
+                                  </span>
+                                </div>
+
+                                <div className={`grid gap-1.5 ${isHost ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInviteModalOpen(true)}
+                                    className="min-h-[34px] px-2 py-1 rounded-xl game-btn-white text-[11px] font-display font-extrabold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Invite
+                                  </button>
+                                  {isHost && (
+                                    <button
+                                      type="button"
+                                      disabled={waitingBotLoadingSlot === slotColor}
+                                      onClick={() => handleAddSlotBot(slotColor)}
+                                      className={`min-h-[34px] px-2 py-1 rounded-xl text-[11px] font-display font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.pillBg} ${tint.pillText}`}
+                                    >
+                                      {waitingBotLoadingSlot === slotColor ? '...' : '+ Bot'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          const isSeatHost = seat.uid === activeRoom.hostUid;
+                          const isSeatMe = seat.uid === myUid;
                           return (
                             <div
-                              key={`open-${slotColor}-${idx}`}
-                              className="h-full min-h-[78px] rounded-2xl border-2 border-dashed border-[#60A5FA] bg-white/95 p-2 flex flex-col justify-between gap-1.5 shadow-xs"
+                              key={seat.uid}
+                              className={`h-full min-h-[78px] rounded-2xl border-2 p-2 flex flex-col justify-between gap-1.5 ${tint.bg} border-[#111827] shadow-[0_2px_0_#111827]`}
                             >
                               <div className="flex items-center justify-between gap-1.5">
                                 <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText} border border-[#111827]/20`}
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText}`}
                                 >
                                   {colorLabel}
                                 </span>
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2563EB] truncate">
-                                  {isWaitingAutoSearching && (
-                                    <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${tint.readyText}`}>
+                                    <Check className="w-3 h-3" />
+                                    Ready
+                                  </span>
+                                  {isHost && seat.isBot && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void removeWaitingRoomBot(seat.uid)}
+                                      aria-label={`Remove ${seat.name}`}
+                                      className="w-5 h-5 rounded-full bg-white/80 hover:bg-rose-600 text-[#111827] hover:text-white border border-[#111827]/20 flex items-center justify-center cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
                                   )}
-                                  <span>{isWaitingAutoSearching ? 'Searching...' : 'Open'}</span>
-                                </span>
+                                </div>
                               </div>
 
-                              <div className={`grid gap-1.5 ${isHost ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => setInviteModalOpen(true)}
-                                  className="min-h-[34px] px-2 py-1 rounded-xl game-btn-white text-[11px] font-display font-extrabold cursor-pointer whitespace-nowrap"
-                                >
-                                  Invite
-                                </button>
-                                {isHost && (
-                                  <button
-                                    type="button"
-                                    disabled={waitingBotLoadingSlot === slotColor}
-                                    onClick={() => handleAddSlotBot(slotColor)}
-                                    className={`min-h-[34px] px-2 py-1 rounded-xl text-[11px] font-display font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.pillBg} ${tint.pillText}`}
+                              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div
+                                    className={`w-7 h-7 rounded-full border-2 border-[#111827] ${tint.badgeBg} ${tint.badgeText} font-display font-black text-[10px] flex items-center justify-center shrink-0`}
                                   >
-                                    {waitingBotLoadingSlot === slotColor ? '...' : '+ Bot'}
-                                  </button>
+                                    {getInitialsLocal(seat.name)}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="font-display text-xs font-extrabold truncate leading-tight text-[#111827]">
+                                      {seat.name}
+                                    </div>
+                                    <div className="text-[10px] font-semibold truncate text-[#475569] leading-tight">
+                                      {isSeatHost
+                                        ? 'Host'
+                                        : isSeatMe
+                                          ? 'You'
+                                          : seat.isBot
+                                            ? 'Bot'
+                                            : 'Player'}
+                                    </div>
+                                  </div>
+                                </div>
+                                {!isSeatMe && !seat.isBot && (
+                                  <FriendActionButton
+                                    target={{
+                                      uid: seat.uid,
+                                      displayName: seat.name,
+                                      avatarId: seat.avatarId,
+                                    }}
+                                    compact
+                                  />
                                 )}
                               </div>
                             </div>
                           );
-                        }
-
-                        const isSeatHost = seat.uid === activeRoom.hostUid;
-                        const isSeatMe = seat.uid === myUid;
-                        return (
-                          <div
-                            key={seat.uid}
-                            className={`h-full min-h-[78px] rounded-2xl border-2 p-2 flex flex-col justify-between gap-1.5 ${tint.bg} border-[#111827] shadow-[0_2px_0_#111827]`}
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-display font-extrabold ${tint.pillBg} ${tint.pillText}`}
-                              >
-                                {colorLabel}
-                              </span>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${tint.readyText}`}>
-                                  <Check className="w-3 h-3" />
-                                  Ready
-                                </span>
-                                {isHost && seat.isBot && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void removeWaitingRoomBot(seat.uid)}
-                                    aria-label={`Remove ${seat.name}`}
-                                    className="w-5 h-5 rounded-full bg-white/80 hover:bg-rose-600 text-[#111827] hover:text-white border border-[#111827]/20 flex items-center justify-center cursor-pointer"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-1.5 min-w-0">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <div
-                                  className={`w-7 h-7 rounded-full border-2 border-[#111827] ${tint.badgeBg} ${tint.badgeText} font-display font-black text-[10px] flex items-center justify-center shrink-0`}
-                                >
-                                  {getInitialsLocal(seat.name)}
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="font-display text-xs font-extrabold truncate leading-tight text-[#111827]">
-                                    {seat.name}
-                                  </div>
-                                  <div className="text-[10px] font-semibold truncate text-[#475569] leading-tight">
-                                    {isSeatHost
-                                      ? 'Host'
-                                      : isSeatMe
-                                        ? 'You'
-                                        : seat.isBot
-                                          ? 'Bot'
-                                          : 'Player'}
-                                  </div>
-                                </div>
-                              </div>
-                              {!isSeatMe && !seat.isBot && (
-                                <FriendActionButton
-                                  target={{
-                                    uid: seat.uid,
-                                    displayName: seat.name,
-                                    avatarId: seat.avatarId,
-                                  }}
-                                  compact
-                                />
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-2.5 pt-0.5">
@@ -6265,7 +6878,7 @@ export function MatchArena() {
                       <button
                         type="button"
                         disabled={startingMatch}
-                        onClick={() => void triggerHostStart(waitingSeatCount < 2)}
+                        onClick={() => void triggerHostStart(isWaitingTeamRoom || waitingSeatCount < 2)}
                         className="min-h-[34px] px-2.5 py-1 rounded-lg game-btn-red font-display font-extrabold text-[10px] cursor-pointer disabled:opacity-60 whitespace-nowrap"
                       >
                         Retry
@@ -6287,7 +6900,7 @@ export function MatchArena() {
                   <button
                     type="button"
                     disabled={startingMatch}
-                    onClick={() => void triggerHostStart(waitingSeatCount < 2)}
+                    onClick={() => void triggerHostStart(isWaitingTeamRoom || waitingSeatCount < 2)}
                     className={`min-h-[48px] flex-1 py-2.5 px-4 rounded-2xl ${waitingCtaClass} btn-gloss-sheen font-display font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap`}
                   >
                     <Play className="w-4 h-4 fill-current shrink-0" />
@@ -6296,13 +6909,17 @@ export function MatchArena() {
                         ? isNoMercyRoom
                           ? 'Starting Arena...'
                           : 'Starting Match...'
-                        : waitingSeatCount < 2
-                          ? `Fill Bots & ${waitingModeStartLabel}`
-                          : waitingModeStartLabel}
+                        : isWaitingTeamRoom
+                          ? waitingSeatCount < 4
+                            ? `Fill Bots & ${waitingModeStartLabel}`
+                            : waitingModeStartLabel
+                          : waitingSeatCount < 2
+                            ? `Fill Bots & ${waitingModeStartLabel}`
+                            : waitingModeStartLabel}
                     </span>
                   </button>
 
-                  {waitingSeatCount >= 2 && waitingOpenSeatsCount > 0 && (
+                  {!isWaitingTeamRoom && waitingSeatCount >= 2 && waitingOpenSeatsCount > 0 && (
                     <button
                       type="button"
                       disabled={startingMatch}
@@ -6694,40 +7311,165 @@ export function MatchArena() {
             ? turnPhase === 'roll'
               ? `${currentSeat.name.toUpperCase()} (${PLAYER_COLOR_META[currentSeat.color].label}) — ROLL DICE!`
               : `${currentSeat.name.toUpperCase()} — TAP A BOUNCING PAWN!`
-            : isMyTurn && turnPhase === 'roll'
-              ? 'YOUR TURN — TAP ROLL DICE!'
-              : isMyTurn && turnPhase === 'move'
-                ? 'YOUR TURN — TAP A BOUNCING PAWN!'
-                : `${currentSeat?.name.replace(/\s*\(Bot\)\s*/gi, '') || 'Opponent'}'s Turn...`;
+            : isMyTurn && isPartnerAssist && turnPhase === 'roll'
+              ? `PARTNER ASSIST — ROLL FOR ${PLAYER_COLOR_META[effectiveMoveColor].label.toUpperCase()}!`
+              : isMyTurn && isPartnerAssist && turnPhase === 'move'
+                ? `PARTNER ASSIST — MOVE ${PLAYER_COLOR_META[effectiveMoveColor].label.toUpperCase()}'S PAWN!`
+                : isMyTurn && turnPhase === 'roll'
+                  ? 'YOUR TURN — TAP ROLL DICE!'
+                  : isMyTurn && turnPhase === 'move'
+                    ? 'YOUR TURN — TAP A BOUNCING PAWN!'
+                    : `${currentSeat?.name.replace(/\s*\(Bot\)\s*/gi, '') || 'Opponent'}'s Turn...`;
+
+  // Live 2v2 Scoreboard & No Mercy Top-Bar Telemetry (frees full width for Power Dock below!)
+  const headerTeamScore = isTeamMode
+    ? (() => {
+        if (isNoMercy && noMercyState?.variant === 'chase_leader') {
+          const gold = (noMercyState.scores?.red || 0) + (noMercyState.scores?.yellow || 0);
+          const blue = (noMercyState.scores?.green || 0) + (noMercyState.scores?.blue || 0);
+          return { goldText: `${gold}p`, blueText: `${blue}p` };
+        }
+        if (isNoMercy && noMercyState?.variant === 'battle_royale') {
+          const gold = (noMercyState.lives?.red || 0) + (noMercyState.lives?.yellow || 0);
+          const blue = (noMercyState.lives?.green || 0) + (noMercyState.lives?.blue || 0);
+          return { goldText: `♥${gold}`, blueText: `♥${blue}` };
+        }
+        const gold =
+          (tokens.red || []).filter((s) => s === 56).length +
+          (tokens.yellow || []).filter((s) => s === 56).length;
+        const blue =
+          (tokens.green || []).filter((s) => s === 56).length +
+          (tokens.blue || []).filter((s) => s === 56).length;
+        return { goldText: `${gold}/8`, blueText: `${blue}/8` };
+      })()
+    : null;
+
+  const nmIsReversed = Boolean(isNoMercy && noMercyState?.turnDirection === -1);
+  const nmAliveCount = isNoMercy
+    ? seats.filter((s) => !s.forfeited && !noMercyState?.eliminated?.[s.color]).length
+    : seats.length;
+  // Pre-hunt countdown timer (once HUNT phase begins, HUNT/DEFEND moves inside the Leader's yard on the board!)
+  const nmChasePreHuntTimer = (() => {
+    if (
+      !isNoMercy ||
+      !noMercyState ||
+      noMercyState.variant !== 'chase_leader' ||
+      noMercyState.leaderPhaseActive
+    ) {
+      return null;
+    }
+    const remMs = Math.max(
+      0,
+      (noMercyState.startedAtMs || 0) + (noMercyState.chaseDurationMs || 0) - nmHeaderClockMs
+    );
+    const m = Math.floor(remMs / 60000);
+    const s = Math.floor((remMs % 60000) / 1000);
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  })();
+  const canOpenNmGuide = Boolean(
+    isNoMercy && noMercyState && dockActorColor && !noMercyState.eliminated?.[dockActorColor]
+  );
+  const isMyAutoPlayActive = Boolean(
+    isOnline && networkOnline && gameStatus === 'playing' && !myFinished && !myEliminated && mySeat?.autoPlay
+  );
+  const partnerAssistBoardInfo =
+    isPartnerAssist && gameStatus === 'playing' && currentSeat
+      ? {
+          assistedColor: effectiveMoveColor,
+          helperName:
+            currentSeat.uid === myUid && !currentSeat.isBot ? 'You' : currentSeat.name,
+        }
+      : null;
 
   return (
     <div className="h-full w-full flex flex-col overflow-hidden">
       {/* Dedicated Top Adaptive Banner Safe Zone (isolated above Match Header Bar for zero accidental clicks) */}
       <AdaptiveBannerAd position="top" />
 
-      {/* Top Gameplay Bar */}
-      <header className="shrink-0 h-11 px-3 sm:px-6 flex items-center justify-between gap-2 z-20 bg-white/98 border-b-2 border-[#E2E8F0]">
+      {/* Streamlined 3-Zone Top Gameplay Bar — Consistent Royal Tactile Arcade Header */}
+      <header className="relative shrink-0 h-11 px-2.5 sm:px-6 flex items-center justify-between gap-2 z-30 bg-white/98 border-b-2 border-[#BAE6FD] shadow-[0_2px_10px_rgba(37,99,235,0.08)]">
         <button
           type="button"
           onClick={() => handleLeaveMatch(false)}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-display font-extrabold cursor-pointer bg-white border-2 border-[#111827] text-[#111827] hover:bg-[#F1F5F9]"
+          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-display font-extrabold cursor-pointer bg-white border-2 border-[#111827] shadow-[0_2px_0_#111827] active:translate-y-0.5 text-[#111827] shrink-0"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>Exit</span>
         </button>
 
-        <div className="min-w-0 text-center">
-          <h1 className="text-[11px] sm:text-xs font-display font-extrabold truncate text-[#111827]">
-            {isOnline
-              ? `Live Table · ${activeRoom!.roomCode}`
-              : isPassAndPlay
-                ? `Pass & Play · ${seats.length}P Offline`
-                : offlineMatch?.tournamentContext
-                  ? `${offlineMatch.tournamentContext.tournamentTitle}`
-                  : `VS Computer · ${(offlineMatch?.difficulty || 'tactical').toUpperCase()}`}
-          </h1>
+        {/* Center Zone: Clean Unboxed 2v2 Scoreboard (or Mode Label) + Compact Secondary Indicator */}
+        <div className="min-w-0 flex-1 flex items-center justify-center gap-2 overflow-hidden">
+          {headerTeamScore ? (
+            <div
+              className="inline-flex items-center gap-2 text-xs font-display font-black whitespace-nowrap shrink-0"
+              title="Team Gold (Red + Yellow) vs Team Blue (Green + Blue)"
+            >
+              <span className="inline-flex items-center gap-1 text-[#B45309]">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B] border border-[#111827]/40 shrink-0" />
+                <span className="font-mono tabular-nums">{headerTeamScore.goldText}</span>
+              </span>
+              <span className="text-[#94A3B8] text-[10px] font-bold">vs</span>
+              <span className="inline-flex items-center gap-1 text-[#1D4ED8]">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#2563EB] border border-[#111827]/40 shrink-0" />
+                <span className="font-mono tabular-nums">{headerTeamScore.blueText}</span>
+              </span>
+            </div>
+          ) : (
+            <h1 className="text-xs font-display font-extrabold truncate text-[#111827]">
+              {isNoMercy
+                ? noMercyState?.variant === 'chase_leader'
+                  ? 'Chase Leader'
+                  : noMercyState?.variant === 'battle_royale'
+                    ? 'Battle Royale'
+                    : noMercyState?.variant === 'custom_draft'
+                      ? 'Power Draft'
+                      : 'No Mercy'
+                : isOnline
+                  ? `Live · ${activeRoom!.roomCode}`
+                  : isPassAndPlay
+                    ? `Pass & Play · ${seats.length}P`
+                    : offlineMatch?.tournamentContext
+                      ? `${offlineMatch.tournamentContext.tournamentTitle}`
+                      : `VS Computer · ${(offlineMatch?.difficulty || 'tactical').toUpperCase()}`}
+            </h1>
+          )}
+
+          {/* Only show Reversed indicator when turn direction is actually flipped CCW */}
+          {nmIsReversed && (
+            <span
+              className="inline-flex items-center gap-0.5 text-[10.5px] font-display font-black text-[#4F46E5] whitespace-nowrap leading-none shrink-0"
+              title="Reversed Turn Order (Counter-Clockwise)"
+            >
+              <span className="text-[#CBD5E1] mr-0.5" aria-hidden="true">·</span>
+              <RefreshCw className="h-3 w-3 -scale-x-100" />
+              <span className="hidden sm:inline">CCW</span>
+            </span>
+          )}
+
+          {isNoMercy && noMercyState?.variant === 'battle_royale' && seats.length > 0 && (
+            <span
+              className="inline-flex items-center gap-0.5 text-[10.5px] font-mono font-black text-[#BE123C] tabular-nums leading-none shrink-0"
+              title="Survivors remaining"
+            >
+              <span className="text-[#CBD5E1] mr-0.5" aria-hidden="true">·</span>
+              <Skull className="h-3 w-3" />
+              {nmAliveCount}/{seats.length}
+            </span>
+          )}
+
+          {nmChasePreHuntTimer && (
+            <span
+              className="inline-flex items-center gap-1 text-[11px] font-mono font-black text-[#B45309] tabular-nums leading-none shrink-0"
+              title="Time until Hunt the Leader begins"
+            >
+              <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+              <Timer className="h-3 w-3 text-[#D97706]" />
+              {nmChasePreHuntTimer}
+            </span>
+          )}
         </div>
 
+        {/* Right Zone: Network Alert (only when needed) + Clean Table Settings Menu (⚙) */}
         <div className="flex items-center gap-1.5 shrink-0">
           {isOnline && networkQuality !== 'good' && (
             <button
@@ -6744,7 +7486,7 @@ export function MatchArena() {
                   ? 'Offline — tap to reconnect'
                   : 'Poor network — tap to sync live board'
               }
-              className={`min-h-[32px] px-1.5 py-1 rounded-xl border-2 inline-flex items-center gap-1 text-[10px] font-display font-extrabold shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-70 ${
+              className={`min-h-[32px] px-1.5 py-1 rounded-xl border inline-flex items-center gap-1 text-[10px] font-display font-extrabold shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-70 ${
                 networkQuality === 'offline'
                   ? 'bg-[#FEE2E2] border-[#DC2626] text-[#B91C1C]'
                   : 'bg-[#FEF3C7] border-[#D97706] text-[#B45309]'
@@ -6766,180 +7508,309 @@ export function MatchArena() {
               </span>
             </button>
           )}
-          <span className="text-[11px] font-mono tabular-nums hidden sm:inline text-[#64748B]">
+          <span className="text-[11px] font-mono tabular-nums hidden md:inline text-[#64748B]">
             Turn {turnCount + 1}
           </span>
           <button
             type="button"
-            onClick={handleCycleBackdrop}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-2 py-1 rounded-xl text-[11px] font-display font-extrabold cursor-pointer bg-white border-2 border-[#CBD5E1] hover:border-[#111827] text-[#111827]"
-            title={`Switch background theme (${activeBackdropTheme.name})`}
-            aria-label={`Switch background theme, current: ${activeBackdropTheme.name}`}
-          >
-            <span
-              className="w-3.5 h-3.5 rounded-full border border-[#111827]/40 shrink-0"
-              style={{
-                background: `linear-gradient(135deg, ${activeBackdropTheme.swatchColors[0]}, ${activeBackdropTheme.swatchColors[1]}, ${activeBackdropTheme.swatchColors[2]})`,
-              }}
-            />
-            <Palette className="w-3.5 h-3.5 sm:hidden text-[#1D4ED8]" />
-            <span className="hidden sm:inline">{activeBackdropTheme.name}</span>
-          </button>
-          <button
-            type="button"
             onClick={toggleSoundMuted}
-            className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl cursor-pointer flex items-center justify-center bg-white border-2 border-[#CBD5E1] hover:border-[#111827] text-[#111827]"
+            className="hidden sm:flex min-h-[34px] min-w-[34px] p-1.5 rounded-xl cursor-pointer items-center justify-center bg-white border-2 border-[#111827] shadow-[0_2px_0_#111827] active:translate-y-0.5 text-[#111827]"
             aria-label={soundMuted ? 'Unmute' : 'Mute'}
           >
             {soundMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
-        </div>
-      </header>
-
-      {/* Graceful Network Disconnect / Reconnecting Status Bar */}
-      {isOnline && !networkOnline && (
-        <div
-          role="status"
-          className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-[#FEE2E2] border-[#111827] text-[#991B1B]"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <WifiOff className="w-4 h-4 shrink-0 animate-pulse text-[#DC2626]" />
-            <span className="font-display font-extrabold truncate">
-              Connection lost · Reconnecting… Auto-Play will cover your turns
-            </span>
-          </div>
           <button
             type="button"
-            onClick={() => handleLeaveMatch(true)}
-            className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#111827] shrink-0 cursor-pointer"
+            onClick={() => {
+              setTauntTrayOpen(false);
+              setTableMenuOpen((prev) => !prev);
+            }}
+            aria-expanded={tableMenuOpen}
+            aria-label="Open table settings menu"
+            title="Table Settings (Theme, Sound, Auto-Play, Guide)"
+            className={`relative min-h-[34px] min-w-[34px] p-1.5 rounded-xl cursor-pointer flex items-center justify-center transition-colors border-2 border-[#111827] shadow-[0_2px_0_#111827] active:translate-y-0.5 ${
+              tableMenuOpen
+                ? 'bg-[#FEF08A] text-[#111827]'
+                : 'bg-white hover:bg-[#F8FAFC] text-[#111827]'
+            }`}
           >
-            Home
+            <Settings className="w-4 h-4" />
+            {isMyAutoPlayActive && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#F59E0B] border border-[#111827]"
+              />
+            )}
           </button>
         </div>
-      )}
 
-      {isOnline && networkOnline && reconnecting && (
-        <div
-          role="status"
-          className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-center gap-2 text-xs bg-[#DCFCE7] border-[#111827] text-[#065F46]"
-        >
-          <Wifi className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-          <span className="font-display font-extrabold">
-            Back online! Syncing live board state…
-          </span>
-        </div>
-      )}
+        {/* Clean Table Controls Popover Menu (Theme · Sound · Auto-Play · Room Code · Guide) */}
+        {tableMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              aria-hidden="true"
+              onClick={() => setTableMenuOpen(false)}
+            />
+            <div
+              role="menu"
+              aria-label="Table settings"
+              className="absolute top-[46px] right-2.5 sm:right-6 z-50 w-64 rounded-2xl bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827,0_16px_32px_rgba(15,23,42,0.22)] p-2.5 space-y-1.5 animate-pop-in text-[#111827]"
+            >
+              {isOnline && activeRoom && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-[#64748B] uppercase tracking-wide">
+                      Room Code
+                    </div>
+                    <div className="font-mono text-xs font-black tracking-wider text-[#111827]">
+                      {activeRoom.roomCode}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyCode}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#111827] text-[11px] font-display font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-3 h-3 text-[#059669]" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3 text-[#475569]" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
-      {/* Auto-Play Active Take-Control Bar */}
-      {isOnline && networkOnline && gameStatus === 'playing' && !myFinished && !myEliminated && mySeat?.autoPlay && (
-        <div
-          role="status"
-          className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#FEF9C3] to-[#FDE68A] border-[#111827] text-[#111827]"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Bot className="w-4 h-4 shrink-0 text-[#B45309]" />
-            <span className="font-display font-extrabold truncate">
-              Auto-Play ON (no rewards if finished on Auto)
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={controlSyncBusy}
-            onClick={() => void handleToggleAutoPlay(false)}
-            className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl game-btn-blue text-xs font-display font-extrabold shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <Hand className="w-3.5 h-3.5" />
-            {controlSyncBusy ? 'Syncing...' : 'Take Control'}
-          </button>
-        </div>
-      )}
-
-      {/* Knocked Out (KO) Graceful Spectator / Clean Exit Bar */}
-      {gameStatus === 'playing' && myEliminated && !matchSummary && (
-        <div
-          role="status"
-          className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#FEE2E2] via-[#FECACA] to-[#FEF2F2] border-[#111827] text-[#7F1D1D]"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Skull className="w-4 h-4 shrink-0 text-[#DC2626]" />
-            <span className="font-display font-extrabold truncate">
-              {matchShouldCompleteNow
-                ? 'Match complete · Finalizing results…'
-                : `Knocked Out (KO) · Spectating ${remainingActiveSeatsCount} remaining`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleLeaveMatch(true)}
-            className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#111827] shrink-0 cursor-pointer"
-          >
-            Exit Home
-          </button>
-        </div>
-      )}
-
-      {/* Live Spectating Bar */}
-      {gameStatus === 'playing' && !myEliminated && (isSpectating || (myFinished && !matchSummary)) && (
-        <div
-          role="status"
-          className="shrink-0 z-20 border-b-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#ECFDF5] via-[#DCFCE7] to-[#FEF9C3] border-[#111827] text-[#111827]"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Eye className="w-4 h-4 shrink-0 text-[#047857]" />
-            <span className="font-display font-extrabold truncate">
-              Spectating · You finished #{myFinishRank || 1} · {remainingActiveSeatsCount} still racing
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {personalFinishSummary && (
               <button
                 type="button"
-                onClick={() => setMatchSummary(personalFinishSummary)}
-                className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#1D4ED8] cursor-pointer"
+                onClick={toggleSoundMuted}
+                className="w-full min-h-[42px] px-2.5 py-2 rounded-xl hover:bg-[#F8FAFC] flex items-center justify-between gap-2 text-left cursor-pointer"
               >
-                My Result
+                <span className="inline-flex items-center gap-2 text-xs font-display font-extrabold">
+                  {soundMuted ? (
+                    <VolumeX className="w-4 h-4 text-[#64748B]" />
+                  ) : (
+                    <Volume2 className="w-4 h-4 text-[#1D4ED8]" />
+                  )}
+                  <span>Sound Effects</span>
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-display font-black ${
+                    soundMuted ? 'bg-[#F1F5F9] text-[#64748B]' : 'bg-[#DCFCE7] text-[#047857]'
+                  }`}
+                >
+                  {soundMuted ? 'OFF' : 'ON'}
+                </span>
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={handleCycleBackdrop}
+                className="w-full min-h-[42px] px-2.5 py-2 rounded-xl hover:bg-[#F8FAFC] flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 text-xs font-display font-extrabold min-w-0">
+                  <Palette className="w-4 h-4 text-[#7C3AED] shrink-0" />
+                  <span className="truncate">Table Theme</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 shrink-0">
+                  <span
+                    className="w-3.5 h-3.5 rounded-full border border-[#111827]/30"
+                    style={{
+                      background: `linear-gradient(135deg, ${activeBackdropTheme.swatchColors[0]}, ${activeBackdropTheme.swatchColors[1]}, ${activeBackdropTheme.swatchColors[2]})`,
+                    }}
+                  />
+                  <span className="text-[11px] font-bold text-[#475569] max-w-[82px] truncate">
+                    {activeBackdropTheme.name}
+                  </span>
+                </span>
+              </button>
+
+              {isOnline && gameStatus === 'playing' && !myFinished && !myEliminated && mySeat && (
+                <button
+                  type="button"
+                  disabled={controlSyncBusy}
+                  onClick={() => {
+                    void handleToggleAutoPlay(!mySeat.autoPlay);
+                    setTableMenuOpen(false);
+                  }}
+                  className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-[#F8FAFC] flex items-center justify-between gap-2 text-left cursor-pointer disabled:opacity-60"
+                >
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-2 text-xs font-display font-extrabold">
+                      <Bot className="w-4 h-4 text-[#D97706] shrink-0" />
+                      <span>Auto-Play Bot</span>
+                    </div>
+                    <div className="text-[10px] font-semibold text-[#64748B] pl-6 leading-tight">
+                      Rewards paused while ON
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-display font-black shrink-0 ${
+                      mySeat.autoPlay
+                        ? 'bg-[#FEF3C7] border border-[#D97706] text-[#92400E]'
+                        : 'bg-[#F1F5F9] text-[#64748B]'
+                    }`}
+                  >
+                    {controlSyncBusy ? '...' : mySeat.autoPlay ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              )}
+
+              {canOpenNmGuide && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTableMenuOpen(false);
+                    setNmGuideOpen(true);
+                  }}
+                  className="w-full min-h-[42px] px-2.5 py-2 rounded-xl hover:bg-[#FFFBEB] flex items-center justify-between gap-2 text-left cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 text-xs font-display font-extrabold">
+                    <HelpCircle className="w-4 h-4 text-[#D97706]" />
+                    <span>Powers &amp; Counters</span>
+                  </span>
+                  <span className="text-[10px] font-bold text-[#B45309]">Guide</span>
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </header>
+
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden lg:overflow-y-auto no-scrollbar">
+        {/* Floating Transient Status Overlays — NEVER push or resize the Ludo board */}
+        {isOnline && !networkOnline && (
+          <div
+            role="status"
+            className="absolute top-1.5 left-2 right-2 z-30 max-w-md mx-auto rounded-2xl border-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-[#FEE2E2] border-[#111827] text-[#991B1B] shadow-[0_3px_0_#111827]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <WifiOff className="w-4 h-4 shrink-0 animate-pulse text-[#DC2626]" />
+              <span className="font-display font-extrabold truncate">
+                Connection lost · Reconnecting…
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => handleLeaveMatch(true)}
-              className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#111827] cursor-pointer"
+              className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#111827] shrink-0 cursor-pointer"
             >
               Home
             </button>
           </div>
-        </div>
-      )}
+        )}
 
-      <div className="flex-1 min-h-0 w-full overflow-hidden lg:overflow-y-auto no-scrollbar">
-        {/* MOBILE & TABLET SINGLE-SCREEN BOARD STAGE (< lg) — Container-query square fit guarantees ZERO board overlap & ZERO scroll */}
-        <div className="lg:hidden h-full w-full max-w-[460px] mx-auto flex flex-col items-stretch px-2 py-1 pb-1.5 gap-1 overflow-hidden">
-          {/* Classic Ludo keeps the Turn Status Ribbon; No Mercy replaces it with the compact 1-line Telemetry Bar */}
+        {isOnline && networkOnline && reconnecting && (
+          <div
+            role="status"
+            className="absolute top-1.5 left-2 right-2 z-30 max-w-md mx-auto rounded-2xl border-2 px-3 py-1.5 flex items-center justify-center gap-2 text-xs bg-[#DCFCE7] border-[#111827] text-[#065F46] shadow-[0_3px_0_#111827]"
+          >
+            <Wifi className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+            <span className="font-display font-extrabold">
+              Back online! Syncing live board…
+            </span>
+          </div>
+        )}
+
+        {gameStatus === 'playing' && myEliminated && !matchSummary && (
+          <div
+            role="status"
+            className="absolute top-1.5 left-2 right-2 z-30 max-w-md mx-auto rounded-2xl border-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#FEE2E2] via-[#FECACA] to-[#FEF2F2] border-[#111827] text-[#7F1D1D] shadow-[0_3px_0_#111827]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Skull className="w-4 h-4 shrink-0 text-[#DC2626]" />
+              <span className="font-display font-extrabold truncate">
+                {matchShouldCompleteNow
+                  ? 'Match complete · Finalizing…'
+                  : `Knocked Out · ${remainingActiveSeatsCount} left`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleLeaveMatch(true)}
+              className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#111827] shrink-0 cursor-pointer"
+            >
+              Exit Home
+            </button>
+          </div>
+        )}
+
+        {gameStatus === 'playing' && !myEliminated && (isSpectating || (myFinished && !matchSummary)) && (
+          <div
+            role="status"
+            className="absolute top-1.5 left-2 right-2 z-30 max-w-md mx-auto rounded-2xl border-2 px-3 py-1.5 flex items-center justify-between gap-2 text-xs bg-gradient-to-r from-[#ECFDF5] via-[#DCFCE7] to-[#FEF9C3] border-[#111827] text-[#111827] shadow-[0_3px_0_#111827]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Eye className="w-4 h-4 shrink-0 text-[#047857]" />
+              <span className="font-display font-extrabold truncate">
+                Spectating · Finished #{myFinishRank || 1}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {personalFinishSummary && (
+                <button
+                  type="button"
+                  onClick={() => setMatchSummary(personalFinishSummary)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#1D4ED8] cursor-pointer"
+                >
+                  My Result
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleLeaveMatch(true)}
+                className="px-2.5 py-1 rounded-lg bg-white border border-[#111827] text-[11px] font-display font-extrabold text-[#111827] cursor-pointer"
+              >
+                Home
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* MOBILE & TABLET SINGLE-SCREEN BOARD STAGE (< lg) — Locked vertical structure: ZERO board jumping or resizing */}
+        <div className="relative lg:hidden h-full w-full max-w-[460px] mx-auto flex flex-col items-stretch px-2 py-1 pb-1.5 gap-1 overflow-hidden">
+          {/* Classic Ludo keeps a fixed-height Turn Status Ribbon */}
           {!isNoMercy && (
             <div
-              className={`shrink-0 w-full px-3 py-1 rounded-xl border-2 text-center font-display text-xs font-extrabold tracking-wide transition-all ${
+              className={`shrink-0 h-[30px] flex items-center justify-center w-full px-3 rounded-xl border-2 text-center font-display text-xs font-extrabold tracking-wide transition-colors ${
                 isMyTurn
                   ? 'bg-[#FACC15] border-[#111827] text-[#111827] shadow-[0_2px_0_#111827]'
                   : 'bg-white border-[#CBD5E1] text-[#334155]'
               }`}
             >
-              {turnBannerLabel}
+              <span className="truncate">{turnBannerLabel}</span>
             </div>
           )}
 
-          {/* Top Corner Seat Nameplates (Red Left / Green Right) */}
+          {/* Top Corner Seat Nameplates (Red Left / Green Right) — Locked 46px height */}
           <div className="shrink-0 w-full grid grid-cols-2 gap-1.5">
             {topRowSeats.map((seat) => renderSeatPill(seat))}
           </div>
 
-          {/* Auto-Scaling Square Board Slot — shrinks/grows to exact available height & width with zero overlap */}
+          {/* Auto-Scaling Square Board Slot — Constant height across every single turn */}
           <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden board-stage-slot">
             <div className="relative aspect-square board-stage-fit">
+              {/* Ambient Turn-Tinted Luminous Aura behind the Ludo Board (Zero layout impact) */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-1.5 rounded-[22px] blur-md animate-board-aura transition-colors duration-500"
+                style={{
+                  background: isMyTurn
+                    ? 'radial-gradient(circle, rgba(250,204,21,0.72) 0%, rgba(245,158,11,0.34) 55%, transparent 80%)'
+                    : `radial-gradient(circle, ${PLAYER_COLOR_META[boardTurnColor].fill}55 0%, ${PLAYER_COLOR_META[boardTurnColor].fill}22 55%, transparent 80%)`,
+                }}
+              />
               {!isDesktopViewport && (
                 <LudoBoard
                   tokens={boardTokens}
                   activeColors={activeColors}
-                  currentTurnColor={displayActiveColor}
+                  currentTurnColor={boardTurnColor}
                   myColor={isPassAndPlay ? currentSeat?.color || null : mySeat?.color || null}
                   playerNames={playerNamesMap}
                   movableTokenIndices={movableTokenIndices}
@@ -6947,7 +7818,8 @@ export function MatchArena() {
                     isMyTurn && turnPhase === 'move' && !boardAnimating && !holdPause && !remotePlayback.active
                   }
                   boardThemeId={profile.boardTheme}
-                  diceValue={rawDiceValue}
+                  diceValue={diceValue}
+                  isRollingDice={effectiveRollingAnim}
                   seatCosmetics={seatCosmeticsMap}
                   onSelectToken={handleHumanSelectToken}
                   onAnimatingChange={handleBoardAnimatingChange}
@@ -6955,6 +7827,8 @@ export function MatchArena() {
                   activeTargeting={isNoMercy ? activeTargeting : null}
                   onNoMercyPinSelect={handleNoMercyPinSelect}
                   onNoMercyTrackSelect={handleNoMercyTrackSelect}
+                  teamMode={isTeamMode}
+                  partnerAssistInfo={partnerAssistBoardInfo}
                 />
               )}
               {renderBoardFlashBanner()}
@@ -6969,7 +7843,7 @@ export function MatchArena() {
             </div>
           )}
 
-          {/* Compact Single-Row Power Strip right next to bottom player nameplates */}
+          {/* Spacious Single-Row Power Strip right next to bottom player nameplates */}
           {isNoMercy && noMercyState && dockActorColor && !noMercyState.eliminated?.[dockActorColor] && (
             <div className="shrink-0 w-full">
               <NoMercyPowerDock
@@ -6981,6 +7855,11 @@ export function MatchArena() {
                 tokens={boardTokens}
                 enabledPowers={noMercyConfig?.enabledPowers}
                 newlyAcquiredPower={acquiredPowerFx}
+                teamMode={isTeamMode}
+                hideMatchTelemetry
+                hideGuideTrigger
+                externalGuideOpen={!isDesktopViewport && nmGuideOpen}
+                onExternalGuideClose={() => setNmGuideOpen(false)}
                 onSelectPower={handleSelectPower}
                 onSelectPinTarget={handleNoMercyPinSelect}
                 onPickDeckPower={handlePickDeckPower}
@@ -7012,18 +7891,19 @@ export function MatchArena() {
             <button
               type="button"
               onClick={() => {
+                setTableMenuOpen(false);
                 setTauntTrayOpen((prev) => !prev);
                 setChatSheetOpen(false);
               }}
-              className={`relative w-12 h-[52px] shrink-0 rounded-2xl border-2 flex items-center justify-center active:translate-y-0.5 transition-transform cursor-pointer border-[#111827] shadow-[0_3px_0_#111827] ${
+              className={`relative w-12 h-[52px] shrink-0 rounded-2xl flex items-center justify-center border-2 border-[#111827] shadow-[0_3px_0_#111827] active:translate-y-0.5 transition-all cursor-pointer ${
                 tauntTrayOpen
-                  ? 'bg-[#FEF08A]'
-                  : 'bg-gradient-to-b from-[#FFFDF0] to-[#FEF3C7]'
+                  ? 'bg-[#FDE047]'
+                  : 'bg-gradient-to-b from-[#FFFDF0] to-[#FEF3C7] hover:brightness-105'
               }`}
               aria-label="Open animated taunt stickers"
               title={tauntCooldownSec > 0 ? `Taunts ready in ${tauntCooldownSec}s` : 'Send animated taunt'}
             >
-              <TauntStickerSvg id="haha" size={34} animated={false} />
+              <TauntStickerSvg id="haha" size={32} animated={false} />
               {tauntCooldownSec > 0 && (
                 <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#111827] text-[#FACC15] text-[10px] font-mono tabular-nums font-extrabold flex items-center justify-center border border-white">
                   {tauntCooldownSec}
@@ -7039,11 +7919,12 @@ export function MatchArena() {
             <button
               type="button"
               onClick={() => {
+                setTableMenuOpen(false);
                 setTauntTrayOpen(false);
                 setChatSheetOpen(true);
                 setUnreadChat(0);
               }}
-              className="relative w-11 h-[52px] shrink-0 rounded-2xl border-2 flex items-center justify-center active:translate-y-0.5 transition-transform cursor-pointer bg-white border-[#111827] shadow-[0_3px_0_#111827] text-[#1D4ED8]"
+              className="relative w-11 h-[52px] shrink-0 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] flex items-center justify-center active:translate-y-0.5 transition-all cursor-pointer bg-gradient-to-b from-white to-[#EFF6FF] text-[#1D4ED8]"
               aria-label="Open emotes and live chat"
             >
               <MessageSquare className="w-4 h-4" />
@@ -7059,20 +7940,15 @@ export function MatchArena() {
                 value={diceValue}
                 rolling={effectiveRollingAnim}
                 canRoll={
-                  ((isMyTurn && turnPhase === 'roll') ||
-                    Boolean(
-                      isOnline &&
-                        networkOnline &&
-                        gameStatus === 'playing' &&
-                        !myFinished &&
-                        !myEliminated &&
-                        mySeat?.autoPlay &&
-                        currentSeat?.uid === myUid
-                    )) &&
+                  isMyTurn &&
+                  turnPhase === 'roll' &&
                   !boardAnimating &&
                   !holdPause &&
                   !remotePlayback.active
                 }
+                autoPlayActive={isMyAutoPlayActive}
+                autoPlayBusy={controlSyncBusy}
+                onTakeControl={() => void handleToggleAutoPlay(false)}
                 diceThemeId={profile.diceTheme}
                 activeColor={displayActiveColor}
                 noMercyMode={isNoMercy}
@@ -7083,36 +7959,36 @@ export function MatchArena() {
                     !remotePlayback.active
                 )}
                 onRoll={() => {
-                  if (isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid) {
-                    void handleToggleAutoPlay(false);
-                    return;
-                  }
                   executeDiceRoll(currentSeat, 'human');
                 }}
                 statusSubtext={
                   remotePlayback.active
-                    ? remotePlayback.statusText
+                    ? cleanLiveStatusText(remotePlayback.statusText)
                     : boardAnimating
                       ? 'Moving pawn...'
                       : holdPause
-                        ? holdStatusOverride || 'Next player...'
-                        : isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid
-                          ? 'Auto-Play ON — Tap to resume control'
-                          : shouldAutoPlayOnlyMove
-                            ? 'Moving only legal pawn...'
-                            : isMyTurn && turnPhase === 'roll'
-                              ? isPassAndPlay && currentSeat
-                                ? `${currentSeat.name}'s Turn — Tap to Roll!`
-                                : 'Your Turn — Tap to Roll!'
-                              : isMyTurn && turnPhase === 'move'
-                                ? 'Tap a bouncing pawn on the board'
-                                : lastActionText
+                        ? cleanLiveStatusText(holdStatusOverride) || 'Next player...'
+                        : shouldAutoPlayOnlyMove
+                          ? 'Moving only legal pawn...'
+                          : isMyTurn && turnPhase === 'roll'
+                            ? isPassAndPlay && currentSeat
+                              ? `${currentSeat.name}'s Turn · Tap to Roll!`
+                              : isPartnerAssist
+                                ? `Roll for ${PLAYER_COLOR_META[effectiveMoveColor].label} ally!`
+                                : 'Your Turn · Tap to Roll!'
+                            : isMyTurn && turnPhase === 'move'
+                              ? isPartnerAssist
+                                ? `Tap ${PLAYER_COLOR_META[effectiveMoveColor].label}'s bouncing pawn`
+                                : 'Tap a bouncing pawn'
+                              : isPartnerAssist && currentSeat
+                                ? `${currentSeat.name.replace(/\s*\(Bot\)\s*/gi, '')} assisting ${PLAYER_COLOR_META[effectiveMoveColor].label}`
+                                : cleanLiveStatusText(lastActionText)
                 }
                 fullWidth
               />
             </div>
 
-            {canUseReroll && (
+            {canUseReroll && !isMyAutoPlayActive && (
               <button
                 type="button"
                 onClick={handleReRoll}
@@ -7136,7 +8012,7 @@ export function MatchArena() {
             !boardAnimating &&
             !holdPause &&
             !remotePlayback.active && (
-              <div className="shrink-0 w-full max-w-md flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-xl bg-[#ECFDF5] border border-[#10B981]">
+              <div className="absolute bottom-[62px] left-2 right-2 z-30 max-w-md mx-auto flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-xl bg-[#ECFDF5]/95 border-2 border-[#10B981] shadow-md">
                 <span className="text-[10px] font-display font-extrabold text-[#065F46] whitespace-nowrap">
                   QA Roll:
                 </span>
@@ -7165,11 +8041,20 @@ export function MatchArena() {
             </div>
 
             <div className="relative w-[min(100%,max(320px,calc(100dvh-204px)))] max-w-[540px] aspect-square shrink-0">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-2 rounded-[26px] blur-lg animate-board-aura transition-colors duration-500"
+                style={{
+                  background: isMyTurn
+                    ? 'radial-gradient(circle, rgba(250,204,21,0.68) 0%, rgba(245,158,11,0.28) 55%, transparent 80%)'
+                    : `radial-gradient(circle, ${PLAYER_COLOR_META[boardTurnColor].fill}50 0%, ${PLAYER_COLOR_META[boardTurnColor].fill}1E 55%, transparent 80%)`,
+                }}
+              />
               {isDesktopViewport && (
                 <LudoBoard
                   tokens={boardTokens}
                   activeColors={activeColors}
-                  currentTurnColor={displayActiveColor}
+                  currentTurnColor={boardTurnColor}
                   myColor={isPassAndPlay ? currentSeat?.color || null : mySeat?.color || null}
                   playerNames={playerNamesMap}
                   movableTokenIndices={movableTokenIndices}
@@ -7177,7 +8062,8 @@ export function MatchArena() {
                     isMyTurn && turnPhase === 'move' && !boardAnimating && !holdPause && !remotePlayback.active
                   }
                   boardThemeId={profile.boardTheme}
-                  diceValue={rawDiceValue}
+                  diceValue={diceValue}
+                  isRollingDice={effectiveRollingAnim}
                   seatCosmetics={seatCosmeticsMap}
                   onSelectToken={handleHumanSelectToken}
                   onAnimatingChange={handleBoardAnimatingChange}
@@ -7185,6 +8071,8 @@ export function MatchArena() {
                   activeTargeting={isNoMercy ? activeTargeting : null}
                   onNoMercyPinSelect={handleNoMercyPinSelect}
                   onNoMercyTrackSelect={handleNoMercyTrackSelect}
+                  teamMode={isTeamMode}
+                  partnerAssistInfo={partnerAssistBoardInfo}
                 />
               )}
               {renderBoardFlashBanner()}
@@ -7208,25 +8096,27 @@ export function MatchArena() {
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <span
                     className="w-3 h-3 rounded-full border border-[#111827] shrink-0"
                     style={{
                       backgroundColor: PLAYER_COLOR_META[displayActiveColor].fill,
                     }}
                   />
-                  <span className="font-display text-sm font-extrabold text-[#111827]">
+                  <span className="font-display text-sm font-extrabold text-[#111827] truncate">
                     {remotePlayback.active
                       ? `${remotePlayback.actorName}'s Turn`
                       : isPassAndPlay && currentSeat && !currentSeat.isBot
                         ? `${currentSeat.name}'s Turn`
-                        : isMyTurn
-                          ? 'YOUR TURN!'
-                          : `${currentSeat?.name.replace(/\s*\(Bot\)\s*/gi, '')}'s Turn`}
+                        : isMyTurn && isPartnerAssist
+                          ? `PARTNER ASSIST (${PLAYER_COLOR_META[effectiveMoveColor].label})!`
+                          : isMyTurn
+                            ? 'YOUR TURN!'
+                            : `${currentSeat?.name.replace(/\s*\(Bot\)\s*/gi, '')}'s Turn`}
                   </span>
                 </div>
                 <span
-                  className={`px-2.5 py-0.5 rounded-lg text-[11px] font-display font-extrabold ${
+                  className={`px-2.5 py-0.5 rounded-lg text-[11px] font-display font-extrabold shrink-0 ${
                     isMyTurn
                       ? 'bg-[#1D4ED8] text-white'
                       : 'bg-[#F1F5F9] text-[#475569]'
@@ -7245,7 +8135,7 @@ export function MatchArena() {
               </div>
 
               <p className="mt-2 text-xs font-medium min-h-[28px] leading-relaxed text-[#334155]">
-                {lastActionText}
+                {cleanLiveStatusText(lastActionText)}
               </p>
 
               <div className="mt-3 flex items-center gap-2.5">
@@ -7254,20 +8144,15 @@ export function MatchArena() {
                     value={diceValue}
                     rolling={effectiveRollingAnim}
                     canRoll={
-                      ((isMyTurn && turnPhase === 'roll') ||
-                        Boolean(
-                          isOnline &&
-                            networkOnline &&
-                            gameStatus === 'playing' &&
-                            !myFinished &&
-                            !myEliminated &&
-                            mySeat?.autoPlay &&
-                            currentSeat?.uid === myUid
-                        )) &&
+                      isMyTurn &&
+                      turnPhase === 'roll' &&
                       !boardAnimating &&
                       !holdPause &&
                       !remotePlayback.active
                     }
+                    autoPlayActive={isMyAutoPlayActive}
+                    autoPlayBusy={controlSyncBusy}
+                    onTakeControl={() => void handleToggleAutoPlay(false)}
                     diceThemeId={profile.diceTheme}
                     activeColor={displayActiveColor}
                     noMercyMode={isNoMercy}
@@ -7278,34 +8163,30 @@ export function MatchArena() {
                         !remotePlayback.active
                     )}
                     onRoll={() => {
-                      if (isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid) {
-                        void handleToggleAutoPlay(false);
-                        return;
-                      }
                       executeDiceRoll(currentSeat, 'human');
                     }}
                     statusSubtext={
                       remotePlayback.active
-                        ? remotePlayback.statusText
+                        ? cleanLiveStatusText(remotePlayback.statusText)
                         : boardAnimating
                           ? 'Hopping square by square...'
                           : holdPause
-                            ? holdStatusOverride || 'Passing turn...'
-                            : isOnline && mySeat?.autoPlay && currentSeat?.uid === myUid
-                              ? 'Auto-Play ON — Tap to resume control'
-                              : shouldAutoPlayOnlyMove
-                                ? 'Moving only legal pawn...'
-                                : isMyTurn && turnPhase === 'roll'
-                                  ? 'Tap button or press Space'
-                                  : isMyTurn && turnPhase === 'move'
-                                    ? 'Click any bouncing pawn'
+                            ? cleanLiveStatusText(holdStatusOverride) || 'Passing turn...'
+                            : shouldAutoPlayOnlyMove
+                              ? 'Moving only legal pawn...'
+                              : isMyTurn && turnPhase === 'roll'
+                                ? 'Tap button or press Space'
+                                : isMyTurn && turnPhase === 'move'
+                                  ? 'Click any bouncing pawn'
+                                  : isPartnerAssist && currentSeat
+                                    ? `${currentSeat.name.replace(/\s*\(Bot\)\s*/gi, '')} assisting ${PLAYER_COLOR_META[effectiveMoveColor].label}`
                                     : undefined
                     }
                     fullWidth
                   />
                 </div>
 
-                {canUseReroll && (
+                {canUseReroll && !isMyAutoPlayActive && (
                   <button
                     type="button"
                     onClick={handleReRoll}
@@ -7361,6 +8242,11 @@ export function MatchArena() {
                   tokens={boardTokens}
                   enabledPowers={noMercyConfig?.enabledPowers}
                   newlyAcquiredPower={acquiredPowerFx}
+                  teamMode={isTeamMode}
+                  hideMatchTelemetry
+                  hideGuideTrigger
+                  externalGuideOpen={isDesktopViewport && nmGuideOpen}
+                  onExternalGuideClose={() => setNmGuideOpen(false)}
                   onSelectPower={handleSelectPower}
                   onSelectPinTarget={handleNoMercyPinSelect}
                   onPickDeckPower={handlePickDeckPower}
@@ -7633,6 +8519,12 @@ export function MatchArena() {
 
                 <div className="relative text-center px-8">
                   <div className="flex flex-wrap items-center justify-center gap-1.5 mb-2">
+                    {matchSummary.teamMode && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FEF3C7] border border-[#D97706] text-[#92400E] text-[10px] font-display font-black uppercase tracking-wider">
+                        <Users className="w-3 h-3" />
+                        2v2 Team Up
+                      </div>
+                    )}
                     {isNoMercy && noMercyConfig && (
                       <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FFE4E6] border border-[#111827] text-[#BE123C] text-[10px] font-display font-black uppercase tracking-wider">
                         <Flame className="w-3 h-3" />
@@ -7653,7 +8545,7 @@ export function MatchArena() {
                     )}
                   </div>
                   <div className="w-14 h-14 rounded-2xl bg-[#FEF9C3] border-2 border-[#111827] text-[#EAB308] mx-auto flex items-center justify-center shadow-xs">
-                    {myRankNum === 1 ? (
+                    {matchSummary.won || myRankNum === 1 ? (
                       <Crown className="w-7 h-7" />
                     ) : myRankNum <= 3 ? (
                       <Trophy className="w-7 h-7 text-[#D97706]" />
@@ -7662,19 +8554,23 @@ export function MatchArena() {
                     )}
                   </div>
                   <h2 className="mt-2 font-display text-xl sm:text-2xl font-black tracking-tight text-[#111827] leading-tight">
-                    {!isFinalScreen
-                      ? isPassAndPlay
-                        ? `${matchSummary.winnerName.toUpperCase()} FINISHED ${myOrdinal.toUpperCase()}!`
-                        : myRankNum === 1
-                          ? 'CROWN VICTORY!'
-                          : `FINISHED ${myOrdinal.toUpperCase()}!`
-                      : isPassAndPlay
-                        ? `${matchSummary.winnerName.toUpperCase()} WINS!`
-                        : matchSummary.won
-                          ? 'CROWN VICTORY!'
-                          : seats.length > 2
-                            ? `${myOrdinal.toUpperCase()} PLACE FINISH`
-                            : `${matchSummary.winnerName} WINS`}
+                    {matchSummary.teamMode && matchSummary.winningTeam
+                      ? matchSummary.won
+                        ? `${getTeamLabel(matchSummary.winningTeam).toUpperCase()} VICTORY!`
+                        : `${getTeamLabel(matchSummary.winningTeam).toUpperCase()} WINS`
+                      : !isFinalScreen
+                        ? isPassAndPlay
+                          ? `${matchSummary.winnerName.toUpperCase()} FINISHED ${myOrdinal.toUpperCase()}!`
+                          : myRankNum === 1
+                            ? 'CROWN VICTORY!'
+                            : `FINISHED ${myOrdinal.toUpperCase()}!`
+                        : isPassAndPlay
+                          ? `${matchSummary.winnerName.toUpperCase()} WINS!`
+                          : matchSummary.won
+                            ? 'CROWN VICTORY!'
+                            : seats.length > 2
+                              ? `${myOrdinal.toUpperCase()} PLACE FINISH`
+                              : `${matchSummary.winnerName} WINS`}
                   </h2>
                   <p className="mt-0.5 text-xs font-semibold text-[#64748B]">
                     {!isFinalScreen
@@ -7740,6 +8636,17 @@ export function MatchArena() {
                                 <span className="font-display text-xs font-extrabold truncate text-[#111827]">
                                   {entry.name.replace(/\s*\(Bot\)\s*/gi, '')}
                                 </span>
+                                {matchSummary.teamMode && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[8px] font-display font-black uppercase leading-none shrink-0 border ${
+                                      getTeamForColor(entry.color) === 'A'
+                                        ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                                        : 'bg-[#DBEAFE] border-[#3B82F6] text-[#1E40AF]'
+                                    }`}
+                                  >
+                                    {getTeamForColor(entry.color) === 'A' ? 'GOLD' : 'BLUE'}
+                                  </span>
+                                )}
                                 {isSelf && (
                                   <span className="px-1.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[8px] font-display font-black leading-none shrink-0">
                                     YOU

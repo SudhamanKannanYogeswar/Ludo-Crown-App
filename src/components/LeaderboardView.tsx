@@ -3,6 +3,7 @@ import { RefreshCw, Trophy } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { LEAGUE_META } from '../data/catalog';
 import { FriendActionButton } from './FriendActionButton';
+import { PlayerAvatar } from './PlayerAvatar';
 
 type SortMetric = 'elo' | 'wins' | 'captures';
 
@@ -86,9 +87,12 @@ export function LeaderboardView() {
       <section className="rounded-3xl bg-gradient-to-br from-[#BAE6FD] via-[#DBEAFE] to-[#EFF6FF] border-2 border-[#111827] shadow-[0_5px_0_#111827,0_10px_22px_rgba(37,99,235,0.14)] p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-12 h-12 rounded-full bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] border-2 border-[#111827] text-white font-display font-black text-base flex items-center justify-center shrink-0 shadow-xs">
-              {getInitials(profile.displayName)}
-            </div>
+            <PlayerAvatar
+              avatarId={profile.avatarId}
+              frameId={profile.avatarFrame}
+              size="md"
+              alt={profile.displayName}
+            />
             <div className="min-w-0">
               <h2 className="font-display text-lg font-extrabold text-[#111827] truncate">
                 {profile.displayName} (You)
@@ -117,7 +121,7 @@ export function LeaderboardView() {
             <div className="font-display text-lg sm:text-xl font-extrabold text-[#111827] tabular-nums">
               {winRate}%
             </div>
-            <div className="text-[11px] font-bold text-[#059669]">Win rate</div>
+            <div className="text-[11px] font-bold text-[#15803D]">Win rate</div>
           </div>
 
           <div className="rounded-2xl bg-white/95 border-2 border-[#60A5FA] px-3 py-2.5 shadow-xs">
@@ -130,7 +134,7 @@ export function LeaderboardView() {
       </section>
 
       {/* Metric Filter Strip */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-display text-sm font-extrabold text-[#111827]">Top Standings</span>
         <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white border-2 border-[#111827]">
           {(
@@ -144,9 +148,9 @@ export function LeaderboardView() {
               key={key}
               type="button"
               onClick={() => setSortBy(key)}
-              className={`px-3 py-1 rounded-xl text-xs font-display font-extrabold cursor-pointer transition-colors ${
+              className={`px-2.5 sm:px-3 py-1 rounded-xl text-xs font-display font-extrabold cursor-pointer transition-colors ${
                 sortBy === key
-                  ? 'bg-[#1D4ED8] text-white'
+                  ? 'game-toggle-blue border border-[#111827]'
                   : 'text-[#475569] hover:text-[#111827]'
               }`}
             >
@@ -182,9 +186,9 @@ export function LeaderboardView() {
       ) : (
         <div className="space-y-5">
           {/* 3-STEP VISUAL PODIUM (Radiant Glossy Arcade Edition) */}
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-4 items-end pt-3">
+          <div className="grid grid-cols-3 gap-2 sm:gap-4 items-end pt-3">
             {/* #2 Left Podium */}
-            <div className="flex flex-col items-center">
+            <div className="flex flex-col items-center min-w-0">
               {top2 ? (
                 <>
                   <div className="w-11 h-11 rounded-full bg-gradient-to-b from-[#FFF066] to-[#F59E0B] border-2 border-[#111827] text-[#111827] font-display font-black text-xs flex items-center justify-center mb-1.5 shadow-xs">
@@ -210,7 +214,7 @@ export function LeaderboardView() {
             </div>
 
             {/* #1 Center Tall Radiant Sunburst Gold Podium */}
-            <div className="flex flex-col items-center">
+            <div className="flex flex-col items-center min-w-0">
               {top1 && (
                 <>
                   <Trophy className="w-6 h-6 text-[#FF2E54] fill-[#FFE033] mb-1 animate-badge-bob drop-shadow-xs" />
@@ -261,10 +265,10 @@ export function LeaderboardView() {
             </div>
 
             {/* #3 Right Podium */}
-            <div className="flex flex-col items-center">
+            <div className="flex flex-col items-center min-w-0">
               {top3 ? (
                 <>
-                  <div className="w-11 h-11 rounded-full bg-gradient-to-b from-[#34F59F] to-[#059669] border-2 border-[#111827] text-white font-display font-black text-xs flex items-center justify-center mb-1.5 shadow-xs">
+                  <div className="w-11 h-11 rounded-full bg-gradient-to-b from-[#1EA84C] to-[#166534] border-2 border-[#111827] text-white font-display font-black text-xs flex items-center justify-center mb-1.5 shadow-xs">
                     {getInitials(top3.displayName)}
                   </div>
                   <div className="font-display text-xs font-extrabold text-[#111827] truncate max-w-full px-1 mb-2">

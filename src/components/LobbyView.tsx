@@ -82,10 +82,10 @@ function getInitials(name: string): string {
 }
 
 const FRIEND_BADGE_STYLES = [
-  'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] text-white',
-  'bg-gradient-to-b from-[#34F59F] to-[#059669] text-white',
+  'bg-gradient-to-b from-[#F43F5E] to-[#BE123C] text-white',
+  'bg-gradient-to-b from-[#1EA84C] to-[#166534] text-white',
   'bg-gradient-to-b from-[#FFF066] to-[#F59E0B] text-[#111827]',
-  'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] text-white',
+  'bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8] text-white',
 ];
 
 function getVariantBadgeStyle(variant: NoMercyVariant): {
@@ -117,9 +117,9 @@ function getVariantBadgeStyle(variant: NoMercyVariant): {
     case 'chase_leader':
       return {
         selectedCard:
-          'bg-gradient-to-b from-[#D1FAE5] to-[#6EE7B7] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
+          'bg-gradient-to-b from-[#DCFCE7] to-[#86EFAC] border-2 border-[#111827] shadow-[0_3px_0_#111827]',
         idleCard:
-          'bg-[#ECFDF5] border-2 border-[#6EE7B7] hover:border-[#111827]',
+          'bg-[#F0FDF4] border-2 border-[#86EFAC] hover:border-[#111827]',
       };
   }
 }
@@ -155,6 +155,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     claimNoMercyStarterPowerAd,
     signingIn,
     signInWithGoogle,
+    crownPassTier,
+    crownPassClaimableCount,
     setActiveTab,
     setAtelierSection,
     showToast,
@@ -185,6 +187,11 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
   const [optionsModalOpen, setOptionsModalOpen] = useState(false);
   const [randomMatchModalOpen, setRandomMatchModalOpen] = useState(false);
   const [randomMatchPlayers, setRandomMatchPlayers] = useState<2 | 3 | 4>(2);
+  const [randomMatchTeamMode, setRandomMatchTeamMode] = useState(false);
+  const [privateTeamMode, setPrivateTeamMode] = useState(false);
+  const [nmTeamMode, setNmTeamMode] = useState(false);
+  const [vsBotModalOpen, setVsBotModalOpen] = useState(false);
+  const [vsBotFormat, setVsBotFormat] = useState<'1v1' | '4p' | '2v2'>('1v1');
   const [passPlayModalOpen, setPassPlayModalOpen] = useState(false);
   const [noMercyDeckModalOpen, setNoMercyDeckModalOpen] = useState(false);
   const [socialTablesModalOpen, setSocialTablesModalOpen] = useState(false);
@@ -241,6 +248,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
       joinModalOpen ||
       optionsModalOpen ||
       randomMatchModalOpen ||
+      vsBotModalOpen ||
       passPlayModalOpen ||
       noMercyDeckModalOpen ||
       socialTablesModalOpen ||
@@ -251,6 +259,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
       setJoinModalOpen(false);
       setOptionsModalOpen(false);
       setRandomMatchModalOpen(false);
+      setVsBotModalOpen(false);
       setPassPlayModalOpen(false);
       setNoMercyDeckModalOpen(false);
       setSocialTablesModalOpen(false);
@@ -273,6 +282,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     joinModalOpen,
     optionsModalOpen,
     randomMatchModalOpen,
+    vsBotModalOpen,
     passPlayModalOpen,
     noMercyDeckModalOpen,
     socialTablesModalOpen,
@@ -405,17 +415,24 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
     });
   };
 
-  const handleCreatePrivate = async () => {
+  const handleCreatePrivate = async (overrideTeamMode?: boolean) => {
     if (!isSignedIn) {
       await signInWithGoogle();
       return;
     }
+    const useTeamMode =
+      typeof overrideTeamMode === 'boolean'
+        ? overrideTeamMode
+        : isNoMercyTab
+          ? nmTeamMode
+          : privateTeamMode;
     setBusyAction('private');
     try {
       await createPrivateRoom({
         mode,
-        maxPlayers: playerCount,
+        maxPlayers: useTeamMode ? 4 : playerCount,
         entryStake: stake,
+        ...(useTeamMode ? { teamMode: true } : {}),
         ...(activeNoMercyConfig ? { noMercy: activeNoMercyConfig } : {}),
       });
     } catch {
@@ -427,7 +444,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
 
   const handleQuickOnlineMode = async (
     targetPlayers: 2 | 3 | 4,
-    actionKey = 'random_online'
+    actionKey = 'random_online',
+    teamMode = false
   ) => {
     if (!isSignedIn) {
       await signInWithGoogle();
@@ -438,8 +456,9 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
       setRandomMatchModalOpen(false);
       await startQuickMatchmaking({
         mode,
-        maxPlayers: targetPlayers,
+        maxPlayers: teamMode ? 4 : targetPlayers,
         entryStake: stake,
+        ...(teamMode ? { teamMode: true } : {}),
         ...(activeNoMercyConfig ? { noMercy: activeNoMercyConfig } : {}),
       });
     } catch {
@@ -541,7 +560,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
             onClick={() => handleSelectArenaTab('classic')}
             className={`min-h-[42px] sm:min-h-[44px] px-3 py-1.5 rounded-xl font-display text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-all ${
               !isNoMercyTab
-                ? 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] text-white border-2 border-[#111827] shadow-[0_3px_0_#111827]'
+                ? 'game-btn-blue text-white'
                 : 'text-[#334155] hover:text-[#111827] hover:bg-[#F1F5F9]'
             }`}
           >
@@ -579,8 +598,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
               <div
                 className={`w-7 h-7 rounded-xl border-2 border-[#111827] flex items-center justify-center shrink-0 text-white ${
                   pausedOfflineSnapshot.noMercy?.enabled
-                    ? 'bg-gradient-to-b from-rose-500 to-amber-500'
-                    : 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8]'
+                    ? 'bg-gradient-to-b from-[#F43F5E] to-[#BE123C]'
+                    : 'bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8]'
                 }`}
               >
                 {pausedOfflineSnapshot.noMercy?.enabled ? (
@@ -594,6 +613,11 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                   <span className="font-display text-xs font-extrabold truncate">
                     {pausedOfflineSnapshot.noMercy?.enabled ? 'Paused No Mercy' : 'Paused Match'}
                   </span>
+                  {pausedOfflineSnapshot.config.teamMode && (
+                    <span className="px-1.5 py-0.5 rounded-md text-[9px] font-display font-black leading-none bg-[#FEF08A] border border-[#111827] text-[#111827] shrink-0">
+                      2v2 TEAM
+                    </span>
+                  )}
                   <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-black leading-none bg-white border border-[#111827] text-[#1D4ED8] shrink-0">
                     T{pausedOfflineSnapshot.turnCount + 1}
                   </span>
@@ -601,7 +625,9 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 <div className="text-[10px] font-semibold truncate text-[#475569] leading-tight">
                   {pausedOfflineSnapshot.config.passAndPlay
                     ? `${pausedOfflineSnapshot.config.passAndPlay.playerCount}P Pass & Play`
-                    : `${pausedOfflineSnapshot.config.playerCount}P vs Bot`}{' '}
+                    : pausedOfflineSnapshot.config.teamMode
+                      ? '2v2 Team Up vs Bots'
+                      : `${pausedOfflineSnapshot.config.playerCount === 2 ? '1v1' : `${pausedOfflineSnapshot.config.playerCount}P`} vs Bot`}{' '}
                   ·{' '}
                   {pausedOfflineSnapshot.noMercy?.enabled
                     ? getNoMercyVariantMeta(pausedOfflineSnapshot.noMercy.variant).name
@@ -658,10 +684,10 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 <div
                   key={room.id}
                   role="status"
-                  className="rounded-2xl border-2 px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 bg-gradient-to-r from-[#ECFDF5] via-[#DCFCE7] to-[#FEF9C3] border-[#111827] shadow-[0_3px_0_#111827] text-[#111827]"
+                  className="rounded-2xl border-2 px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 bg-gradient-to-r from-[#F0FDF4] via-[#DCFCE7] to-[#FEF9C3] border-[#111827] shadow-[0_3px_0_#111827] text-[#111827]"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className="relative w-7 h-7 rounded-xl bg-gradient-to-b from-[#34F59F] to-[#059669] text-white border-2 border-[#111827] flex items-center justify-center shrink-0">
+                    <div className="relative w-7 h-7 rounded-xl bg-gradient-to-b from-[#1EA84C] to-[#166534] text-white border-2 border-[#111827] flex items-center justify-center shrink-0">
                       {myFinishRank ? (
                         <Crown className="w-3.5 h-3.5 text-[#FEF08A]" />
                       ) : autoPlayOn ? (
@@ -669,7 +695,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       ) : (
                         <Play className="w-3 h-3 fill-current" />
                       )}
-                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#10B981] border border-white" />
+                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#16A34A] border border-white" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1 flex-wrap">
@@ -679,6 +705,11 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                         {room.noMercy?.enabled && (
                           <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-display font-black leading-none">
                             NO MERCY
+                          </span>
+                        )}
+                        {room.teamMode && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#FEF08A] border border-[#111827] text-[#111827] text-[9px] font-display font-black leading-none">
+                            2v2 TEAM
                           </span>
                         )}
                         {isMyTurnNow && (
@@ -699,7 +730,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       </div>
                       <div className="text-[10px] font-semibold truncate mt-0.5 text-[#475569] leading-tight">
                         {isPlayingRoom
-                          ? `${room.maxPlayers}P · Turn ${room.turnCount + 1}${autoPlayOn ? ' · Bot active' : ''}`
+                          ? `${room.teamMode ? '2v2 Team' : `${room.maxPlayers}P`} · Turn ${room.turnCount + 1}${autoPlayOn ? ' · Bot active' : ''}`
                           : `Waiting · ${room.seats.length}/${room.maxPlayers} seats`}
                       </div>
                     </div>
@@ -822,8 +853,9 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                   </span>
                 </div>
                 <div className="font-mono text-xs text-[#334155] font-bold truncate">
-                  Room {incomingInvites[0].roomCode} · {incomingInvites[0].seatsCount}/
-                  {incomingInvites[0].maxPlayers} seats
+                  Room {incomingInvites[0].roomCode} ·{' '}
+                  {incomingInvites[0].teamMode ? '2v2 Team Up · ' : ''}
+                  {incomingInvites[0].seatsCount}/{incomingInvites[0].maxPlayers} seats
                 </div>
               </div>
             </div>
@@ -912,7 +944,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                               }
                               className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-black cursor-pointer transition border ${
                                 active
-                                  ? 'bg-[#1D4ED8] text-white border-[#111827]'
+                                  ? 'game-toggle-blue border-[#111827]'
                                   : 'bg-[#F1F5F9] text-[#334155] border-[#CBD5E1] hover:border-[#111827]'
                               }`}
                             >
@@ -1016,12 +1048,12 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                         playCardBg: 'bg-[#FFF1F2]',
                       },
                       chase_leader: {
-                        bg: 'bg-[#ECFDF5] border-[#6EE7B7]',
+                        bg: 'bg-[#F0FDF4] border-[#86EFAC]',
                         title: `${Math.round(noMercyConfig.chaseDurationMs / 60_000)}m Score Sprint → Crown Hunt`,
                         detail:
                           'Rack up points early, then #1 gets crowned with Defense drops while Hunters get Attack drops.',
                         ctaClass: 'game-btn-green',
-                        playCardBg: 'bg-[#ECFDF5]',
+                        playCardBg: 'bg-[#F0FDF4]',
                       },
                     } as const;
                     const spot = spotlightMap[noMercyConfig.variant];
@@ -1063,15 +1095,18 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                             </div>
                             <div
                               className="flex items-center p-0.5 rounded-xl bg-white border-2 border-[#111827] shrink-0"
-                              aria-label="Player count"
+                              aria-label="Player count and team mode"
                             >
                               {([2, 3, 4] as const).map((cnt) => (
                                 <button
                                   key={cnt}
                                   type="button"
-                                  onClick={() => setPlayerCount(cnt)}
+                                  onClick={() => {
+                                    setNmTeamMode(false);
+                                    setPlayerCount(cnt);
+                                  }}
                                   className={`min-h-[30px] px-2 rounded-lg font-mono text-[11px] font-black cursor-pointer transition ${
-                                    playerCount === cnt
+                                    !nmTeamMode && playerCount === cnt
                                       ? 'bg-[#FACC15] text-[#111827]'
                                       : 'text-[#475569] hover:text-[#111827]'
                                   }`}
@@ -1079,20 +1114,38 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                                   {cnt}P
                                 </button>
                               ))}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNmTeamMode(true);
+                                  setPlayerCount(4);
+                                }}
+                                className={`min-h-[30px] px-2 rounded-lg font-display text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
+                                  nmTeamMode
+                                    ? 'game-toggle-blue border border-[#111827]'
+                                    : 'text-[#475569] hover:text-[#111827]'
+                                }`}
+                              >
+                                2v2
+                              </button>
                             </div>
                           </div>
 
                           <button
                             type="button"
                             disabled={busyAction !== null}
-                            onClick={() => handleQuickOnlineMode(playerCount, 'nm_live')}
-                            className={`min-h-[44px] w-full py-2 px-4 rounded-xl ${spot.ctaClass} btn-gloss-sheen font-display font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap`}
+                            onClick={() =>
+                              handleQuickOnlineMode(nmTeamMode ? 4 : playerCount, 'nm_live', nmTeamMode)
+                            }
+                            className={`min-h-[46px] sm:min-h-[48px] w-full py-2.5 px-4 rounded-2xl ${spot.ctaClass} btn-gloss-sheen font-display font-black text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap touch-manipulation`}
                           >
                             <Zap className="w-4 h-4 text-[#FEF08A] fill-[#FEF08A] shrink-0" />
                             <span>
                               {busyAction === 'nm_live'
                                 ? 'Matching Arena...'
-                                : `Find Random Match (${playerCount}P)`}
+                                : nmTeamMode
+                                  ? 'Find 2v2 Team Match'
+                                  : `Find Random Match (${playerCount}P)`}
                             </span>
                           </button>
                         </div>
@@ -1103,24 +1156,30 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
 
                 {/* Play with Friends + Offline Actions */}
                 <div ref={noMercyPlayActionsRef} className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
                       disabled={busyAction !== null}
-                      onClick={handleCreatePrivate}
-                      className="min-h-[42px] py-2 px-3 rounded-xl game-btn-blue font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      onClick={() => handleCreatePrivate(nmTeamMode)}
+                      className="min-h-[46px] sm:min-h-[48px] py-2.5 px-3 rounded-2xl game-btn-blue btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap touch-manipulation"
                     >
-                      <PlusSquare className="w-3.5 h-3.5 shrink-0" />
-                      <span>{busyAction === 'private' ? 'Creating...' : 'Create Room'}</span>
+                      <PlusSquare className="w-4 h-4 shrink-0" />
+                      <span>
+                        {busyAction === 'private'
+                          ? 'Creating...'
+                          : nmTeamMode
+                            ? 'Create 2v2 Room'
+                            : 'Create Room'}
+                      </span>
                     </button>
 
                     <button
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => setJoinModalOpen(true)}
-                      className="min-h-[42px] py-2 px-3 rounded-xl game-btn-gold font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      className="min-h-[46px] sm:min-h-[48px] py-2.5 px-3 rounded-2xl game-btn-gold btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap touch-manipulation"
                     >
-                      <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                      <KeyRound className="w-4 h-4 shrink-0" />
                       <span>Join Code</span>
                     </button>
                   </div>
@@ -1133,24 +1192,17 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     <div className="flex items-center gap-1.5 min-w-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          launchOfflinePractice({
-                            mode,
-                            playerCount,
-                            difficulty: aiDifficulty,
-                            noMercy: noMercyConfig,
-                          })
-                        }
-                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white hover:bg-[#ECFDF5] border-[1.5px] border-[#111827] shadow-[0_1.5px_0_#111827] font-display font-extrabold text-[11px] text-[#111827] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        onClick={() => setVsBotModalOpen(true)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white hover:bg-[#F0FDF4] border-[1.5px] border-[#111827] shadow-[0_1.5px_0_#111827] font-display font-extrabold text-[11px] text-[#111827] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        <Bot className="w-3 h-3 text-[#059669] shrink-0" />
-                        <span>vs Bot</span>
+                        <Bot className="w-3 h-3 text-[#15803D] shrink-0" />
+                        <span>vs Bot (1v1 · 2v2)</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={handleOpenPassPlay}
-                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white hover:bg-[#EFF6FF] border-[1.5px] border-[#111827] shadow-[0_1.5px_0_#111827] font-display font-extrabold text-[11px] text-[#111827] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white hover:bg-[#EFF6FF] border-[1.5px] border-[#111827] shadow-[0_1.5px_0_#111827] font-display font-extrabold text-[11px] text-[#111827] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
                         <Users className="w-3 h-3 text-[#1D4ED8] shrink-0" />
                         <span>Pass &amp; Play</span>
@@ -1249,11 +1301,11 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       className="min-h-[40px] absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 rounded-full bg-gradient-to-b from-[#FFF066] to-[#FACC15] hover:brightness-105 active:translate-y-0.5 border-2 border-[#111827] shadow-[0_3px_0_#111827] cursor-pointer transition-all disabled:opacity-60 whitespace-nowrap"
                       title={`Jump into a live ${playerCount}P Classic Online match`}
                     >
-                      <Crown className="w-3.5 h-3.5 text-[#E11D48] fill-[#E11D48] animate-badge-bob shrink-0" />
+                      <Crown className="w-3.5 h-3.5 text-[#E11D48] fill-[#E11D48] shrink-0" />
                       <span className="font-display text-xs font-black tracking-tight text-[#111827]">
                         {busyAction === 'hero_online' ? 'MATCHING...' : 'LUDO CROWN'}
                       </span>
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#1D4ED8] text-white text-[9px] font-display font-extrabold leading-none whitespace-nowrap">
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8] text-white text-[9px] font-display font-extrabold leading-none whitespace-nowrap border border-[#111827]/20">
                         <Play className="w-2.5 h-2.5 fill-current" />
                         PLAY LIVE
                       </span>
@@ -1272,16 +1324,16 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       </span>
                     </button>
 
-                    {/* Playful Bouncing 3D Corner Die Bottom-Right */}
+                    {/* Crisp 3D Studio Corner Die Bottom-Right */}
                     <div
                       aria-hidden="true"
-                      className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-xl bg-gradient-to-br from-white via-[#FFFDF5] to-[#E0F2FE] border-2 border-[#111827] shadow-[0_4px_0_#111827] grid grid-cols-3 grid-rows-3 p-1.5 gap-0.5 animate-die-hop"
+                      className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-xl bg-gradient-to-b from-white via-[#FFFDF5] to-[#EFF6FF] border-2 border-[#111827] shadow-[0_3px_0_#111827] grid grid-cols-3 grid-rows-3 p-1.5 gap-0.5"
                     >
                       <span className="w-2 h-2 rounded-full bg-[#2563EB] self-center justify-self-center" />
                       <span />
-                      <span className="w-2 h-2 rounded-full bg-[#10B981] self-center justify-self-center" />
+                      <span className="w-2 h-2 rounded-full bg-[#16A34A] self-center justify-self-center" />
                       <span />
-                      <span className="w-2.5 h-2.5 rounded-full bg-[#FF2E54] self-center justify-self-center shadow-xs" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#E11D48] self-center justify-self-center" />
                       <span />
                       <span className="w-2 h-2 rounded-full bg-[#F59E0B] self-center justify-self-center" />
                       <span />
@@ -1289,11 +1341,40 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     </div>
                   </div>
 
-                  {/* Clean Play with friends Title (extra breathing room for mode cards below) */}
+                  {/* Clean Play with friends Title + 1-Tap Solo / 2v2 Team Switch */}
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#111827] tracking-tight leading-none">
                       Play with friends
                     </h1>
+                    <div
+                      className="inline-flex items-center p-0.5 rounded-xl bg-[#F1F5F9] border-2 border-[#111827] shrink-0"
+                      role="group"
+                      aria-label="Private room format"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPrivateTeamMode(false)}
+                        className={`min-h-[30px] px-2.5 py-0.5 rounded-lg font-display text-[11px] font-extrabold cursor-pointer transition whitespace-nowrap ${
+                          !privateTeamMode
+                            ? 'bg-white text-[#111827] border border-[#111827]/20 shadow-xs'
+                            : 'text-[#475569] hover:text-[#111827]'
+                        }`}
+                      >
+                        Solo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrivateTeamMode(true)}
+                        className={`min-h-[30px] px-2.5 py-0.5 rounded-lg font-display text-[11px] font-extrabold cursor-pointer transition whitespace-nowrap inline-flex items-center gap-1 ${
+                          privateTeamMode
+                            ? 'game-toggle-blue border border-[#111827]'
+                            : 'text-[#475569] hover:text-[#111827]'
+                        }`}
+                      >
+                        <Users className="w-3 h-3" />
+                        <span>2v2 Team</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Primary Dual Buttons: Create room (Glossy Sky-Blue) + Join code (Sunburst Gold) */}
@@ -1301,11 +1382,17 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     <button
                       type="button"
                       disabled={busyAction !== null}
-                      onClick={handleCreatePrivate}
+                      onClick={() => handleCreatePrivate(privateTeamMode)}
                       className="min-h-[46px] sm:min-h-[48px] py-2.5 px-3 rounded-2xl game-btn-blue btn-gloss-sheen font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap touch-manipulation"
                     >
                       <PlusSquare className="w-4 h-4 shrink-0" />
-                      <span>{busyAction === 'private' ? 'Creating...' : 'Create room'}</span>
+                      <span>
+                        {busyAction === 'private'
+                          ? 'Creating...'
+                          : privateTeamMode
+                            ? 'Create 2v2 room'
+                            : 'Create room'}
+                      </span>
                     </button>
 
                     <button
@@ -1334,18 +1421,18 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     className={`group relative overflow-hidden w-full rounded-2xl sm:rounded-3xl px-3 py-2.5 sm:px-4 sm:py-3 text-left border-2 border-[#111827] hover:-translate-y-0.5 active:translate-y-0.5 transition-transform cursor-pointer disabled:opacity-60 flex items-center justify-between gap-3 touch-manipulation ${
                       FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
                         ? 'bg-white shadow-[0_4px_0_#111827,0_8px_18px_rgba(15,23,42,0.07)]'
-                        : 'bg-gradient-to-r from-[#ECFDF5] via-[#D1FAE5] to-[#A7F3D0] shadow-[0_4px_0_#111827,0_8px_16px_rgba(16,185,129,0.14)]'
+                        : 'bg-gradient-to-r from-[#F0FDF4] via-[#DCFCE7] to-[#BBF7D0] shadow-[0_4px_0_#111827,0_8px_16px_rgba(21,128,61,0.14)]'
                     }`}
                   >
                     {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
                       <span
                         aria-hidden="true"
-                        className="pointer-events-none absolute -inset-y-4 left-0 w-[56%] bg-gradient-to-r from-transparent via-[#10B981]/24 to-transparent animate-card-color-sheen"
+                        className="pointer-events-none absolute -inset-y-4 left-0 w-[56%] bg-gradient-to-r from-transparent via-[#16A34A]/18 to-transparent animate-card-color-sheen"
                         style={{ animationDelay: '0.4s' }}
                       />
                     )}
                     <div className="relative z-10 flex items-center gap-3 min-w-0">
-                      <div className="relative w-12 h-12 sm:w-13 sm:h-13 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-[#10B981] shrink-0">
+                      <div className="relative w-12 h-12 sm:w-13 sm:h-13 rounded-2xl border-2 border-[#111827] shadow-[0_3px_0_#111827] overflow-hidden bg-[#15803D] shrink-0">
                         <img
                           src={MODE_DUEL1V1_IMAGE}
                           alt="Classic Online"
@@ -1362,13 +1449,13 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                         <div className="font-display text-sm sm:text-base font-black text-[#111827] leading-tight truncate">
                           {busyAction === 'random_online' ? 'Matching...' : 'Classic Online'}
                         </div>
-                        <div className="text-[11px] sm:text-xs font-bold text-[#059669] mt-0.5 truncate">
+                        <div className="text-[11px] sm:text-xs font-bold text-[#15803D] mt-0.5 truncate">
                           Match with live players
                         </div>
                       </div>
                     </div>
 
-                    <span className="relative z-10 shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-xl game-btn-green font-display text-xs font-extrabold whitespace-nowrap">
+                    <span className="relative z-10 shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl game-btn-green btn-gloss-sheen font-display text-xs font-extrabold whitespace-nowrap">
                       <Play className="w-3 h-3 fill-current" />
                       <span>Play</span>
                     </span>
@@ -1417,13 +1504,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
 
                     <button
                       type="button"
-                      onClick={() =>
-                        launchOfflinePractice({
-                          mode,
-                          playerCount,
-                          difficulty: aiDifficulty,
-                        })
-                      }
+                      onClick={() => setVsBotModalOpen(true)}
                       className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl p-2.5 sm:p-3 text-left border-2 border-[#111827] hover:-translate-y-0.5 active:translate-y-0.5 transition-transform cursor-pointer flex items-center gap-2.5 min-h-[68px] sm:min-h-[74px] touch-manipulation ${
                         FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
                           ? 'bg-white shadow-[0_4px_0_#111827,0_8px_18px_rgba(15,23,42,0.07)]'
@@ -1455,7 +1536,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                           VS Computer
                         </div>
                         <div className="text-[10px] sm:text-[11px] font-bold text-[#1D4ED8] mt-0.5 truncate">
-                          Play vs bots
+                          1v1 · 4P · 2v2
                         </div>
                       </div>
                     </button>
@@ -1486,10 +1567,10 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                     style={{ animationDelay: '1.1s' }}
                   />
                 )}
-                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FFE84D] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shadow-xs`}>
-                  <Gift className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FFF066] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shadow-xs`}>
+                  <Gift className={`${isNoMercyTab ? 'w-3.5 h-3.5' : 'w-4 h-4'} stroke-[2.25]`} />
                 </div>
-                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                <span className="relative z-10 mt-1 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
                   {dailyChestReady ? 'Claim Gift' : 'Daily Gift'}
                 </span>
               </button>
@@ -1506,14 +1587,14 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#F43F5E]/20 to-transparent animate-card-color-sheen"
+                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#E11D48]/18 to-transparent animate-card-color-sheen"
                     style={{ animationDelay: '2.9s' }}
                   />
                 )}
-                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
-                  <Sparkles className="w-3 h-3 sm:w-3.5 sm:h-3.5 animate-wheel-spin-idle" />
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#F43F5E] to-[#BE123C] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
+                  <Sparkles className={`${isNoMercyTab ? 'w-3.5 h-3.5' : 'w-4 h-4'} stroke-[2.25]`} />
                 </div>
-                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                <span className="relative z-10 mt-1 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
                   Lucky Spin
                 </span>
               </button>
@@ -1530,15 +1611,20 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#2563EB]/20 to-transparent animate-card-color-sheen"
+                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#2563EB]/18 to-transparent animate-card-color-sheen"
                     style={{ animationDelay: '4.7s' }}
                   />
                 )}
-                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
-                  <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5 animate-badge-bob" />
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#FFF066] to-[#F59E0B] border-2 border-[#111827] flex items-center justify-center text-[#111827] shadow-xs`}>
+                  <Crown className={`${isNoMercyTab ? 'w-3.5 h-3.5' : 'w-4 h-4'} stroke-[2.25]`} />
+                  {crownPassClaimableCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#E11D48] text-white text-[9px] font-mono font-black flex items-center justify-center border border-[#111827]">
+                      {crownPassClaimableCount}
+                    </span>
+                  )}
                 </div>
-                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
-                  Cups ({wallet.freeTournamentTickets})
+                <span className="relative z-10 mt-1 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                  {crownPassClaimableCount > 0 ? 'Pass Ready!' : `Pass T.${crownPassTier}`}
                 </span>
               </button>
 
@@ -1552,20 +1638,20 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 className={`relative overflow-hidden ${isNoMercyTab ? 'min-h-[54px] p-1.5' : 'min-h-[72px] p-2.5'} rounded-2xl border-2 text-center cursor-pointer transition-transform hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col items-center justify-center border-[#111827] shadow-[0_3px_0_#111827] text-[#111827] ${
                   FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS
                     ? 'bg-white'
-                    : 'bg-gradient-to-b from-[#ECFFF6] to-[#CCFBF1]'
+                    : 'bg-gradient-to-b from-[#F0FDF4] to-[#DCFCE7]'
                 }`}
               >
                 {FEATURE_FLAGS.MINIMAL_WHITE_MODE_CARDS && (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#10B981]/22 to-transparent animate-card-color-sheen"
+                    className="pointer-events-none absolute -inset-y-3 left-0 w-[68%] bg-gradient-to-r from-transparent via-[#16A34A]/18 to-transparent animate-card-color-sheen"
                     style={{ animationDelay: '6.3s' }}
                   />
                 )}
-                <div className={`relative z-10 ${isNoMercyTab ? 'w-6 h-6 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#34F59F] to-[#059669] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
-                  <Coins className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                <div className={`relative z-10 ${isNoMercyTab ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'} bg-gradient-to-b from-[#1EA84C] to-[#166534] border-2 border-[#111827] flex items-center justify-center text-white shadow-xs`}>
+                  <Coins className={`${isNoMercyTab ? 'w-3.5 h-3.5' : 'w-4 h-4'} stroke-[2.25]`} />
                 </div>
-                <span className="relative z-10 mt-0.5 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
+                <span className="relative z-10 mt-1 font-display text-[10px] sm:text-[11px] font-extrabold truncate">
                   +250 Free
                 </span>
               </button>
@@ -1908,13 +1994,18 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                       className="px-3 py-2.5 rounded-2xl border bg-[#F8FAFC] border-[#CBD5E1] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-mono text-xs font-extrabold text-[#1D4ED8]">
                             {room.roomCode}
                           </span>
                           {room.noMercy?.enabled && (
                             <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-black uppercase text-white">
                               NO MERCY
+                            </span>
+                          )}
+                          {room.teamMode && (
+                            <span className="rounded bg-[#FEF08A] border border-[#111827] px-1.5 py-0.5 text-[9px] font-black uppercase text-[#111827]">
+                              2v2 TEAM
                             </span>
                           )}
                         </div>
@@ -2194,8 +2285,15 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                         className="rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] px-3 py-2 flex items-center justify-between gap-2"
                       >
                         <div className="min-w-0">
-                          <div className="font-mono text-xs font-black text-[#1D4ED8]">
-                            {room.roomCode}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono text-xs font-black text-[#1D4ED8]">
+                              {room.roomCode}
+                            </span>
+                            {room.teamMode && (
+                              <span className="rounded bg-[#FEF08A] border border-[#111827] px-1.5 py-0.5 text-[9px] font-black uppercase text-[#111827]">
+                                2v2 TEAM
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] text-[#64748B] truncate">
                             {room.seats[0]?.name} · {room.seats.length}/{room.maxPlayers} seats
@@ -2333,8 +2431,8 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                                   {isFinished
                                     ? 'This match has already finished'
                                     : previewNoMercy
-                                      ? `No Mercy · ${getNoMercyVariantMeta(preview.noMercy!.variant).name}`
-                                      : `Classic Ludo · ${preview.mode === 'quick' ? 'Quick' : 'Standard'}`}
+                                      ? `No Mercy · ${getNoMercyVariantMeta(preview.noMercy!.variant).name}${preview.teamMode ? ' · 2v2 Team' : ''}`
+                                      : `Classic Ludo · ${preview.mode === 'quick' ? 'Quick' : 'Standard'}${preview.teamMode ? ' · 2v2 Team' : ''}`}
                                 </span>
                               </span>
                               {!isFinished && (
@@ -2785,7 +2883,7 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
             <div className="w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-3xl bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] p-5 sm:p-6 animate-pop-in space-y-4 text-[#111827]">
               <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
                 <div className="flex items-center gap-2.5">
-                  <div className="relative w-10 h-10 rounded-xl bg-gradient-to-b from-[#34F59F] to-[#059669] border-2 border-[#111827] overflow-hidden shrink-0 flex items-center justify-center">
+                  <div className="relative w-10 h-10 rounded-xl bg-gradient-to-b from-[#1EA84C] to-[#166534] border-2 border-[#111827] overflow-hidden shrink-0 flex items-center justify-center">
                     <img
                       src={MODE_DUEL1V1_IMAGE}
                       alt="Classic Online"
@@ -2816,47 +2914,90 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
               <div className="space-y-4">
                 <div>
                   <div className="text-xs font-bold text-[#475569] mb-2">Choose your table</div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     {([
                       {
+                        key: '2p',
                         count: 2 as const,
+                        teamMode: false,
                         title: '2 Players',
                         sub: '1v1 Duel',
-                        dots: ['#EC1C24', '#FACC15'],
+                        dots: ['#E11D48', '#FACC15'],
                       },
                       {
+                        key: '3p',
                         count: 3 as const,
+                        teamMode: false,
                         title: '3 Players',
                         sub: '3-way brawl',
-                        dots: ['#EC1C24', '#10B981', '#FACC15'],
+                        dots: ['#E11D48', '#16A34A', '#FACC15'],
                       },
                       {
+                        key: '4p',
                         count: 4 as const,
+                        teamMode: false,
                         title: '4 Players',
-                        sub: '4-corner board',
-                        dots: ['#EC1C24', '#10B981', '#FACC15', '#2563EB'],
+                        sub: '4-corner solo',
+                        dots: ['#E11D48', '#16A34A', '#FACC15', '#2563EB'],
+                      },
+                      {
+                        key: '2v2',
+                        count: 4 as const,
+                        teamMode: true,
+                        title: '2v2 Team Up',
+                        sub: 'Partner Assist',
+                        dots: ['#E11D48', '#FACC15', '#16A34A', '#2563EB'],
                       },
                     ]).map((opt) => {
-                      const active = randomMatchPlayers === opt.count;
+                      const active =
+                        opt.teamMode
+                          ? randomMatchTeamMode
+                          : !randomMatchTeamMode && randomMatchPlayers === opt.count;
                       return (
                         <button
-                          key={opt.count}
+                          key={opt.key}
                           type="button"
-                          onClick={() => setRandomMatchPlayers(opt.count)}
-                          className={`rounded-2xl p-3 text-left border-2 transition-all cursor-pointer ${
+                          onClick={() => {
+                            setRandomMatchPlayers(opt.count);
+                            setRandomMatchTeamMode(opt.teamMode);
+                          }}
+                          className={`min-h-[82px] rounded-2xl p-3 text-left border-2 transition-all cursor-pointer touch-manipulation ${
                             active
-                              ? 'bg-gradient-to-b from-[#ECFFF6] to-[#A7F3D0] border-[#111827] shadow-[0_4px_0_#111827]'
+                              ? opt.teamMode
+                                ? 'bg-gradient-to-b from-[#FEF9C3] to-[#DBEAFE] border-[#111827] shadow-[0_4px_0_#111827]'
+                                : 'bg-gradient-to-b from-[#F0FDF4] to-[#BBF7D0] border-[#111827] shadow-[0_4px_0_#111827]'
                               : 'bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#111827]'
                           }`}
                         >
-                          <div className="flex items-center gap-1.5 mb-2">
-                            {opt.dots.map((hex, idx) => (
-                              <span
-                                key={idx}
-                                className="w-3.5 h-3.5 rounded-full border-2 border-[#111827]"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
+                          <div className="flex items-center justify-between gap-1 mb-2">
+                            {opt.teamMode ? (
+                              <div className="flex items-center gap-1">
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#FEF08A] border border-[#111827]">
+                                  <span className="w-2.5 h-2.5 rounded-full bg-[#E11D48] border border-[#111827]" />
+                                  <span className="w-2.5 h-2.5 rounded-full bg-[#FACC15] border border-[#111827]" />
+                                </span>
+                                <span className="text-[9px] font-black text-[#475569]">VS</span>
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#DBEAFE] border border-[#111827]">
+                                  <span className="w-2.5 h-2.5 rounded-full bg-[#16A34A] border border-[#111827]" />
+                                  <span className="w-2.5 h-2.5 rounded-full bg-[#2563EB] border border-[#111827]" />
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                {opt.dots.map((hex, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="w-3.5 h-3.5 rounded-full border-2 border-[#111827]"
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                            {opt.teamMode && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-[#1D4ED8] text-white text-[8px] font-display font-black uppercase">
+                                NEW
+                              </span>
+                            )}
                           </div>
                           <div className="font-display text-sm font-extrabold text-[#111827]">
                             {opt.title}
@@ -2916,12 +3057,215 @@ export function LobbyView({ onOpenWheel, onOpenAdPolicy }: LobbyViewProps) {
                 <button
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={() => handleQuickOnlineMode(randomMatchPlayers)}
+                  onClick={() =>
+                    handleQuickOnlineMode(
+                      randomMatchTeamMode ? 4 : randomMatchPlayers,
+                      'random_online',
+                      randomMatchTeamMode
+                    )
+                  }
                   className="min-h-[48px] w-full py-3 rounded-2xl font-display font-extrabold text-sm game-btn-green btn-gloss-sheen cursor-pointer disabled:opacity-60"
                 >
                   {busyAction === 'random_online'
                     ? 'Finding live table...'
-                    : `Play ${randomMatchPlayers}P Live Match`}
+                    : randomMatchTeamMode
+                      ? 'Play 2v2 Team Live Match'
+                      : `Play ${randomMatchPlayers}P Live Match`}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* VS COMPUTER QUICK SETUP MODAL (1v1 Duel · 4P Classic · 2v2 Team Up) */}
+      {vsBotModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[72] bg-[#0F172A]/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="VS Computer match setup"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setVsBotModalOpen(false);
+            }}
+          >
+            <div className="w-full max-w-md max-h-[86dvh] overflow-y-auto no-scrollbar rounded-3xl bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] p-5 sm:p-6 animate-pop-in space-y-4 text-[#111827]">
+              <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8] border-2 border-[#111827] overflow-hidden shrink-0 flex items-center justify-center">
+                    <img
+                      src={MODE_VSBOT_IMAGE}
+                      alt="VS Computer"
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover scale-[1.15]"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-display text-lg font-extrabold text-[#111827] leading-tight truncate">
+                      {isNoMercyTab ? `No Mercy vs Bot` : 'VS Computer'}
+                    </h2>
+                    <p className="text-[11px] font-semibold text-[#64748B] truncate">
+                      {isNoMercyTab
+                        ? `${activeVariantMeta.name} · Play offline anytime`
+                        : 'Instant offline practice · No wait'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVsBotModalOpen(false)}
+                  className="min-h-[40px] min-w-[40px] p-1.5 rounded-xl bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155] hover:border-[#111827] cursor-pointer flex items-center justify-center shrink-0"
+                  aria-label="Close VS Computer setup"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <div className="text-xs font-bold text-[#475569] mb-2">Choose match format</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: '1v1' as const,
+                          title: '1v1 Duel',
+                          sub: 'You vs 1 Bot',
+                          dots: ['#E11D48', '#FACC15'],
+                        },
+                        {
+                          id: '4p' as const,
+                          title: '4P Solo',
+                          sub: 'You vs 3 Bots',
+                          dots: ['#E11D48', '#16A34A', '#FACC15', '#2563EB'],
+                        },
+                        {
+                          id: '2v2' as const,
+                          title: '2v2 Team',
+                          sub: 'You + Bot Ally',
+                          dots: ['#E11D48', '#FACC15'],
+                          isTeam: true,
+                        },
+                      ]
+                    ).map((opt) => {
+                      const active = vsBotFormat === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setVsBotFormat(opt.id)}
+                          className={`min-h-[92px] rounded-2xl p-2.5 text-left border-2 transition-all cursor-pointer touch-manipulation flex flex-col justify-between ${
+                            active
+                              ? opt.isTeam
+                                ? 'bg-gradient-to-b from-[#FEF9C3] to-[#DBEAFE] border-[#111827] shadow-[0_4px_0_#111827]'
+                                : 'bg-gradient-to-b from-[#EFF6FF] to-[#BFDBFE] border-[#111827] shadow-[0_4px_0_#111827]'
+                              : 'bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#111827]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1">
+                            {opt.isTeam ? (
+                              <>
+                                <span className="w-3 h-3 rounded-full bg-[#E11D48] border border-[#111827]" />
+                                <span className="w-3 h-3 rounded-full bg-[#FACC15] border border-[#111827]" />
+                                <span className="text-[8px] font-black text-[#475569] mx-0.5">v</span>
+                                <span className="w-3 h-3 rounded-full bg-[#16A34A] border border-[#111827]" />
+                                <span className="w-3 h-3 rounded-full bg-[#2563EB] border border-[#111827]" />
+                              </>
+                            ) : (
+                              opt.dots.map((hex, i) => (
+                                <span
+                                  key={i}
+                                  className="w-3 h-3 rounded-full border border-[#111827]"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))
+                            )}
+                          </div>
+                          <div>
+                            <div className="font-display text-xs sm:text-sm font-black text-[#111827] leading-tight">
+                              {opt.title}
+                            </div>
+                            <div className="text-[10px] font-semibold text-[#475569] mt-0.5 leading-tight">
+                              {opt.sub}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {vsBotFormat === '2v2' && (
+                    <div className="mt-2 rounded-xl bg-[#FFFBEB] border border-[#F59E0B] px-3 py-2 text-[11px] font-bold text-[#92400E]">
+                      Team Gold (You + Yellow Bot) vs Team Blue (Green + Blue Bots). No friendly fire, and finish all 4 pins to assist your partner!
+                    </div>
+                  )}
+                </div>
+
+                {!isNoMercyTab && (
+                  <div>
+                    <div className="text-xs font-bold text-[#475569] mb-2">Game style</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['classic', 'quick'] as GameMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setMode(m)}
+                          className={`min-h-[46px] py-2 px-2 rounded-xl font-display text-xs font-extrabold cursor-pointer leading-tight ${
+                            mode === m
+                              ? 'game-btn-gold'
+                              : 'bg-[#F8FAFC] border-2 border-[#CBD5E1] text-[#334155]'
+                          }`}
+                        >
+                          <div>{m === 'classic' ? 'Classic Ludo' : 'Quick Match'}</div>
+                          <div className="text-[10px] font-semibold opacity-75 mt-0.5">
+                            {m === 'classic' ? '4 pawns · Full race' : '2 pawns · Fast'}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <div className="text-xs font-bold text-[#475569] mb-2">Bot skill</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['casual', 'tactical', 'master'] as AiDifficulty[]).map((diff) => (
+                      <button
+                        key={diff}
+                        type="button"
+                        onClick={() => setAiDifficulty(diff)}
+                        className={`min-h-[44px] py-2 rounded-xl font-display text-xs font-extrabold capitalize cursor-pointer ${
+                          aiDifficulty === diff
+                            ? 'game-btn-blue'
+                            : 'bg-[#F8FAFC] border-2 border-[#CBD5E1] text-[#334155]'
+                        }`}
+                      >
+                        {diff}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVsBotModalOpen(false);
+                    launchOfflinePractice({
+                      mode: isNoMercyTab ? 'classic' : mode,
+                      playerCount: vsBotFormat === '1v1' ? 2 : 4,
+                      difficulty: aiDifficulty,
+                      ...(vsBotFormat === '2v2' ? { teamMode: true } : {}),
+                      ...(activeNoMercyConfig ? { noMercy: activeNoMercyConfig } : {}),
+                    });
+                  }}
+                  className="min-h-[48px] w-full py-3 rounded-2xl font-display font-extrabold text-sm game-btn-blue btn-gloss-sheen cursor-pointer"
+                >
+                  {vsBotFormat === '1v1'
+                    ? 'Start 1v1 Duel'
+                    : vsBotFormat === '2v2'
+                      ? 'Start 2v2 Team Match'
+                      : 'Start 4P Match'}
                 </button>
               </div>
             </div>

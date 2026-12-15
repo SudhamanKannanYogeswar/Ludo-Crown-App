@@ -32,6 +32,7 @@ import {
   BACKDROP_THEMES,
   BOARD_THEMES,
   DICE_THEMES,
+  EXCLUSIVE_PIN_SKINS,
   PIN_SKINS,
   SEASONAL_CHIBI_PIN_SKINS,
   SEASONAL_EVENT_INFO,
@@ -244,6 +245,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
     wallet,
     atelierSection,
     setAtelierSection,
+    setActiveTab,
     backdropThemeId,
     setBackdropThemeId,
     saveCustomization,
@@ -606,7 +608,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
                   ) : (
                     <>
                       <Lock className="w-3.5 h-3.5" />
-                      {item.priceCoins} {item.currency === 'gems' ? 'Gems' : 'Coins'}
+                      {item.priceCoins.toLocaleString()} {item.currency === 'gems' ? 'Gems' : 'Coins'}
                     </>
                   )}
                 </button>
@@ -635,7 +637,10 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
   );
 
   const renderPinCard = (skin: PinSkinSpec) => {
-    const owned = isOwned(skin.id, skin.priceCoins);
+    const isExclusiveUnlock = skin.unlockSource === 'crown_pass' || skin.unlockSource === 'referral';
+    const owned = isExclusiveUnlock
+      ? wallet.unlockedCosmetics.includes(skin.id)
+      : isOwned(skin.id, skin.priceCoins);
     const equipped = pinSkin === skin.id;
     const isRemotePin = Boolean(skin.isRemote);
     const isPinCached = !isRemotePin || cachedIds.has(skin.id);
@@ -702,6 +707,10 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
           <button
             type="button"
             onClick={() => {
+              if (isExclusiveUnlock && !owned) {
+                setActiveTab(skin.unlockSource === 'crown_pass' ? 'tournaments' : 'friends');
+                return;
+              }
               if (isRemotePin && !isPinCached) {
                 void handleDownloadPack({ id: skin.id, name: skin.name, isRemote: true });
               }
@@ -722,10 +731,15 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
               </>
             ) : owned ? (
               'Equip'
+            ) : isExclusiveUnlock ? (
+              <>
+                <Lock className="w-3 h-3" />
+                {skin.unlockLabel || 'Exclusive'}
+              </>
             ) : (
               <>
                 <Lock className="w-3 h-3" />
-                {skin.priceCoins} {skin.currency === 'gems' ? 'Gems' : 'Coins'}
+                {skin.priceCoins.toLocaleString()} {skin.currency === 'gems' ? 'Gems' : 'Coins'}
               </>
             )}
           </button>
@@ -983,7 +997,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
                         ? 'Equipped'
                         : owned
                           ? 'Equip'
-                          : `${item.priceCoins} ${item.currency === 'gems' ? 'Gems' : 'Coins'}`}
+                          : `${item.priceCoins.toLocaleString()} ${item.currency === 'gems' ? 'Gems' : 'Coins'}`}
                     </button>
                   </div>
                 );
@@ -1075,6 +1089,20 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               {PIN_SKINS.map((skin) => renderPinCard(skin))}
+            </div>
+          </section>
+
+          <section className="space-y-3">
+            <div>
+              <h2 className="font-display text-base sm:text-lg font-extrabold text-[#111827]">
+                Crown Pass &amp; Ambassador Exclusives
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Earned through the 30-Day Crown Pass or by inviting friends — never sold in the shop.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+              {EXCLUSIVE_PIN_SKINS.map((skin) => renderPinCard(skin))}
             </div>
           </section>
 
@@ -1223,7 +1251,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
                       ) : (
                         <>
                           <Lock className="w-3.5 h-3.5" />
-                          {item.priceCoins} {item.currency === 'gems' ? 'Gems' : 'Coins'}
+                          {item.priceCoins.toLocaleString()} {item.currency === 'gems' ? 'Gems' : 'Coins'}
                         </>
                       )}
                     </button>
@@ -1284,7 +1312,7 @@ export function AtelierView({ onOpenAdPolicy }: AtelierViewProps) {
                         ? 'Equipped'
                         : owned
                           ? 'Equip'
-                          : `${item.priceCoins} ${item.currency === 'gems' ? 'Gems' : 'Coins'}`}
+                          : `${item.priceCoins.toLocaleString()} ${item.currency === 'gems' ? 'Gems' : 'Coins'}`}
                     </button>
                   </div>
                 );

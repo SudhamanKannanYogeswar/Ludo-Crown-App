@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Award, Clock, Crown, LifeBuoy, Play, Plus, Ticket, Trophy } from 'lucide-react';
+import { Award, Clock, Crown, LifeBuoy, Play, Plus, Share2, Ticket, Trophy, UserPlus, Users } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
-import { BOT_ROSTER, getWeekendCupSchedule, LEAGUE_META } from '../data/catalog';
+import { getWeekendCupSchedule, LEAGUE_META } from '../data/catalog';
+import { buildCupInviteShareText, shareInviteOrResult } from '../services/shareService';
 import { LeagueTier, TournamentDoc } from '../types';
+import { CrownPassPanel } from './CrownPassPanel';
 import { FriendActionButton } from './FriendActionButton';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -19,13 +21,17 @@ export function TournamentsView() {
     refreshTournaments,
     hostNewTournament,
     registerForTournament,
+    createPrivateRoom,
+    setActiveTab,
     triggerRewardedAd,
-    launchOfflinePractice,
     signingIn,
     signInWithGoogle,
+    crownPassClaimableCount,
+    myReferralCode,
     showToast,
   } = useApp();
 
+  const [hubTab, setHubTab] = useState<'crown_pass' | 'cups'>('crown_pass');
   const [selectedTier, setSelectedTier] = useState<LeagueTier | 'all'>('all');
   const [selectedTournamentId, setSelectedTournamentId] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -72,21 +78,33 @@ export function TournamentsView() {
       }));
   }, [existingWeekendCup, leaderboard, profile.uid]);
 
+  const [launchingCupRoom, setLaunchingCupRoom] = useState(false);
+
+  const handleInviteToCup = async (tournament: TournamentDoc) => {
+    const openSeats = Math.max(1, tournament.maxEntrants - tournament.entrants.length);
+    const text = buildCupInviteShareText({
+      cupTitle: tournament.title,
+      hostName: profile.displayName,
+      prizePool: tournament.prizePool,
+      openSeats,
+      referralCode: myReferralCode || undefined,
+    });
+    const outcome = await shareInviteOrResult({
+      title: `Join ${tournament.title} — Ludo Crown`,
+      text,
+      dialogTitle: 'Invite a friend to this League Cup',
+    });
+    if (outcome === 'copied') {
+      showToast('Cup invite copied! Send it to a friend to fill an open seat.', 'success');
+    } else if (outcome === 'shared') {
+      showToast('Cup invite shared!', 'success');
+    }
+  };
+
   const handleWeekendCupAction = async () => {
     if (!weekendCup.isLive) {
-      // Weekday qualifier warm-up match
-      launchOfflinePractice({
-        mode: 'quick',
-        playerCount: 2,
-        difficulty: 'tactical',
-        tournamentContext: {
-          tournamentId: `weekend_qualifier_${weekendCup.weekNumber}`,
-          tournamentTitle: `${weekendCup.cupTitle} Qualifier`,
-          round: 'semifinal',
-          prizePool: 400,
-          opponentName: BOT_ROSTER[0].name,
-        },
-      });
+      setActiveTab('lobby');
+      showToast('Weekend Cup opens Fri 6PM — play live Online matches now to warm up & earn Crown XP!', 'info');
       return;
     }
     if (!isSignedIn) {
@@ -98,13 +116,13 @@ export function TournamentsView() {
       if (existingWeekendCup) {
         setSelectedTournamentId(existingWeekendCup.id);
         if (existingWeekendCup.entrantUids.includes(profile.uid)) {
-          handlePlayBracketMatch(existingWeekendCup, 'semifinal');
+          await handleLaunchHumanCupTable(existingWeekendCup);
         } else {
           const useTicket = wallet.freeTournamentTickets > 0;
           await registerForTournament(existingWeekendCup, useTicket);
         }
       } else {
-        await hostNewTournament(weekendCup.cupTitle, 'gold', 8);
+        await hostNewTournament(weekendCup.cupTitle, 'gold', 4);
       }
     } finally {
       setJoiningWeekendCup(false);
@@ -137,63 +155,136 @@ export function TournamentsView() {
     }
   };
 
-  const handlePlayBracketMatch = (tournament: TournamentDoc, round: 'semifinal' | 'final') => {
-    const oppBot =
-      round === 'semifinal'
-        ? BOT_ROSTER[0]
-        : BOT_ROSTER[2 % BOT_ROSTER.length];
-    launchOfflinePractice({
-      mode: 'quick',
-      playerCount: 2,
-      difficulty: tournament.tier === 'bronze' ? 'tactical' : 'grandmaster',
-      tournamentContext: {
-        tournamentId: tournament.id,
-        tournamentTitle: tournament.title,
-        round,
-        prizePool: tournament.prizePool,
-        opponentName: oppBot.name,
-      },
-    });
+  const getPairedHumanOpponent = (tournament: TournamentDoc) => {
+    const myIdx = tournament.entrants.findIndex((e) => e.uid === profile.uid);
+    if (myIdx >= 0) {
+      const pairIdx = myIdx % 2 === 0 ? myIdx + 1 : myIdx - 1;
+      const paired = tournament.entrants[pairIdx];
+      if (paired && paired.uid !== profile.uid) return paired;
+    }
+    return tournament.entrants.find((e) => e.uid !== profile.uid) || null;
+  };
+
+  const handleLaunchHumanCupTable = async (tournament: TournamentDoc) => {
+    const rival = getPairedHumanOpponent(tournament);
+    if (!rival) {
+      showToast('Waiting for another real player to join this Cup. Invite a friend to start!', 'info');
+      await handleInviteToCup(tournament);
+      return;
+    }
+    if (launchingCupRoom) return;
+    setLaunchingCupRoom(true);
+    try {
+      await createPrivateRoom({
+        mode: 'quick',
+        maxPlayers: 2,
+        entryStake: 0,
+      });
+      showToast(
+        `Live 2P Cup table opened for ${rival.name}! Share the room code or invite from the table.`,
+        'success'
+      );
+    } finally {
+      setLaunchingCupRoom(false);
+    }
   };
 
   return (
-    <div className="max-w-[1040px] mx-auto px-4 sm:px-6 py-5 pb-8 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#111827] tracking-tight">
-            League Cups
-          </h1>
-          <p className="text-xs text-[#475569] mt-0.5">
-            Enter knockout brackets with Coins or a Free Pass.
+    <div className="max-w-[1040px] mx-auto px-3.5 sm:px-6 py-4 pb-8 space-y-4">
+      {/* Compact Header + Full-Width Mobile Crown Pass / League Cups Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Crown Pass and League Cups"
+          className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 rounded-2xl bg-white border-2 border-[#111827] shadow-[0_3px_0_#111827] w-full sm:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={hubTab === 'crown_pass'}
+            onClick={() => setHubTab('crown_pass')}
+            className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl font-display text-xs sm:text-sm font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+              hubTab === 'crown_pass'
+                ? 'bg-gradient-to-b from-[#FFE84D] to-[#F59E0B] text-[#111827] border border-[#111827]'
+                : 'text-[#475569] hover:text-[#111827]'
+            }`}
+          >
+            <Crown className="w-4 h-4 shrink-0" />
+            <span>Crown Pass</span>
+            {crownPassClaimableCount > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#E11D48] text-white font-mono text-[10px] font-black">
+                {crownPassClaimableCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={hubTab === 'cups'}
+            onClick={() => setHubTab('cups')}
+            className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl font-display text-xs sm:text-sm font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+              hubTab === 'cups'
+                ? 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] text-white border border-[#111827]'
+                : 'text-[#475569] hover:text-[#111827]'
+            }`}
+          >
+            <Trophy className="w-4 h-4 shrink-0" />
+            <span>League Cups</span>
+            {wallet.freeTournamentTickets > 0 && (
+              <span
+                className={`inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full font-mono text-[10px] font-black ${
+                  hubTab === 'cups' ? 'bg-white/20 text-white' : 'bg-[#F1F5F9] text-[#334155]'
+                }`}
+              >
+                {wallet.freeTournamentTickets}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {hubTab === 'cups' && (
+          <p className="text-xs font-semibold text-[#475569] sm:text-right">
+            Knockout brackets · +55 bonus Crown XP per match
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              triggerRewardedAd('free_tournament_ticket', () => {
-                showToast('+1 Free Tournament Pass earned!', 'success');
-              })
-            }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-green cursor-pointer"
-          >
-            <Ticket className="w-4 h-4" />
-            Free Pass ({wallet.freeTournamentTickets})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowCreateForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-blue cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Host Cup
-          </button>
-        </div>
+        )}
       </div>
 
-      {/* Timed Weekend Crown Mini-Cup Featured Banner */}
+      {hubTab === 'crown_pass' ? (
+        <CrownPassPanel onOpenLeagueCups={() => setHubTab('cups')} />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FEF9C3] border border-[#111827] text-xs font-display font-extrabold text-[#111827]">
+              <Crown className="w-3.5 h-3.5 text-[#D97706]" />
+              Every Cup match grants +55 Bonus Crown Pass XP!
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  triggerRewardedAd('free_tournament_ticket', () => {
+                    showToast('+1 Free Tournament Pass earned!', 'success');
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-green cursor-pointer"
+              >
+                <Ticket className="w-4 h-4" />
+                Free Pass ({wallet.freeTournamentTickets})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCreateForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl font-display font-extrabold text-xs game-btn-blue cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Host Cup
+              </button>
+            </div>
+          </div>
+
+          {/* Timed Weekend Crown Mini-Cup Featured Banner */}
       <section className="rounded-3xl bg-gradient-to-r from-[#FFF599] via-[#FDE047] to-[#DBEAFE] border-2 border-[#111827] shadow-[0_5px_0_#111827] p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -237,9 +328,9 @@ export function TournamentsView() {
                 ? 'Opening...'
                 : weekendCup.isLive
                   ? existingWeekendCup?.entrantUids.includes(profile.uid)
-                    ? 'Play Mini-Cup'
+                    ? 'Open Cup Match'
                     : 'Enter Weekend Cup'
-                  : 'Play Qualifier Warm-Up'}
+                  : 'Play Online Warm-Up'}
             </span>
           </button>
         </div>
@@ -483,16 +574,54 @@ export function TournamentsView() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-extrabold text-[#475569]">
-                        BRACKET SEEDS ({selectedTournament.entrants.length}/{selectedTournament.maxEntrants})
+                        HUMAN PLAYERS ({selectedTournament.entrants.length}/{selectedTournament.maxEntrants})
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#047857]">
+                        <Users className="w-3.5 h-3.5" />
+                        No Bots
                       </span>
                     </div>
                     <div className="space-y-2 max-h-[300px] overflow-y-auto pr-0.5">
                       {Array.from({ length: selectedTournament.maxEntrants }).map((_, idx) => {
                         const entrant = selectedTournament.entrants[idx];
-                        const fallbackBot = BOT_ROSTER[idx % BOT_ROSTER.length];
                         const isMe = entrant?.uid === profile.uid;
+
+                        if (!entrant) {
+                          return (
+                            <div
+                              key={`seed-${idx}`}
+                              className="p-2.5 rounded-2xl bg-[#F8FAFC] border border-dashed border-[#CBD5E1] flex items-center justify-between gap-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-mono text-xs text-[#94A3B8] font-extrabold w-5 shrink-0">
+                                  #{idx + 1}
+                                </span>
+                                <span className="w-8 h-8 rounded-full bg-[#E2E8F0] text-[#64748B] flex items-center justify-center shrink-0">
+                                  <UserPlus className="w-4 h-4" />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-[#475569] truncate">
+                                    Open Human Seat
+                                  </div>
+                                  <div className="text-[10px] font-semibold text-[#94A3B8]">
+                                    Waiting for player
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleInviteToCup(selectedTournament)}
+                                className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-[#EFF6FF] border border-[#CBD5E1] hover:border-[#2563EB] text-[#1D4ED8] font-display text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                              >
+                                <Share2 className="w-3 h-3" />
+                                <span>Invite</span>
+                              </button>
+                            </div>
+                          );
+                        }
+
                         return (
                           <div
                             key={`seed-${idx}`}
@@ -503,21 +632,21 @@ export function TournamentsView() {
                                 #{idx + 1}
                               </span>
                               <PlayerAvatar
-                                avatarId={entrant ? entrant.avatarId : fallbackBot.avatarId}
+                                avatarId={entrant.avatarId}
                                 size="xs"
-                                alt={entrant ? entrant.name : 'Seed'}
+                                alt={entrant.name}
                               />
                               <div className="min-w-0">
                                 <div className="text-xs font-extrabold text-[#111827] truncate">
-                                  {entrant ? entrant.name : `${fallbackBot.name} (Seed)`}
+                                  {entrant.name}
                                   {isMe && <span className="ml-1 text-[#1D4ED8]">(You)</span>}
                                 </div>
                                 <div className="font-mono tabular-nums text-[10px] font-bold text-[#64748B]">
-                                  {entrant ? entrant.elo : fallbackBot.elo} pts
+                                  {entrant.elo} pts
                                 </div>
                               </div>
                             </div>
-                            {entrant && !isMe && (
+                            {!isMe && (
                               <FriendActionButton
                                 target={{
                                   uid: entrant.uid,
@@ -534,66 +663,100 @@ export function TournamentsView() {
                   </div>
 
                   <div className="flex flex-col justify-between p-4 rounded-2xl bg-[#EFF6FF] border-2 border-[#111827]">
-                    <div>
-                      <div className="text-xs font-extrabold text-[#1D4ED8]">CHAMPIONSHIP FINAL</div>
-                      <div className="mt-4 flex items-center gap-3">
-                        <Award className="w-8 h-8 text-[#EAB308] shrink-0" />
-                        <div>
-                          <div className="font-display text-sm font-extrabold text-[#111827]">
-                            {selectedTournament.status === 'completed'
-                              ? selectedTournament.winnerName
-                              : 'Crown Trophy + Prize'}
-                          </div>
-                          <div className="text-xs text-[#475569] mt-0.5">
-                            Win Semifinal &amp; Final to claim the Cup!
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                    {(() => {
+                      const rival = getPairedHumanOpponent(selectedTournament);
+                      const isEnrolled = selectedTournament.entrantUids.includes(profile.uid);
+                      const openSeats = Math.max(
+                        0,
+                        selectedTournament.maxEntrants - selectedTournament.entrants.length
+                      );
 
-                    <div className="mt-5 space-y-2.5">
-                      {selectedTournament.status === 'completed' ? (
-                        <div className="text-xs font-extrabold text-[#047857]">
-                          Completed · Champion: {selectedTournament.winnerName}
-                        </div>
-                      ) : selectedTournament.entrantUids.includes(profile.uid) ? (
+                      return (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => handlePlayBracketMatch(selectedTournament, 'semifinal')}
-                            className="w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-blue flex items-center justify-center gap-2 cursor-pointer"
-                          >
-                            <Play className="w-3.5 h-3.5" />
-                            Play Semifinal
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handlePlayBracketMatch(selectedTournament, 'final')}
-                            className="w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-gold flex items-center justify-center gap-2 cursor-pointer"
-                          >
-                            <Trophy className="w-3.5 h-3.5" />
-                            Play Grand Final
-                          </button>
+                          <div>
+                            <div className="text-xs font-extrabold text-[#1D4ED8]">
+                              LIVE HUMAN BRACKET
+                            </div>
+                            <div className="mt-4 flex items-center gap-3">
+                              <Award className="w-8 h-8 text-[#EAB308] shrink-0" />
+                              <div className="min-w-0">
+                                <div className="font-display text-sm font-extrabold text-[#111827]">
+                                  {selectedTournament.status === 'completed'
+                                    ? selectedTournament.winnerName
+                                    : rival
+                                      ? `Next Match vs ${rival.name}`
+                                      : 'Waiting for Human Rival'}
+                                </div>
+                                <div className="text-xs text-[#475569] mt-0.5 leading-snug">
+                                  {selectedTournament.status === 'completed'
+                                    ? 'Cup completed'
+                                    : rival
+                                      ? 'Live 2P Online Table · Real humans only, +55 bonus Crown XP.'
+                                      : `${openSeats} open human seat${openSeats === 1 ? '' : 's'} left. Invite a friend to fill the bracket fast!`}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="mt-5 space-y-2.5">
+                            {selectedTournament.status === 'completed' ? (
+                              <div className="text-xs font-extrabold text-[#047857]">
+                                Completed · Champion: {selectedTournament.winnerName}
+                              </div>
+                            ) : isEnrolled ? (
+                              <>
+                                {rival ? (
+                                  <button
+                                    type="button"
+                                    disabled={launchingCupRoom}
+                                    onClick={() => void handleLaunchHumanCupTable(selectedTournament)}
+                                    className="min-h-[44px] w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-blue flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                                  >
+                                    <Play className="w-3.5 h-3.5" />
+                                    <span>
+                                      {launchingCupRoom
+                                        ? 'Opening Live Table...'
+                                        : `Open Match Table vs ${rival.name}`}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <div className="p-2.5 rounded-xl bg-white/90 border border-[#CBD5E1] text-[11px] font-semibold text-[#475569] text-center">
+                                    Needs at least 1 more human player to start.
+                                  </div>
+                                )}
+                                {openSeats > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleInviteToCup(selectedTournament)}
+                                    className="min-h-[44px] w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-gold flex items-center justify-center gap-2 cursor-pointer"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5" />
+                                    <span>Invite Friend ({openSeats} Open)</span>
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => registerForTournament(selectedTournament, false)}
+                                  className="min-h-[44px] w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-gold cursor-pointer"
+                                >
+                                  Enter · {selectedTournament.entryFee} Coins
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => registerForTournament(selectedTournament, true)}
+                                  className="min-h-[44px] w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-green cursor-pointer"
+                                >
+                                  Use Free Pass ({wallet.freeTournamentTickets} left)
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => registerForTournament(selectedTournament, false)}
-                            className="w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-gold cursor-pointer"
-                          >
-                            Enter · {selectedTournament.entryFee} Coins
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => registerForTournament(selectedTournament, true)}
-                            className="w-full py-2.5 px-4 rounded-xl font-display font-extrabold text-xs game-btn-green cursor-pointer"
-                          >
-                            Use Free Pass ({wallet.freeTournamentTickets} left)
-                          </button>
-                        </>
-                      )}
-                    </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -604,6 +767,8 @@ export function TournamentsView() {
             )}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

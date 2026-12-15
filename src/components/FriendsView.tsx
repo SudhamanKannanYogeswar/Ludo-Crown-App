@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Gift,
   RefreshCw,
   Search,
   Send,
@@ -20,8 +21,9 @@ import {
   resolvePlayerPresence,
 } from '../services/firestoreService';
 import { PlayerAvatar } from './PlayerAvatar';
+import { ReferralInviteCard } from './ReferralInviteCard';
 
-type FriendsSubTab = 'friends' | 'requests' | 'find';
+type FriendsSubTab = 'friends' | 'invite' | 'requests' | 'find';
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -30,10 +32,10 @@ function getInitials(name: string): string {
 }
 
 const AVATAR_TONES = [
-  'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] text-white',
-  'bg-gradient-to-b from-[#34F59F] to-[#059669] text-white',
+  'bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8] text-white',
+  'bg-gradient-to-b from-[#1EA84C] to-[#166534] text-white',
   'bg-gradient-to-b from-[#FFF066] to-[#F59E0B] text-[#111827]',
-  'bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] text-white',
+  'bg-gradient-to-b from-[#F43F5E] to-[#BE123C] text-white',
 ];
 
 export function FriendsView() {
@@ -53,10 +55,17 @@ export function FriendsView() {
     signingIn,
     signInWithGoogle,
     presenceNowMs,
+    referralClaimableCount,
+    pendingReferralCode,
     showToast,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<FriendsSubTab>('friends');
+  const [activeTab, setActiveTab] = useState<FriendsSubTab>(() =>
+    pendingReferralCode ? 'invite' : 'friends'
+  );
+  const [desktopMode, setDesktopMode] = useState<'squad' | 'invite'>(() =>
+    pendingReferralCode ? 'invite' : 'squad'
+  );
   const [friendFilter, setFriendFilter] = useState('');
   const [query, setQuery] = useState('');
   const [showAllDirectory, setShowAllDirectory] = useState(false);
@@ -73,6 +82,13 @@ export function FriendsView() {
       refreshLeaderboard().catch(() => {});
     }
   }, [isSignedIn, refreshLeaderboard]);
+
+  useEffect(() => {
+    if (pendingReferralCode) {
+      setActiveTab('invite');
+      setDesktopMode('invite');
+    }
+  }, [pendingReferralCode]);
 
   const acceptedFriends = useMemo(
     () => friendships.filter((f) => f.status === 'accepted'),
@@ -687,21 +703,29 @@ export function FriendsView() {
           <div className="p-6 text-center space-y-4">
             <div className="space-y-1.5">
               <h2 className="font-display text-xl font-extrabold text-[#111827]">
-                Sign in to build your squad
+                Sign in to build your squad &amp; Invite Friends
               </h2>
               <p className="text-sm text-[#475569] max-w-md mx-auto leading-relaxed">
-                Add friends by name or #tag, see who is online in real time, and invite them
-                straight to your private table.
+                Add friends, send instant table invites, and earn{' '}
+                <strong className="text-[#111827]">+2,500 Coins &amp; +15 Gems</strong> for every friend who joins with your invite code!
               </p>
             </div>
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={signInWithGoogle}
-              className="min-h-[46px] px-6 py-2.5 rounded-2xl font-display font-extrabold text-sm game-btn-blue cursor-pointer disabled:opacity-60 touch-manipulation"
-            >
-              {signingIn ? 'Signing in...' : 'Sign In with Google'}
-            </button>
+            {pendingReferralCode && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FEF9C3] border-2 border-[#111827] text-xs font-mono font-extrabold text-[#111827]">
+                <Gift className="w-3.5 h-3.5 text-[#059669]" />
+                <span>Invite Code {pendingReferralCode} Ready (+2,000 Coins &amp; 10 Gems)</span>
+              </div>
+            )}
+            <div>
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={signInWithGoogle}
+                className="min-h-[46px] px-6 py-2.5 rounded-2xl font-display font-extrabold text-sm game-btn-blue cursor-pointer disabled:opacity-60 touch-manipulation"
+              >
+                {signingIn ? 'Signing in...' : 'Sign In with Google'}
+              </button>
+            </div>
           </div>
         </section>
       ) : (
@@ -782,18 +806,99 @@ export function FriendsView() {
             </div>
           </div>
 
-          {/* Mobile 3-Tab Switcher (One Clean Focused Screen at a Time) */}
+          {/* Invite & Earn Quick Promo Strip when not already viewing Invite & Earn */}
+          {(activeTab !== 'invite' || desktopMode !== 'invite') && (
+            <div
+              className={`rounded-2xl bg-gradient-to-r from-[#ECFDF5] via-[#FEF9C3] to-[#DBEAFE] border-2 border-[#111827] shadow-[0_3px_0_#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 ${
+                activeTab === 'invite' ? 'hidden lg:flex' : desktopMode === 'invite' ? 'flex lg:hidden' : 'flex'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#059669] border-2 border-[#111827] text-white flex items-center justify-center shrink-0">
+                  <Gift className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display text-xs sm:text-sm font-extrabold text-[#111827]">
+                    Invite Friends — Earn +2,500 Coins &amp; 15 Gems Each!
+                  </div>
+                  <div className="text-[11px] font-bold text-[#475569]">
+                    Share on WhatsApp · Invite 3 friends for the exclusive Crown Ambassador Pin.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('invite');
+                  setDesktopMode('invite');
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl game-btn-green font-display font-extrabold text-xs shrink-0 cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <span>Open Invite &amp; Earn</span>
+                {referralClaimableCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#E11D48] text-white font-mono text-[10px] font-black">
+                    {referralClaimableCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Desktop Mode Toggle: Squad vs Invite & Earn */}
+          <div className="hidden lg:flex items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Friends view mode"
+              className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white border-2 border-[#111827] shadow-[0_3px_0_#111827]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={desktopMode === 'squad'}
+                onClick={() => setDesktopMode('squad')}
+                className={`min-h-[38px] px-4 py-1.5 rounded-xl font-display text-xs font-extrabold cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                  desktopMode === 'squad'
+                    ? 'bg-[#1D4ED8] text-white'
+                    : 'text-[#475569] hover:text-[#111827]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Squad &amp; Find Players ({acceptedFriendsWithPresence.length})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={desktopMode === 'invite'}
+                onClick={() => setDesktopMode('invite')}
+                className={`min-h-[38px] px-4 py-1.5 rounded-xl font-display text-xs font-extrabold cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                  desktopMode === 'invite'
+                    ? 'bg-[#059669] text-white'
+                    : 'text-[#475569] hover:text-[#111827]'
+                }`}
+              >
+                <Gift className="w-3.5 h-3.5" />
+                <span>Invite &amp; Earn</span>
+                {referralClaimableCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#E11D48] text-white font-mono text-[10px] font-black">
+                    {referralClaimableCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile 4-Tab Switcher (One Clean Focused Screen at a Time) */}
           <div
             role="tablist"
             aria-label="Friends sections"
-            className="lg:hidden grid grid-cols-3 gap-1 p-1 rounded-2xl bg-white border-2 border-[#111827] shadow-[0_3px_0_#111827]"
+            className="lg:hidden grid grid-cols-4 gap-1 p-1 rounded-2xl bg-white border-2 border-[#111827] shadow-[0_3px_0_#111827]"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'friends'}
               onClick={() => setActiveTab('friends')}
-              className={`min-h-[40px] px-2 py-2 rounded-xl font-display text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer touch-manipulation ${
+              className={`min-h-[40px] px-1.5 py-2 rounded-xl font-display text-[11px] font-extrabold transition-colors whitespace-nowrap cursor-pointer touch-manipulation ${
                 activeTab === 'friends'
                   ? 'bg-[#1D4ED8] text-white shadow-xs'
                   : 'text-[#475569] hover:text-[#111827]'
@@ -804,9 +909,27 @@ export function FriendsView() {
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === 'invite'}
+              onClick={() => setActiveTab('invite')}
+              className={`min-h-[40px] px-1.5 py-2 rounded-xl font-display text-[11px] font-extrabold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1 touch-manipulation ${
+                activeTab === 'invite'
+                  ? 'bg-[#059669] text-white shadow-xs'
+                  : 'text-[#047857] hover:text-[#111827]'
+              }`}
+            >
+              <span>Invite</span>
+              {referralClaimableCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-[#E11D48] text-white text-[9px] font-mono font-black">
+                  {referralClaimableCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === 'requests'}
               onClick={() => setActiveTab('requests')}
-              className={`min-h-[40px] px-2 py-2 rounded-xl font-display text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1 touch-manipulation ${
+              className={`min-h-[40px] px-1.5 py-2 rounded-xl font-display text-[11px] font-extrabold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1 touch-manipulation ${
                 activeTab === 'requests'
                   ? 'bg-[#1D4ED8] text-white shadow-xs'
                   : 'text-[#475569] hover:text-[#111827]'
@@ -815,7 +938,7 @@ export function FriendsView() {
               <span>Requests</span>
               {totalRequestsCount > 0 && (
                 <span
-                  className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-mono font-black ${
+                  className={`inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-mono font-black ${
                     incomingFriendRequests.length > 0
                       ? 'bg-[#E11D48] text-white'
                       : activeTab === 'requests'
@@ -832,34 +955,41 @@ export function FriendsView() {
               role="tab"
               aria-selected={activeTab === 'find'}
               onClick={() => setActiveTab('find')}
-              className={`min-h-[40px] px-2 py-2 rounded-xl font-display text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer touch-manipulation ${
+              className={`min-h-[40px] px-1.5 py-2 rounded-xl font-display text-[11px] font-extrabold transition-colors whitespace-nowrap cursor-pointer touch-manipulation ${
                 activeTab === 'find'
                   ? 'bg-[#1D4ED8] text-white shadow-xs'
                   : 'text-[#475569] hover:text-[#111827]'
               }`}
             >
-              Find Players
+              Find
             </button>
           </div>
 
           {/* Mobile Single-Panel View */}
           <div className="lg:hidden">
             {activeTab === 'friends' && renderFriendsListPanel()}
+            {activeTab === 'invite' && <ReferralInviteCard />}
             {activeTab === 'requests' && renderRequestsPanel()}
             {activeTab === 'find' && renderFindPlayersPanel()}
           </div>
 
-          {/* Desktop 2-Column Balanced Layout */}
-          <div className="hidden lg:grid lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-7 space-y-5">
-              {incomingFriendRequests.length > 0 && renderRequestsPanel()}
-              {renderFriendsListPanel()}
-              {incomingFriendRequests.length === 0 &&
-                outgoingFriendRequests.length > 0 &&
-                renderRequestsPanel()}
+          {/* Desktop Layout */}
+          {desktopMode === 'invite' ? (
+            <div className="hidden lg:block">
+              <ReferralInviteCard />
             </div>
-            <div className="lg:col-span-5">{renderFindPlayersPanel()}</div>
-          </div>
+          ) : (
+            <div className="hidden lg:grid lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-7 space-y-5">
+                {incomingFriendRequests.length > 0 && renderRequestsPanel()}
+                {renderFriendsListPanel()}
+                {incomingFriendRequests.length === 0 &&
+                  outgoingFriendRequests.length > 0 &&
+                  renderRequestsPanel()}
+              </div>
+              <div className="lg:col-span-5">{renderFindPlayersPanel()}</div>
+            </div>
+          )}
         </>
       )}
     </div>

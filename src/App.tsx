@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BarChart3,
   Coins,
+  Crown,
   Flame,
   Gem,
   Gift,
@@ -12,7 +13,6 @@ import {
   LogOut,
   Play,
   ShieldCheck,
-  Trophy,
   Users,
   Volume2,
   VolumeX,
@@ -45,7 +45,7 @@ const MENU_TABS: { id: ActiveTab; label: string; icon: typeof Home }[] = [
   { id: 'lobby', label: 'Home', icon: Home },
   { id: 'friends', label: 'Friends', icon: Users },
   { id: 'leaderboard', label: 'Ranks', icon: BarChart3 },
-  { id: 'tournaments', label: 'Cups', icon: Trophy },
+  { id: 'tournaments', label: 'Crown Pass', icon: Crown },
   { id: 'rewards', label: 'Rewards', icon: Gift },
 ];
 
@@ -79,6 +79,8 @@ function LudoCrownShell() {
     toast,
     friendships,
     incomingInvites,
+    crownPassClaimableCount,
+    referralClaimableCount,
     pendingStoreRatingPrompt,
     dismissStoreRatingPrompt,
   } = useApp();
@@ -228,7 +230,7 @@ function LudoCrownShell() {
   const pendingFriendRequests = friendships.filter(
     (f) => f.status === 'pending' && f.recipientUid === profile.uid
   ).length;
-  const friendsBadgeCount = incomingInvites.length + pendingFriendRequests;
+  const friendsBadgeCount = incomingInvites.length + pendingFriendRequests + referralClaimableCount;
 
   const isWaitingRoom = isPlaying && activeRoom?.status === 'waiting';
   const isLiveMatchPlaying = isPlaying && !isWaitingRoom;
@@ -257,7 +259,7 @@ function LudoCrownShell() {
             <button
               type="button"
               onClick={() => setActiveTab('atelier')}
-              className="flex items-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer group min-h-[42px]"
+              className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 md:flex-initial cursor-pointer group min-h-[42px]"
               title="Customize Profile, Board & Account"
             >
               <PlayerAvatar
@@ -266,15 +268,15 @@ function LudoCrownShell() {
                 size="xs"
                 alt={profile.displayName}
               />
-              <div className="text-left min-w-0">
-                <div className="font-display text-xs sm:text-sm font-extrabold truncate text-[#111827] group-hover:text-[#2563EB] transition-colors leading-tight max-w-[96px] sm:max-w-[140px]">
+              <div className="text-left min-w-0 flex-1">
+                <div className="font-display text-xs sm:text-sm font-extrabold truncate text-[#111827] group-hover:text-[#2563EB] transition-colors leading-tight sm:max-w-[160px]">
                   {profile.displayName}
                 </div>
-                <div className="text-[10px] font-mono font-bold tabular-nums leading-none mt-0.5 text-[#2563EB] flex items-center gap-1 whitespace-nowrap">
-                  <span>LV.{profile.level} · {profile.elo} pts</span>
+                <div className="text-[10px] font-mono font-bold tabular-nums leading-none mt-0.5 text-[#2563EB] flex items-center gap-1 min-w-0 overflow-hidden">
+                  <span className="truncate">LV.{profile.level} · {profile.elo} pts</span>
                   {profile.winStreak >= 2 && (
                     <span
-                      className="inline-flex items-center gap-0.5 text-[#EA580C] font-black"
+                      className="inline-flex items-center gap-0.5 text-[#EA580C] font-black shrink-0"
                       title={`${profile.winStreak}-win streak`}
                     >
                       · <Flame className="w-2.5 h-2.5 fill-current" />
@@ -292,7 +294,13 @@ function LudoCrownShell() {
               {MENU_TABS.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
-                const showBadge = item.id === 'friends' && friendsBadgeCount > 0;
+                const badgeCount =
+                  item.id === 'friends'
+                    ? friendsBadgeCount
+                    : item.id === 'tournaments'
+                      ? crownPassClaimableCount
+                      : 0;
+                const showBadge = badgeCount > 0;
                 return (
                   <button
                     key={item.id}
@@ -307,8 +315,8 @@ function LudoCrownShell() {
                     <Icon className="w-3.5 h-3.5" />
                     {item.label}
                     {showBadge && (
-                      <span className="ml-0.5 inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 rounded-full bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] text-white text-[10px] font-mono font-extrabold border border-[#111827] animate-badge-bob">
-                        {friendsBadgeCount}
+                      <span className="ml-0.5 inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 rounded-full bg-gradient-to-b from-[#F43F5E] to-[#BE123C] text-white text-[10px] font-mono font-extrabold border border-[#111827]">
+                        {badgeCount}
                       </span>
                     )}
                   </button>
@@ -343,7 +351,7 @@ function LudoCrownShell() {
                 <button
                   type="button"
                   onClick={() => setQaOpen(true)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#DCFCE7] to-[#6EE7B7] border-2 border-[#111827] shadow-[0_2px_0_#111827] text-[11px] font-display font-extrabold text-[#065F46] cursor-pointer hover:brightness-105 transition-all"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#DCFCE7] to-[#86EFAC] border-2 border-[#111827] shadow-[0_2px_0_#111827] text-[11px] font-display font-extrabold text-[#166534] cursor-pointer hover:brightness-105 transition-all"
                   title="Open Super User QA Studio"
                   aria-label="Open Super User QA Studio"
                 >
@@ -471,7 +479,13 @@ function LudoCrownShell() {
           {MENU_TABS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
-            const showBadge = item.id === 'friends' && friendsBadgeCount > 0;
+            const badgeCount =
+              item.id === 'friends'
+                ? friendsBadgeCount
+                : item.id === 'tournaments'
+                  ? crownPassClaimableCount
+                  : 0;
+            const showBadge = badgeCount > 0;
             return (
               <button
                 key={item.id}
@@ -488,8 +502,8 @@ function LudoCrownShell() {
                 >
                   <Icon className="w-4 h-4" />
                   {showBadge && (
-                    <span className="absolute -top-1.5 -right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-gradient-to-b from-[#FF5E7E] to-[#E11D48] text-white text-[9px] font-mono font-extrabold flex items-center justify-center border border-[#111827] animate-badge-bob">
-                      {friendsBadgeCount}
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-gradient-to-b from-[#F43F5E] to-[#BE123C] text-white text-[9px] font-mono font-extrabold flex items-center justify-center border border-[#111827]">
+                      {badgeCount}
                     </span>
                   )}
                 </span>
@@ -504,7 +518,7 @@ function LudoCrownShell() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed top-15 right-3 sm:right-6 z-50 max-w-xs px-4 py-2.5 rounded-2xl border-2 border-[#111827] shadow-[0_4px_0_#111827] text-xs font-extrabold animate-pop-in ${
+          className={`fixed top-14 left-3 right-3 sm:left-auto sm:right-6 z-50 sm:max-w-xs px-4 py-2.5 rounded-2xl border-2 border-[#111827] shadow-[0_4px_0_#111827] text-xs font-extrabold animate-pop-in ${
             toast.tone === 'error'
               ? 'bg-[#E11D48] text-white'
               : toast.tone === 'success'
@@ -630,7 +644,7 @@ function LudoCrownShell() {
             <div className="w-full max-w-sm rounded-3xl p-5 space-y-4 animate-pop-in bg-white border-2 border-[#111827] shadow-[0_6px_0_#111827] text-[#111827]">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-b from-[#34F59F] to-[#059669] border-2 border-[#111827] flex items-center justify-center text-white shrink-0">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-b from-[#1EA84C] to-[#166534] border-2 border-[#111827] flex items-center justify-center text-white shrink-0">
                     <Play className="w-5 h-5 fill-current" />
                   </div>
                   <div>

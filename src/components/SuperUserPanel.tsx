@@ -255,11 +255,11 @@ export function SuperUserPanel({ open, onClose }: SuperUserPanelProps) {
               onClick={() => setPanelTab('tools')}
               className={`py-2 px-3 rounded-xl font-display text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                 panelTab === 'tools'
-                  ? 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] text-white border border-[#111827] shadow-xs'
+                  ? 'game-toggle-blue border border-[#111827] shadow-xs'
                   : 'text-[#334155] hover:bg-white/80'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>QA Tools</span>
             </button>
             <button
@@ -267,11 +267,11 @@ export function SuperUserPanel({ open, onClose }: SuperUserPanelProps) {
               onClick={() => setPanelTab('team')}
               className={`py-2 px-3 rounded-xl font-display text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                 panelTab === 'team'
-                  ? 'bg-gradient-to-b from-[#38BDF8] to-[#1D4ED8] text-white border border-[#111827] shadow-xs'
+                  ? 'game-toggle-blue border border-[#111827] shadow-xs'
                   : 'text-[#334155] hover:bg-white/80'
               }`}
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5 shrink-0" />
               <span>Team Access</span>
             </button>
           </div>

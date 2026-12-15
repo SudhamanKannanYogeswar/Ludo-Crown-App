@@ -66,6 +66,8 @@ interface NoMercyWaitingRoomProps {
   onUpdateNoMercyConfig: (next: NoMercyConfig) => void;
   onToggleAutoFillPause: () => void;
   onShowToast: (msg: string, tone?: 'info' | 'success' | 'error') => void;
+  switchingTeamColor?: PlayerColor | null;
+  onSwitchTeamSeat?: (targetColor: PlayerColor) => void;
 }
 
 const SEAT_TINT_MAP: Record<
@@ -79,10 +81,10 @@ const SEAT_TINT_MAP: Record<
     accent: 'text-[#BE123C]',
   },
   green: {
-    card: 'bg-gradient-to-br from-[#F0FDF7] to-[#D1FAE5] border-[#6EE7B7]',
-    badge: 'bg-[#059669]',
+    card: 'bg-gradient-to-br from-[#F0FDF4] to-[#DCFCE7] border-[#86EFAC]',
+    badge: 'bg-[#15803D]',
     badgeText: 'text-white',
-    accent: 'text-[#047857]',
+    accent: 'text-[#15803D]',
   },
   blue: {
     card: 'bg-gradient-to-br from-[#F0F9FF] to-[#DBEAFE] border-[#93C5FD]',
@@ -237,7 +239,10 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
   onUpdateNoMercyConfig,
   onToggleAutoFillPause,
   onShowToast,
+  switchingTeamColor = null,
+  onSwitchTeamSeat,
 }) => {
+  const isTeamMode = Boolean(activeRoom.teamMode);
   const activeVariant: NoMercyVariant = activeRoom.noMercy?.variant || 'classic_chaos';
   const theme = VARIANT_THEMES[activeVariant] || VARIANT_THEMES.classic_chaos;
   const enabledPowers: NoMercyPowerId[] =
@@ -361,16 +366,23 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
               <NoMercyModeLogo variant={activeVariant} className="w-full h-full block" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-display text-sm font-black text-[#111827] leading-tight truncate">
-                {theme.title}
-              </h1>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="font-display text-sm font-black text-[#111827] leading-tight truncate">
+                  {theme.title}
+                </h1>
+                {isTeamMode && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#FEF08A] border border-[#111827] text-[9px] font-display font-black text-[#111827] shrink-0">
+                    2v2 TEAM
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-1 text-[10px] font-bold text-[#475569] tabular-nums">
                 <span className={theme.accentText}>
                   {activeRoom.visibility === 'public' ? 'Public' : 'Private'}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono font-black text-[#111827]">
-                  {activeRoom.entryStake}c · {activeRoom.maxPlayers}P
+                  {activeRoom.entryStake}c · {isTeamMode ? '2v2' : `${activeRoom.maxPlayers}P`}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -546,155 +558,327 @@ export const NoMercyWaitingRoom: React.FC<NoMercyWaitingRoomProps> = ({
         )}
       </section>
 
-      {/* 3. SLIM EQUAL-HEIGHT FIGHTER ROSTER (2x2 COMPACT CARDS — SAVES ~110PX FOR POWERS) */}
-      <section className="space-y-1">
+      {/* 3. SLIM EQUAL-HEIGHT FIGHTER ROSTER (2x2 SOLO OR TEAM GOLD VS TEAM BLUE) */}
+      <section className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 px-0.5">
-          <h2 className="font-display text-xs font-extrabold text-[#111827]">Arena Fighters</h2>
+          <h2 className="font-display text-xs font-extrabold text-[#111827]">
+            {isTeamMode ? '2v2 Squads · Tap an open seat to switch' : 'Arena Fighters'}
+          </h2>
           <span className="font-mono text-[10px] font-extrabold text-[#475569] tabular-nums">
             {seatCount} / {activeRoom.maxPlayers} seated
           </span>
         </div>
 
-        <div className="grid grid-cols-2 auto-rows-fr gap-1.5">
-          {seatOrderColors.map((slotColor, idx) => {
-            const seat =
-              activeRoom.seats.find((s) => s.color === slotColor) || activeRoom.seats[idx];
-            const targetColor = seat ? seat.color : slotColor;
-            const tint = SEAT_TINT_MAP[targetColor];
-            const colorLabel = PLAYER_COLOR_META[targetColor].label;
-
-            if (!seat) {
-              return (
+        {isTeamMode ? (
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                {
+                  id: 'A',
+                  title: 'Team Gold',
+                  sub: 'Red + Yellow',
+                  colors: ['red', 'yellow'] as PlayerColor[],
+                  headerBg: 'bg-gradient-to-r from-[#FEF08A] to-[#FDE68A] border-[#CA8A04] text-[#854D0E]',
+                  wrapBg: 'bg-[#FFFDF5] border-[#EAB308]',
+                },
+                {
+                  id: 'B',
+                  title: 'Team Blue',
+                  sub: 'Green + Blue',
+                  colors: ['green', 'blue'] as PlayerColor[],
+                  headerBg: 'bg-gradient-to-r from-[#DBEAFE] to-[#BFDBFE] border-[#2563EB] text-[#1E40AF]',
+                  wrapBg: 'bg-[#F8FBFF] border-[#3B82F6]',
+                },
+              ]
+            ).map((team) => (
+              <div
+                key={team.id}
+                className={`rounded-2xl border-2 p-1.5 space-y-1.5 ${team.wrapBg}`}
+              >
                 <div
-                  key={`open-${slotColor}-${idx}`}
-                  className="h-full min-h-[68px] rounded-xl border-2 border-dashed border-[#94A3B8] bg-white/95 p-1.5 sm:p-2 flex flex-col justify-between gap-1 shadow-xs"
+                  className={`rounded-xl border px-2 py-1 flex items-center justify-between gap-1 ${team.headerBg}`}
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className={`text-[10px] font-display font-black ${tint.accent}`}>
-                      {colorLabel}
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-[9px] font-bold text-[#64748B] truncate">
-                      {isActivelySearching && (
-                        <Loader2 className="w-2.5 h-2.5 animate-spin text-[#2563EB] shrink-0" />
-                      )}
-                      <span>{isActivelySearching ? 'Searching...' : 'Open'}</span>
-                    </span>
-                  </div>
+                  <span className="font-display text-[11px] font-black leading-none">
+                    {team.title}
+                  </span>
+                  <span className="text-[9px] font-bold opacity-85 truncate">{team.sub}</span>
+                </div>
 
-                  <div className={`grid gap-1 ${isHost ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                    <button
-                      type="button"
-                      onClick={onOpenInviteModal}
-                      className="min-h-[30px] px-1.5 py-0.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border-2 border-[#CBD5E1] hover:border-[#111827] text-[10px] font-display font-extrabold text-[#111827] cursor-pointer whitespace-nowrap"
+                {team.colors.map((slotColor) => {
+                  const seat = activeRoom.seats.find((s) => s.color === slotColor);
+                  const tint = SEAT_TINT_MAP[slotColor];
+                  const colorLabel = PLAYER_COLOR_META[slotColor].label;
+
+                  if (!seat) {
+                    const canSwitchHere = Boolean(mySeat && onSwitchTeamSeat && mySeat.color !== slotColor);
+                    const isSwitching = switchingTeamColor === slotColor;
+                    return (
+                      <div
+                        key={`team-open-${slotColor}`}
+                        className="min-h-[70px] rounded-xl border-2 border-dashed border-[#94A3B8] bg-white p-1.5 flex flex-col justify-between gap-1"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`text-[10px] font-display font-black ${tint.accent}`}>
+                            {colorLabel}
+                          </span>
+                          <span className="text-[9px] font-bold text-[#64748B]">Open</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {canSwitchHere && (
+                            <button
+                              type="button"
+                              disabled={switchingTeamColor !== null}
+                              onClick={() => onSwitchTeamSeat?.(slotColor)}
+                              className="flex-1 min-h-[30px] px-1.5 py-0.5 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] border-2 border-[#111827] text-[10px] font-display font-black text-[#1D4ED8] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {isSwitching ? '...' : 'Join Seat'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={onOpenInviteModal}
+                            className="flex-1 min-h-[30px] px-1.5 py-0.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#CBD5E1] hover:border-[#111827] text-[10px] font-display font-extrabold text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            Invite
+                          </button>
+                          {isHost && (
+                            <button
+                              type="button"
+                              disabled={waitingBotLoadingSlot === slotColor}
+                              onClick={() => onAddSlotBot(slotColor)}
+                              className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border-2 border-[#111827] text-[10px] font-display font-black cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.badge} ${tint.badgeText}`}
+                            >
+                              {waitingBotLoadingSlot === slotColor ? '...' : '+Bot'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const isSeatHost = seat.uid === activeRoom.hostUid;
+                  const isSeatMe = seat.uid === myUid;
+                  const cleanName = isSeatMe ? 'You' : seat.name.replace(/\s*\(Bot\)\s*/gi, '');
+                  const eloTier = getEloTierLabel(seat.elo || 1000);
+                  const seatBonusId = seat.bonusPowerId || (isSeatMe ? pendingBonusPowerId : null);
+                  const seatBonusDef = seatBonusId ? getNoMercyPowerDef(seatBonusId) : null;
+
+                  return (
+                    <div
+                      key={seat.uid}
+                      className={`min-h-[70px] rounded-xl border-2 p-1.5 flex flex-col justify-between gap-1 ${tint.card}`}
                     >
-                      Invite
-                    </button>
-                    {isHost && (
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className={`text-[10px] font-display font-black truncate ${tint.accent}`}>
+                            {colorLabel}
+                          </span>
+                          <span className="text-[9px] font-bold text-[#475569] truncate">
+                            · {isSeatHost ? 'Host' : seat.isBot ? 'Bot' : 'Ready'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isHost && seat.isBot ? (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveBot(seat.uid)}
+                              aria-label={`Remove ${cleanName}`}
+                              className="w-5 h-5 rounded-md bg-white/90 hover:bg-[#FFE4E6] border border-[#111827]/20 text-[#334155] hover:text-[#BE123C] flex items-center justify-center cursor-pointer shrink-0"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          ) : !isSeatMe && !seat.isBot ? (
+                            <FriendActionButton
+                              target={{
+                                uid: seat.uid,
+                                displayName: seat.name,
+                                avatarId: seat.avatarId,
+                              }}
+                              compact
+                            />
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <PlayerAvatar
+                          avatarId={seat.avatarId}
+                          frameId={seat.avatarFrame}
+                          size="xs"
+                          alt={cleanName}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-display text-xs font-black text-[#111827] truncate leading-tight">
+                            {cleanName}
+                          </div>
+                          {seatBonusDef ? (
+                            <div className="flex items-center gap-1 text-[9px] font-display font-extrabold text-[#047857] leading-tight truncate">
+                              <NoMercyPowerIcon powerId={seatBonusDef.id} className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate">+{seatBonusDef.shortName}</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1 text-[9px] font-semibold text-[#475569] tabular-nums leading-tight">
+                              <span className={`font-bold ${eloTier.colorClass}`}>{eloTier.label}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono">{seat.elo || 1000}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 auto-rows-fr gap-1.5">
+            {seatOrderColors.map((slotColor, idx) => {
+              const seat =
+                activeRoom.seats.find((s) => s.color === slotColor) || activeRoom.seats[idx];
+              const targetColor = seat ? seat.color : slotColor;
+              const tint = SEAT_TINT_MAP[targetColor];
+              const colorLabel = PLAYER_COLOR_META[targetColor].label;
+
+              if (!seat) {
+                return (
+                  <div
+                    key={`open-${slotColor}-${idx}`}
+                    className="h-full min-h-[68px] rounded-xl border-2 border-dashed border-[#94A3B8] bg-white/95 p-1.5 sm:p-2 flex flex-col justify-between gap-1 shadow-xs"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={`text-[10px] font-display font-black ${tint.accent}`}>
+                        {colorLabel}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[9px] font-bold text-[#64748B] truncate">
+                        {isActivelySearching && (
+                          <Loader2 className="w-2.5 h-2.5 animate-spin text-[#2563EB] shrink-0" />
+                        )}
+                        <span>{isActivelySearching ? 'Searching...' : 'Open'}</span>
+                      </span>
+                    </div>
+
+                    <div className={`grid gap-1 ${isHost ? 'grid-cols-2' : 'grid-cols-1'}`}>
                       <button
                         type="button"
-                        disabled={waitingBotLoadingSlot === slotColor}
-                        onClick={() => onAddSlotBot(slotColor)}
-                        className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border-2 border-[#111827] text-[10px] font-display font-black cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.badge} ${tint.badgeText}`}
+                        onClick={onOpenInviteModal}
+                        className="min-h-[30px] px-1.5 py-0.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border-2 border-[#CBD5E1] hover:border-[#111827] text-[10px] font-display font-extrabold text-[#111827] cursor-pointer whitespace-nowrap"
                       >
-                        {waitingBotLoadingSlot === slotColor ? '...' : '+ Bot'}
+                        Invite
                       </button>
-                    )}
+                      {isHost && (
+                        <button
+                          type="button"
+                          disabled={waitingBotLoadingSlot === slotColor}
+                          onClick={() => onAddSlotBot(slotColor)}
+                          className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border-2 border-[#111827] text-[10px] font-display font-black cursor-pointer disabled:opacity-50 whitespace-nowrap ${tint.badge} ${tint.badgeText}`}
+                        >
+                          {waitingBotLoadingSlot === slotColor ? '...' : '+ Bot'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              const isSeatHost = seat.uid === activeRoom.hostUid;
+              const isSeatMe = seat.uid === myUid;
+              const cleanName = isSeatMe ? 'You' : seat.name.replace(/\s*\(Bot\)\s*/gi, '');
+              const eloTier = getEloTierLabel(seat.elo || 1000);
+              const seatBonusId = seat.bonusPowerId || (isSeatMe ? pendingBonusPowerId : null);
+              const seatBonusDef = seatBonusId ? getNoMercyPowerDef(seatBonusId) : null;
+
+              return (
+                <div
+                  key={seat.uid}
+                  className={`h-full min-h-[68px] rounded-xl border-2 p-1.5 sm:p-2 flex flex-col justify-between gap-1 shadow-[0_2px_0_rgba(17,24,39,0.1)] ${tint.card}`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span className={`text-[10px] font-display font-black truncate ${tint.accent}`}>
+                        {colorLabel}
+                      </span>
+                      <span className="text-[9px] text-[#94A3B8]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[9px] font-bold text-[#475569] truncate">
+                        {isSeatHost ? 'Host' : seat.isBot ? 'Bot' : 'Ready'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {activeVariant === 'battle_royale' && (
+                        <span
+                          className="inline-flex items-center gap-0.5 text-[9px] font-mono font-black text-[#BE123C]"
+                          title="4 starting lives"
+                        >
+                          <Heart className="w-2.5 h-2.5 fill-[#E11D48]" />4
+                        </span>
+                      )}
+                      {isSeatMe && profile.winStreak >= 2 && (
+                        <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-[#EA580C]">
+                          <Flame className="w-2.5 h-2.5" />
+                          {profile.winStreak}
+                        </span>
+                      )}
+                      {isHost && seat.isBot ? (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveBot(seat.uid)}
+                          aria-label={`Remove ${cleanName}`}
+                          className="w-5 h-5 rounded-md bg-white/90 hover:bg-[#FFE4E6] border border-[#111827]/20 text-[#334155] hover:text-[#BE123C] flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      ) : !isSeatMe && !seat.isBot ? (
+                        <FriendActionButton
+                          target={{
+                            uid: seat.uid,
+                            displayName: seat.name,
+                            avatarId: seat.avatarId,
+                          }}
+                          compact
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <PlayerAvatar
+                      avatarId={seat.avatarId}
+                      frameId={seat.avatarFrame}
+                      size="xs"
+                      alt={cleanName}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-display text-xs font-black text-[#111827] truncate leading-tight">
+                        {cleanName}
+                      </div>
+                      {seatBonusDef ? (
+                        <div className="flex items-center gap-1 text-[9px] font-display font-extrabold text-[#047857] leading-tight truncate">
+                          <NoMercyPowerIcon powerId={seatBonusDef.id} className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">+{seatBonusDef.shortName}</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1 text-[9px] font-semibold text-[#475569] tabular-nums leading-tight">
+                          <span className={`font-bold ${eloTier.colorClass}`}>{eloTier.label}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{seat.elo || 1000}</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
-            }
+            })}
+          </div>
+        )}
 
-            const isSeatHost = seat.uid === activeRoom.hostUid;
-            const isSeatMe = seat.uid === myUid;
-            const cleanName = isSeatMe ? 'You' : seat.name.replace(/\s*\(Bot\)\s*/gi, '');
-            const eloTier = getEloTierLabel(seat.elo || 1000);
-            const seatBonusId = seat.bonusPowerId || (isSeatMe ? pendingBonusPowerId : null);
-            const seatBonusDef = seatBonusId ? getNoMercyPowerDef(seatBonusId) : null;
-
-            return (
-              <div
-                key={seat.uid}
-                className={`h-full min-h-[68px] rounded-xl border-2 p-1.5 sm:p-2 flex flex-col justify-between gap-1 shadow-[0_2px_0_rgba(17,24,39,0.1)] ${tint.card}`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <span className={`text-[10px] font-display font-black truncate ${tint.accent}`}>
-                      {colorLabel}
-                    </span>
-                    <span className="text-[9px] text-[#94A3B8]" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="text-[9px] font-bold text-[#475569] truncate">
-                      {isSeatHost ? 'Host' : seat.isBot ? 'Bot' : 'Ready'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    {activeVariant === 'battle_royale' && (
-                      <span
-                        className="inline-flex items-center gap-0.5 text-[9px] font-mono font-black text-[#BE123C]"
-                        title="4 starting lives"
-                      >
-                        <Heart className="w-2.5 h-2.5 fill-[#E11D48]" />4
-                      </span>
-                    )}
-                    {isSeatMe && profile.winStreak >= 2 && (
-                      <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-[#EA580C]">
-                        <Flame className="w-2.5 h-2.5" />
-                        {profile.winStreak}
-                      </span>
-                    )}
-                    {isHost && seat.isBot ? (
-                      <button
-                        type="button"
-                        onClick={() => onRemoveBot(seat.uid)}
-                        aria-label={`Remove ${cleanName}`}
-                        className="w-5 h-5 rounded-md bg-white/90 hover:bg-[#FFE4E6] border border-[#111827]/20 text-[#334155] hover:text-[#BE123C] flex items-center justify-center cursor-pointer shrink-0"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    ) : !isSeatMe && !seat.isBot ? (
-                      <FriendActionButton
-                        target={{
-                          uid: seat.uid,
-                          displayName: seat.name,
-                          avatarId: seat.avatarId,
-                        }}
-                        compact
-                      />
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <PlayerAvatar
-                    avatarId={seat.avatarId}
-                    frameId={seat.avatarFrame}
-                    size="xs"
-                    alt={cleanName}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-display text-xs font-black text-[#111827] truncate leading-tight">
-                      {cleanName}
-                    </div>
-                    {seatBonusDef ? (
-                      <div className="flex items-center gap-1 text-[9px] font-display font-extrabold text-[#047857] leading-tight truncate">
-                        <NoMercyPowerIcon powerId={seatBonusDef.id} className="w-2.5 h-2.5 shrink-0" />
-                        <span className="truncate">+{seatBonusDef.shortName}</span>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1 text-[9px] font-semibold text-[#475569] tabular-nums leading-tight">
-                        <span className={`font-bold ${eloTier.colorClass}`}>{eloTier.label}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{seat.elo || 1000}</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        {isTeamMode && (
+          <div className="rounded-xl bg-[#FFFBEB] border border-[#F59E0B] px-2.5 py-1.5 text-[10px] font-bold text-[#92400E] leading-snug">
+            No friendly fire · Powers protect your ally · Finish all 4 pins to assist your partner! Open seats auto-fill with bots when the match begins.
+          </div>
+        )}
       </section>
 
       {/* 4. ALWAYS-VISIBLE ACTIVE POWERS PANEL (OPEN BY DEFAULT ACROSS ALL 4 NO MERCY MODES) */}

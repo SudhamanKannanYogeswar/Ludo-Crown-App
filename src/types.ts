@@ -89,6 +89,14 @@ export interface UserWallet {
   adDate: string;
   freeTournamentTickets: number;
   rerollTokens?: number;
+  // 30-Day Crown Pass (optional for 100% backward compatibility)
+  crownPassSeasonId?: string;
+  crownPassXp?: number;
+  crownPassClaimed?: string[];
+  crownPassRoyalUnlocked?: boolean;
+  // Referral program tracking
+  referredByCode?: string;
+  claimedReferralMilestones?: string[];
 }
 
 export interface RoomSeat {
@@ -230,6 +238,8 @@ export interface NoMercyRoomState {
   lastFx?: NoMercyFxEvent;
 }
 
+export type TeamId = 'A' | 'B';
+
 export interface RoomDoc {
   id: string;
   roomCode: string;
@@ -252,6 +262,7 @@ export interface RoomDoc {
   lastActionText: string;
   turnCount: number;
   updatedAtMs?: number;
+  teamMode?: boolean;
   noMercy?: NoMercyConfig;
   noMercyState?: NoMercyRoomState;
 }
@@ -425,10 +436,15 @@ export interface PinSkinSpec {
     | 'chibi_aegis'
     | 'chibi_pulse'
     | 'chibi_mystic'
+    | 'crown_sovereign'
+    | 'royal_monarch'
+    | 'ambassador'
     | 'remote_vector';
   accentPrimary: string;
   accentSecondary: string;
   seasonTag?: string;
+  unlockSource?: 'shop' | 'crown_pass' | 'referral';
+  unlockLabel?: string;
   isRemote?: boolean;
   estimatedBytes?: number;
   remoteLayers?: VectorShapeLayer[];
@@ -556,6 +572,8 @@ export interface MatchSummary {
   standings?: FinalStandingEntry[];
   autoPlayForfeitedRewards?: boolean;
   noMercy?: NoMercyConfig;
+  teamMode?: boolean;
+  winningTeam?: TeamId;
   streakBonusCoins?: number;
   winStreakAfter?: number;
 }
@@ -586,6 +604,26 @@ export interface RoomInviteDoc {
   seatsCount: number;
   status: 'pending' | 'accepted' | 'declined';
   createdAtMs: number;
+  teamMode?: boolean;
   noMercy?: NoMercyConfig;
 }
+
+export interface ReferralCodeDoc {
+  code: string;
+  ownerUid: string;
+  ownerName: string;
+  ownerAvatarId: string;
+}
+
+export interface ReferralClaimDoc {
+  id: string;
+  inviteeUid: string;
+  inviteeName: string;
+  inviteeAvatarId: string;
+  inviterUid: string;
+  referralCode: string;
+  inviterRewardClaimed: boolean;
+  createdAtMs: number;
+}
+
 
