@@ -1,5 +1,5 @@
 import React from 'react';
-import { interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
+import { interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { FONT_DISPLAY } from './StudioTheme';
 
 export type PinColor = 'red' | 'green' | 'yellow' | 'blue';
@@ -12,6 +12,16 @@ export interface AnimatedPin {
   scale?: number;
   shielded?: boolean;
   frozen?: boolean;
+  opacity?: number;
+}
+
+export interface BoardCalloutBubble {
+  row: number;
+  col: number;
+  text: string;
+  bg?: string;
+  textColor?: string;
+  scale?: number;
 }
 
 export interface AnimatedLudoBoardProps {
@@ -22,9 +32,15 @@ export interface AnimatedLudoBoardProps {
   wall?: [number, number];
   landmine?: [number, number];
   fireTrail?: [number, number][];
-  strikeTarget?: { row: number; col: number; progress: number };
+  blastTiles?: [number, number][];
+  strikeTarget?: { row: number; col: number; progress: number; blocked?: boolean };
+  lightningTargets?: Array<{ row: number; col: number; progress: number }>;
+  swapArc?: { from: [number, number]; to: [number, number]; progress: number };
   shockwave?: { row: number; col: number; progress: number; color: string };
+  reverseRing?: { progress: number };
+  callout?: BoardCalloutBubble;
   teamLinkOpacity?: number;
+  highlightExposedRing?: [number, number];
 }
 
 const PIN_PALETTE: Record<PinColor, { light: string; main: string; dark: string }> = {
@@ -32,6 +48,60 @@ const PIN_PALETTE: Record<PinColor, { light: string; main: string; dark: string 
   green: { light: '#4ADE80', main: '#16A34A', dark: '#166534' },
   yellow: { light: '#FEF08A', main: '#F59E0B', dark: '#B45309' },
   blue: { light: '#60A5FA', main: '#2563EB', dark: '#1E40AF' },
+};
+
+export const MiniDie3D: React.FC<{ value: number; size?: number; goldenSix?: boolean; spinning?: boolean }> = ({
+  value,
+  size = 64,
+  goldenSix = false,
+  spinning = false,
+}) => {
+  const frame = useCurrentFrame();
+  const rot = spinning ? Math.sin(frame * 0.7) * 18 : 0;
+  const pipMap: Record<number, [number, number][]> = {
+    1: [[50, 50]],
+    2: [[28, 28], [72, 72]],
+    3: [[28, 28], [50, 50], [72, 72]],
+    4: [[28, 28], [72, 28], [28, 72], [72, 72]],
+    5: [[28, 28], [72, 28], [50, 50], [28, 72], [72, 72]],
+    6: [[28, 25], [72, 25], [28, 50], [72, 50], [28, 75], [72, 75]],
+  };
+  const pips = pipMap[Math.max(1, Math.min(6, Math.round(value)))] || pipMap[6];
+
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size * 0.24,
+        background:
+          goldenSix && value === 6
+            ? 'linear-gradient(180deg, #FEF08A 0%, #FACC15 55%, #F59E0B 100%)'
+            : 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 70%, #E2E8F0 100%)',
+        border: '4px solid #111827',
+        boxShadow: '0 6px 0 #111827, inset 0 4px 0 rgba(255,255,255,0.75)',
+        position: 'relative',
+        transform: `rotate(${rot}deg)`,
+        flexShrink: 0,
+      }}
+    >
+      {pips.map(([px, py], i) => (
+        <div
+          key={i}
+          style={{
+            position: 'absolute',
+            left: `${px}%`,
+            top: `${py}%`,
+            width: size * 0.18,
+            height: size * 0.18,
+            borderRadius: 999,
+            background: value === 6 ? '#E11D48' : '#111827',
+            transform: 'translate(-50%, -50%)',
+          }}
+        />
+      ))}
+    </div>
+  );
 };
 
 export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
@@ -42,9 +112,15 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
   wall,
   landmine,
   fireTrail = [],
+  blastTiles = [],
   strikeTarget,
+  lightningTargets = [],
+  swapArc,
   shockwave,
+  reverseRing,
+  callout,
   teamLinkOpacity = 0,
+  highlightExposedRing,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -72,12 +148,26 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
     { r: 9, c: 0, color: 'blue', label: 'VIKRAM' },
   ];
 
+  // Safe Stars + Start square shield indicators
   const stars: [number, number][] = [
     [2, 6],
     [6, 12],
     [12, 8],
     [8, 2],
   ];
+
+  const startStars: [number, number][] = [
+    [6, 1],
+    [1, 8],
+    [8, 13],
+    [13, 6],
+  ];
+
+  const calloutBounce = spring({
+    frame,
+    fps,
+    config: { damping: 12, stiffness: 200 },
+  });
 
   return (
     <div
@@ -134,6 +224,20 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
               fill={sq.fill}
             />
           ))}
+
+          {/* Home entry arrows (so viewers instantly see where safe Home Stretch begins!) */}
+          <text x={0.5 * cell} y={7.55 * cell} textAnchor="middle" dominantBaseline="middle" fill="#FB7185" fontSize={cell * 0.56} fontWeight={900}>
+            →
+          </text>
+          <text x={7.5 * cell} y={0.55 * cell} textAnchor="middle" dominantBaseline="middle" fill="#4ADE80" fontSize={cell * 0.56} fontWeight={900}>
+            ↓
+          </text>
+          <text x={14.5 * cell} y={7.55 * cell} textAnchor="middle" dominantBaseline="middle" fill="#FEF08A" fontSize={cell * 0.56} fontWeight={900}>
+            ←
+          </text>
+          <text x={7.5 * cell} y={14.55 * cell} textAnchor="middle" dominantBaseline="middle" fill="#60A5FA" fontSize={cell * 0.56} fontWeight={900}>
+            ↑
+          </text>
 
           {/* 4 Corner Yards */}
           {yards.map((yd) => {
@@ -203,10 +307,10 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
             👑
           </text>
 
-          {/* Safe Stars */}
+          {/* Safe Stars & Start Stars */}
           {stars.map(([r, c], i) => (
             <text
-              key={i}
+              key={`star-${i}`}
               x={(c + 0.5) * cell}
               y={(r + 0.55) * cell}
               textAnchor="middle"
@@ -218,20 +322,74 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
               ★
             </text>
           ))}
+          {startStars.map(([r, c], i) => (
+            <text
+              key={`sstar-${i}`}
+              x={(c + 0.5) * cell}
+              y={(r + 0.55) * cell}
+              textAnchor="middle"
+              dominantBaseline="middle"
+              fill="rgba(255,255,255,0.9)"
+              fontSize={cell * 0.56}
+              fontWeight={900}
+            >
+              ★
+            </text>
+          ))}
+
+          {/* Cluster Grenade AOE Blast Tiles */}
+          {blastTiles.map(([r, c], idx) => (
+            <rect
+              key={`blast-${idx}`}
+              x={c * cell + 2}
+              y={r * cell + 2}
+              width={cell - 4}
+              height={cell - 4}
+              rx={6}
+              fill="rgba(225, 29, 72, 0.52)"
+              stroke="#FEF08A"
+              strokeWidth={2.4}
+            />
+          ))}
+
+          {/* Exposed Danger Target Crosshair Ring */}
+          {highlightExposedRing && (
+            <g>
+              <circle
+                cx={(highlightExposedRing[1] + 0.5) * cell}
+                cy={(highlightExposedRing[0] + 0.5) * cell}
+                r={cell * (0.58 + Math.sin(timeSec * 10) * 0.08)}
+                fill="rgba(225, 29, 72, 0.25)"
+                stroke="#FB7185"
+                strokeWidth={3.5}
+                strokeDasharray="6 4"
+              />
+            </g>
+          )}
 
           {/* Fire Trail ("Don't Follow") */}
           {fireTrail.map(([r, c], idx) => (
-            <rect
-              key={`fire-${idx}`}
-              x={c * cell + 3}
-              y={r * cell + 3}
-              width={cell - 6}
-              height={cell - 6}
-              rx={7}
-              fill="rgba(249, 115, 22, 0.85)"
-              stroke="#FEF08A"
-              strokeWidth={2.5}
-            />
+            <g key={`fire-${idx}`}>
+              <rect
+                x={c * cell + 3}
+                y={r * cell + 3}
+                width={cell - 6}
+                height={cell - 6}
+                rx={7}
+                fill="rgba(249, 115, 22, 0.88)"
+                stroke="#FEF08A"
+                strokeWidth={2.5}
+              />
+              <text
+                x={(c + 0.5) * cell}
+                y={(r + 0.56) * cell}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fontSize={cell * 0.5}
+              >
+                🔥
+              </text>
+            </g>
           ))}
 
           {/* Mystery ? Crates */}
@@ -278,47 +436,66 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
 
           {/* Barricade Wall */}
           {wall && (
-            <rect
-              x={wall[1] * cell + 3}
-              y={wall[0] * cell + 3}
-              width={cell - 6}
-              height={cell - 6}
-              rx={7}
-              fill="#2563EB"
-              stroke="#93C5FD"
-              strokeWidth={3}
-            />
+            <g>
+              <rect
+                x={wall[1] * cell + 2}
+                y={wall[0] * cell + 2}
+                width={cell - 4}
+                height={cell - 4}
+                rx={7}
+                fill="#2563EB"
+                stroke="#93C5FD"
+                strokeWidth={3.2}
+              />
+              <text
+                x={(wall[1] + 0.5) * cell}
+                y={(wall[0] + 0.55) * cell}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fontSize={cell * 0.5}
+              >
+                🧱
+              </text>
+            </g>
           )}
 
           {/* Plasma Landmine */}
           {landmine && (
-            <circle
-              cx={(landmine[1] + 0.5) * cell}
-              cy={(landmine[0] + 0.5) * cell}
-              r={cell * (0.34 + Math.sin(timeSec * 10) * 0.05)}
-              fill="#E11D48"
-              stroke="#FEF08A"
-              strokeWidth={3}
-            />
+            <g>
+              <circle
+                cx={(landmine[1] + 0.5) * cell}
+                cy={(landmine[0] + 0.5) * cell}
+                r={cell * (0.38 + Math.sin(timeSec * 12) * 0.06)}
+                fill="#E11D48"
+                stroke="#FEF08A"
+                strokeWidth={3}
+              />
+              <circle
+                cx={(landmine[1] + 0.5) * cell}
+                cy={(landmine[0] + 0.5) * cell}
+                r={cell * 0.14}
+                fill="#FEF08A"
+              />
+            </g>
           )}
 
           {/* Wormhole Rift Portals */}
           {wormholes && (
             <g>
               <path
-                d={`M ${(wormholes[0][1] + 0.5) * cell} ${(wormholes[0][0] + 0.5) * cell} Q ${7.5 * cell} ${5.5 * cell} ${(wormholes[1][1] + 0.5) * cell} ${(wormholes[1][0] + 0.5) * cell}`}
+                d={`M ${(wormholes[0][1] + 0.5) * cell} ${(wormholes[0][0] + 0.5) * cell} Q ${7.5 * cell} ${7.5 * cell} ${(wormholes[1][1] + 0.5) * cell} ${(wormholes[1][0] + 0.5) * cell}`}
                 fill="none"
                 stroke="#818CF8"
-                strokeWidth={5}
+                strokeWidth={5.5}
                 strokeDasharray="10 8"
-                strokeDashoffset={-timeSec * 55}
+                strokeDashoffset={-timeSec * 65}
               />
               {wormholes.map(([wr, wc], idx) => (
                 <g key={`wh-${idx}`}>
                   <circle
                     cx={(wc + 0.5) * cell}
                     cy={(wr + 0.5) * cell}
-                    r={cell * 0.48}
+                    r={cell * 0.5}
                     fill="#312E81"
                     stroke="#A5B4FC"
                     strokeWidth={3.5}
@@ -326,11 +503,53 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
                   <circle
                     cx={(wc + 0.5) * cell}
                     cy={(wr + 0.5) * cell}
-                    r={cell * 0.22}
+                    r={cell * 0.24}
                     fill="#38BDF8"
                   />
                 </g>
               ))}
+            </g>
+          )}
+
+          {/* Quantum Swap Energy Arc */}
+          {swapArc && swapArc.progress > 0 && swapArc.progress < 1 && (
+            <g opacity={1 - interpolate(swapArc.progress, [0.75, 1], [0, 1], { extrapolateLeft: 'clamp' })}>
+              <path
+                d={`M ${(swapArc.from[1] + 0.5) * cell} ${(swapArc.from[0] + 0.5) * cell} Q ${7.5 * cell} ${7.5 * cell} ${(swapArc.to[1] + 0.5) * cell} ${(swapArc.to[0] + 0.5) * cell}`}
+                fill="none"
+                stroke="#A78BFA"
+                strokeWidth={9}
+                strokeLinecap="round"
+              />
+              <path
+                d={`M ${(swapArc.from[1] + 0.5) * cell} ${(swapArc.from[0] + 0.5) * cell} Q ${7.5 * cell} ${7.5 * cell} ${(swapArc.to[1] + 0.5) * cell} ${(swapArc.to[0] + 0.5) * cell}`}
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth={3.5}
+                strokeDasharray="14 10"
+                strokeDashoffset={-timeSec * 120}
+              />
+            </g>
+          )}
+
+          {/* Uno Reverse Spin Ring */}
+          {reverseRing && reverseRing.progress > 0 && (
+            <g
+              transform={`translate(${7.5 * cell}, ${7.5 * cell}) rotate(${interpolate(
+                reverseRing.progress,
+                [0, 0.35, 1],
+                [0, 60, -280]
+              )})`}
+            >
+              <circle
+                cx={0}
+                cy={0}
+                r={cell * 4.4}
+                fill="none"
+                stroke="#818CF8"
+                strokeWidth={8}
+                strokeDasharray="24 14"
+              />
             </g>
           )}
 
@@ -371,7 +590,7 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
           const py = y - lift * cell * 0.95;
 
           return (
-            <g key={`pin-${pin.color}-${idx}`}>
+            <g key={`pin-${pin.color}-${idx}`} opacity={pin.opacity ?? 1}>
               <ellipse
                 cx={x}
                 cy={y + cell * 0.16}
@@ -391,45 +610,78 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
                 <circle
                   cx={x}
                   cy={py - r * 0.45}
-                  r={r * 1.38}
+                  r={r * 1.42}
                   fill="rgba(56,189,248,0.28)"
                   stroke="#38BDF8"
-                  strokeWidth={3.5}
+                  strokeWidth={4}
                 />
               )}
               {pin.frozen && (
-                <circle
-                  cx={x}
-                  cy={py - r * 0.45}
-                  r={r * 1.32}
-                  fill="rgba(165,243,252,0.38)"
-                  stroke="#06B6D4"
-                  strokeWidth={3.5}
-                />
+                <g>
+                  <rect
+                    x={x - r * 1.15}
+                    y={py - r * 1.6}
+                    width={r * 2.3}
+                    height={r * 2.3}
+                    rx={8}
+                    fill="rgba(165,243,252,0.45)"
+                    stroke="#06B6D4"
+                    strokeWidth={3.5}
+                  />
+                </g>
               )}
             </g>
           );
         })}
 
-        {/* Orbital Strike Sky Beam */}
+        {/* Orbital Strike Sky Beam (stops at Shield Dome if blocked!) */}
         {strikeTarget && strikeTarget.progress > 0 && strikeTarget.progress < 1 && (
           <g opacity={1 - interpolate(strikeTarget.progress, [0.7, 1], [0, 1], { extrapolateLeft: 'clamp' })}>
             <rect
               x={(strikeTarget.col + 0.5) * cell - cell * 0.75 * strikeTarget.progress}
               y={-180}
               width={cell * 1.5 * strikeTarget.progress}
-              height={(strikeTarget.row + 0.5) * cell + 180}
-              fill="rgba(251, 113, 133, 0.72)"
+              height={(strikeTarget.row + 0.5) * cell + (strikeTarget.blocked ? 150 : 180)}
+              fill="rgba(251, 113, 133, 0.76)"
             />
             <rect
               x={(strikeTarget.col + 0.5) * cell - cell * 0.28 * strikeTarget.progress}
               y={-180}
               width={cell * 0.56 * strikeTarget.progress}
-              height={(strikeTarget.row + 0.5) * cell + 180}
+              height={(strikeTarget.row + 0.5) * cell + (strikeTarget.blocked ? 150 : 180)}
               fill="#FFFFFF"
             />
+            {strikeTarget.blocked && (
+              <circle
+                cx={(strikeTarget.col + 0.5) * cell}
+                cy={(strikeTarget.row + 0.5) * cell}
+                r={cell * 1.35 * strikeTarget.progress}
+                fill="rgba(56,189,248,0.25)"
+                stroke="#38BDF8"
+                strokeWidth={7}
+              />
+            )}
           </g>
         )}
+
+        {/* Twin Sky Lightning Jagged Bolts */}
+        {lightningTargets.map((lt, idx) => {
+          if (lt.progress <= 0 || lt.progress >= 1) return null;
+          const tx = (lt.col + 0.5) * cell;
+          const ty = (lt.row + 0.5) * cell;
+          const op = 1 - interpolate(lt.progress, [0.55, 1], [0, 1], { extrapolateLeft: 'clamp' });
+          return (
+            <polyline
+              key={`bolt-${idx}`}
+              points={`${tx - 16},-140 ${tx + 22},${ty * 0.35} ${tx - 18},${ty * 0.65} ${tx + 12},${ty * 0.85} ${tx},${ty}`}
+              fill="none"
+              stroke="#FEF08A"
+              strokeWidth={10}
+              strokeLinejoin="round"
+              opacity={op}
+            />
+          );
+        })}
 
         {/* Shockwave Ring & Spark Burst */}
         {shockwave && shockwave.progress > 0 && shockwave.progress < 1 && (
@@ -458,6 +710,32 @@ export const AnimatedLudoBoard: React.FC<AnimatedLudoBoardProps> = ({
           </g>
         )}
       </svg>
+
+      {/* Floating Comic/Arcade Reaction Callout Bubble right on the Board */}
+      {callout && (
+        <div
+          style={{
+            position: 'absolute',
+            left: Math.max(24, Math.min(size - 240, (callout.col + 0.5) * cell - 80)),
+            top: Math.max(18, (callout.row - 1.2) * cell),
+            padding: '8px 18px',
+            borderRadius: 18,
+            background: callout.bg || '#FEF08A',
+            color: callout.textColor || '#111827',
+            border: '4px solid #111827',
+            boxShadow: '0 6px 0 #111827',
+            fontFamily: FONT_DISPLAY,
+            fontWeight: 900,
+            fontSize: 22,
+            whiteSpace: 'nowrap',
+            transform: `scale(${(callout.scale ?? 1) * calloutBounce})`,
+            zIndex: 50,
+            pointerEvents: 'none',
+          }}
+        >
+          {callout.text}
+        </div>
+      )}
     </div>
   );
 };

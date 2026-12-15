@@ -4,6 +4,7 @@ import { GameplayClipReel, gameplayClipReelSchema } from './compositions/Gamepla
 import { NoMercyViralHook, noMercyViralHookSchema } from './compositions/NoMercyViralHook';
 import { PowerSpotlight, powerSpotlightSchema } from './compositions/PowerSpotlight';
 import { StoreLaunchTrailer, storeLaunchTrailerSchema } from './compositions/StoreLaunchTrailer';
+import { Team2v2Comeback, team2v2ComebackSchema } from './compositions/Team2v2Comeback';
 
 export const RemotionRoot: React.FC = () => {
   return (
@@ -18,7 +19,7 @@ export const RemotionRoot: React.FC = () => {
         height={1920}
         schema={noMercyViralHookSchema}
         defaultProps={{
-          hookText: 'CLASSIC LUDO?',
+          hookText: 'LEFT THE SAFE STAR...',
           twistText: 'UNTIL NO MERCY HITS!',
           ctaText: 'PLAY FREE · CLASSIC & NO MERCY',
           handleText: '@LudoCrownGame',
@@ -45,7 +46,25 @@ export const RemotionRoot: React.FC = () => {
         }}
       />
 
-      {/* 3. Real Gameplay Screen-Recording Wrapper (9:16 · 1080×1920 · 60fps · 15s) */}
+      {/* 3. 2v2 Partner Assist Comeback Reel (9:16 · 1080×1920 · 60fps · 13s) */}
+      <Composition
+        id="Team2v2Comeback"
+        component={Team2v2Comeback}
+        durationInFrames={13 * 60}
+        fps={60}
+        width={1080}
+        height={1920}
+        schema={team2v2ComebackSchema}
+        defaultProps={{
+          hookText: 'TAG YOUR LUDO PARTNER',
+          ctaText: 'TEAM UP 2v2 · PLAY FREE',
+          handleText: '@LudoCrownGame',
+          audioTrackPath: '',
+          showSafeZones: false,
+        }}
+      />
+
+      {/* 4. Real Gameplay Screen-Recording Wrapper (9:16 · 1080×1920 · 60fps · 15s) */}
       <Composition
         id="GameplayClipReel"
         component={GameplayClipReel}
@@ -68,7 +87,7 @@ export const RemotionRoot: React.FC = () => {
         }}
       />
 
-      {/* 4. App Store & Google Play Launch Trailer (9:16 · 1080×1920 · 60fps · 15s) */}
+      {/* 5. App Store & Google Play Launch Trailer (9:16 · 1080×1920 · 60fps · 15s) */}
       <Composition
         id="StoreLaunchTrailer"
         component={StoreLaunchTrailer}
@@ -85,7 +104,7 @@ export const RemotionRoot: React.FC = () => {
         }}
       />
 
-      {/* 5. Instagram / LinkedIn / X Feed Video (4:5 · 1080×1350 · 60fps · 15s) */}
+      {/* 6. Instagram / LinkedIn / X Feed Video (4:5 · 1080×1350 · 60fps · 15s) */}
       <Composition
         id="StoreLaunchTrailer4x5"
         component={StoreLaunchTrailer}

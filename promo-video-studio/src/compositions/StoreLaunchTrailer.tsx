@@ -14,6 +14,7 @@ import { KineticHeadline } from '../components/KineticHeadline';
 import { PhoneStage3D } from '../components/PhoneStage3D';
 import { PromoEndCard } from '../components/PromoEndCard';
 import { FONT_DISPLAY, SafeZoneOverlay, StudioBackdrop } from '../components/StudioTheme';
+import { buildTrackSteps, sampleHopPath } from '../data/ludoTrack';
 
 export const storeLaunchTrailerSchema = z.object({
   ctaText: z.string().default('DOWNLOAD LUDO CROWN'),
@@ -23,6 +24,9 @@ export const storeLaunchTrailerSchema = z.object({
 });
 
 export type StoreLaunchTrailerProps = z.infer<typeof storeLaunchTrailerSchema>;
+
+const CLASSIC_RED_HOP = buildTrackSteps(0, 4); // [6,1] -> [6,5]
+const TEAM_YELLOW_HOP = buildTrackSteps(33, 4); // [11,8] -> [14,7]
 
 export const StoreLaunchTrailer: React.FC<StoreLaunchTrailerProps> = ({
   ctaText,
@@ -67,33 +71,45 @@ export const StoreLaunchTrailer: React.FC<StoreLaunchTrailerProps> = ({
     },
   ][Math.min(2, beat)];
 
+  const redClassic = sampleHopPath(
+    CLASSIC_RED_HOP,
+    interpolate(timeSec, [0.5, 3.1], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+  );
+  const yellowTeam = sampleHopPath(
+    TEAM_YELLOW_HOP,
+    interpolate(timeSec, [8.1, 10.2], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+  );
+
+  // Beat 1 (No Mercy): Blue exposed at [14,7] gets hit by Orbital Strike at t=4.8s
+  const strikeP = interpolate(timeSec, [4.5, 5.4], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const blueStruck = beat === 1 && timeSec >= 4.95;
+
   const pins: AnimatedPin[] = [
-    {
-      color: 'red',
-      row: 6,
-      col: interpolate(timeSec, [0.4, 3.4], [1, 4.5], {
-        extrapolateLeft: 'clamp',
-        extrapolateRight: 'clamp',
-      }),
-      scale: 1.12,
-    },
+    { color: 'red', row: redClassic.row, col: redClassic.col, lift: beat === 0 ? redClassic.lift : 0, scale: 1.12 },
     { color: 'green', row: 3, col: 8, shielded: beat === 1, scale: 1.08 },
     {
       color: 'yellow',
-      row: 8,
-      col:
-        beat === 2
-          ? interpolate(timeSec, [8.0, 10.2], [12, 8.2], {
-              extrapolateLeft: 'clamp',
-              extrapolateRight: 'clamp',
-            })
-          : 11,
+      row: beat === 2 ? yellowTeam.row : 8,
+      col: beat === 2 ? yellowTeam.col : 10,
+      lift: beat === 2 ? yellowTeam.lift : 0,
       scale: 1.12,
     },
-    { color: 'blue', row: 11, col: 6, scale: 1.08 },
+    {
+      color: 'blue',
+      row: blueStruck || (beat === 2 && timeSec >= 10.2) ? 10.9 : 14,
+      col: blueStruck || (beat === 2 && timeSec >= 10.2) ? 1.9 : 7,
+      scale: 1.1,
+    },
   ];
 
-  const blastP = interpolate(timeSec, [4.6, 5.6], [0, 1], {
+  const blastP = interpolate(timeSec, [4.95, 5.85], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const teamCapP = interpolate(timeSec, [10.2, 11.0], [0, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -190,10 +206,17 @@ export const StoreLaunchTrailer: React.FC<StoreLaunchTrailerProps> = ({
                   crates={beat === 1 ? [[6, 4], [3, 6], [8, 10], [11, 6]] : []}
                   wormholes={beat === 1 ? [[3, 8], [11, 6]] : undefined}
                   teamLinkOpacity={beat === 2 ? 0.9 : 0}
+                  strikeTarget={
+                    beat === 1 && strikeP > 0 && strikeP < 1
+                      ? { row: 14, col: 7, progress: strikeP }
+                      : undefined
+                  }
                   shockwave={
                     beat === 1 && blastP > 0 && blastP < 1
-                      ? { row: 8, col: 11, progress: blastP, color: '#E11D48' }
-                      : undefined
+                      ? { row: 14, col: 7, progress: blastP, color: '#E11D48' }
+                      : beat === 2 && teamCapP > 0 && teamCapP < 1
+                        ? { row: 14, col: 7, progress: teamCapP, color: '#F59E0B' }
+                        : undefined
                   }
                 />
                 <div
@@ -211,7 +234,7 @@ export const StoreLaunchTrailer: React.FC<StoreLaunchTrailerProps> = ({
                   {beat === 0
                     ? '👑 FREE ON iOS & ANDROID'
                     : beat === 1
-                      ? '⚡ LOOT ? CRATES · TRIGGER POWERS'
+                      ? '⚡ LOOT ? CRATES · STRIKE EXPOSED PINS'
                       : '🤝 FINISH EARLY · CONTROL ALLY PINS'}
                 </div>
               </div>

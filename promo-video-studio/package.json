@@ -6,6 +6,7 @@
   "scripts": {
     "studio": "remotion studio src/index.ts",
     "render:viral": "remotion render src/index.ts NoMercyViralHook out/ludo-crown-viral-hook.mp4 --codec=h264 --pixel-format=yuv420p",
+    "render:2v2": "remotion render src/index.ts Team2v2Comeback out/ludo-crown-2v2-comeback.mp4 --codec=h264 --pixel-format=yuv420p",
     "render:power": "remotion render src/index.ts PowerSpotlight out/ludo-crown-power-day01.mp4 --codec=h264 --pixel-format=yuv420p",
     "render:clip": "remotion render src/index.ts GameplayClipReel out/ludo-crown-gameplay-reel.mp4 --codec=h264 --pixel-format=yuv420p",
     "render:store": "remotion render src/index.ts StoreLaunchTrailer out/ludo-crown-store-preview.mp4 --codec=h264 --pixel-format=yuv420p",

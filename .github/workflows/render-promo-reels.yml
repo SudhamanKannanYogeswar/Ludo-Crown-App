@@ -1,23 +1,26 @@
-name: Render Ludo Crown Promo Reel (Cloud)
+name: Render Ludo Crown Promo Reels (Cloud)
 
 on:
   workflow_dispatch:
     inputs:
-      composition:
-        description: 'Reel template to render'
+      mode:
+        description: 'What do you want to render?'
         required: true
-        default: 'NoMercyViralHook'
+        default: 'LaunchStarterPack'
         type: choice
         options:
+          - LaunchStarterPack
           - NoMercyViralHook
+          - Team2v2Comeback
           - PowerSpotlight
-          - GameplayClipReel
+          - PowerSeriesBatch
           - StoreLaunchTrailer
           - StoreLaunchTrailer4x5
-      powerDay:
-        description: 'Power Day (1-17, used only when composition = PowerSpotlight)'
+          - GameplayClipReel
+      powerDayOrRange:
+        description: 'Power Day (e.g. 1 or 13) for PowerSpotlight, or range (e.g. 1-5) for PowerSeriesBatch'
         required: false
-        default: '1'
+        default: '1-5'
         type: string
       handleText:
         description: 'Social handle shown on the End-Card'
@@ -25,13 +28,13 @@ on:
         default: '@LudoCrownGame'
         type: string
       ctaText:
-        description: 'End-Card Call To Action button text'
+        description: 'Optional custom End-Card CTA (leave blank for template default)'
         required: false
-        default: 'PLAY FREE · CLASSIC & NO MERCY'
+        default: ''
         type: string
 
 jobs:
-  render-reel:
+  render-reels:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -51,31 +54,99 @@ jobs:
       - name: Install Remotion Studio dependencies
         run: npm install
 
-      - name: Render 60fps H.264 MP4
+      - name: Render selected 60fps H.264 MP4 Reel(s)
         env:
-          COMP_ID: ${{ inputs.composition }}
-          POWER_DAY: ${{ inputs.powerDay }}
+          RENDER_MODE: ${{ inputs.mode }}
+          POWER_INPUT: ${{ inputs.powerDayOrRange }}
           HANDLE_TEXT: ${{ inputs.handleText }}
           CTA_TEXT: ${{ inputs.ctaText }}
         run: |
-          mkdir -p out
-          PROPS=$(node -e '
-            const comp = process.env.COMP_ID;
-            const props = {
-              handleText: process.env.HANDLE_TEXT || "@LudoCrownGame",
-              ctaText: process.env.CTA_TEXT || "PLAY FREE · CLASSIC & NO MERCY",
-              showSafeZones: false
-            };
-            if (comp === "PowerSpotlight") {
-              props.powerDay = Math.max(1, Math.min(17, parseInt(process.env.POWER_DAY || "1", 10) || 1));
-            }
-            console.log(JSON.stringify(props));
-          ')
-          npx remotion render src/index.ts "$COMP_ID" "out/ludo-crown-${COMP_ID}.mp4" --props="$PROPS" --codec=h264 --pixel-format=yuv420p
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
 
-      - name: Upload MP4 artifact for download
+            const mode = process.env.RENDER_MODE || "LaunchStarterPack";
+            const powerInput = (process.env.POWER_INPUT || "1-5").trim();
+            const handleText = (process.env.HANDLE_TEXT || "@LudoCrownGame").trim();
+            const customCta = (process.env.CTA_TEXT || "").trim();
+
+            const outDir = path.resolve(process.cwd(), "out");
+            fs.mkdirSync(outDir, { recursive: true });
+
+            const renderComp = (compId, fileName, extraProps = {}) => {
+              const props = { handleText, showSafeZones: false, ...extraProps };
+              if (customCta) props.ctaText = customCta;
+              const target = path.join(outDir, fileName);
+              console.log(`\n🎬 Rendering ${compId} -> ${target}`);
+              execFileSync(
+                "npx",
+                [
+                  "remotion",
+                  "render",
+                  "src/index.ts",
+                  compId,
+                  target,
+                  `--props=${JSON.stringify(props)}`,
+                  "--codec=h264",
+                  "--pixel-format=yuv420p",
+                ],
+                { stdio: "inherit" }
+              );
+            };
+
+            if (mode === "LaunchStarterPack") {
+              renderComp("NoMercyViralHook", "01-ludo-crown-left-safe-star-viral.mp4");
+              renderComp("Team2v2Comeback", "02-ludo-crown-2v2-partner-assist.mp4");
+              renderComp("StoreLaunchTrailer", "03-ludo-crown-app-store-preview.mp4");
+
+              const captions = [
+                "=== REEL 1: Left The Safe Star (01-ludo-crown-left-safe-star-viral.mp4) ===",
+                "Every Ludo player knows that 1 exposed tile right before Home Stretch... 💀🎲",
+                "Safe Stars protect you. Exposed outer-track tiles? ZERO MERCY.",
+                `Tag a friend who would rage quit 👇 Follow ${handleText}`,
+                "#LudoCrown #NoMercyLudo #LudoGame #GamingReels #MobileGames #BoardGames",
+                "",
+                "=== REEL 2: 2v2 Partner Assist (02-ludo-crown-2v2-partner-assist.mp4) ===",
+                "Tag your Ludo partner who ALWAYS carries the 2v2 comeback 👑🤝",
+                "Finish your pins early & unlock Partner Assist to move your ally’s pins for the clutch KO!",
+                `Play Ludo Crown Free — Follow ${handleText}`,
+                "#LudoCrown #2v2Ludo #TeamUp #PlayWithFriends #GamingReels #MobileGaming",
+                "",
+                "=== REEL 3: Store Launch Preview (03-ludo-crown-app-store-preview.mp4) ===",
+                "Classic Ludo meets 17 chaotic No Mercy powers + 2v2 Team Up 👑🔥",
+                `Free on Mobile — Follow ${handleText}`,
+                "#LudoCrown #Ludo #AppStore #PlayStore #IndieGame #BoardGameNight",
+                "",
+              ].join("\n");
+              fs.writeFileSync(path.join(outDir, "social-captions.txt"), captions, "utf8");
+            } else if (mode === "PowerSeriesBatch") {
+              const parts = powerInput.split("-").map((s) => parseInt(s.trim(), 10));
+              const startDay = Math.max(1, Math.min(17, Number.isFinite(parts[0]) ? parts[0] : 1));
+              const endDay = Math.max(startDay, Math.min(17, Number.isFinite(parts[1]) ? parts[1] : startDay));
+              execFileSync(
+                "node",
+                ["scripts/render-all-17-powers.mjs", String(startDay), String(endDay)],
+                {
+                  stdio: "inherit",
+                  env: { ...process.env, REEL_HANDLE: handleText },
+                }
+              );
+            } else if (mode === "PowerSpotlight") {
+              const day = Math.max(1, Math.min(17, parseInt(powerInput, 10) || 1));
+              renderComp("PowerSpotlight", `ludo-crown-power-day-${String(day).padStart(2, "0")}.mp4`, {
+                powerDay: day,
+              });
+            } else {
+              renderComp(mode, `ludo-crown-${mode}.mp4`);
+            }
+          '
+
+      - name: Upload MP4(s) & Social Captions ZIP for download
         uses: actions/upload-artifact@v4
         with:
-          name: ludo-crown-reel-${{ inputs.composition }}
-          path: promo-video-studio/out/*.mp4
+          name: ludo-crown-reels-${{ inputs.mode }}
+          path: |
+            promo-video-studio/out/**/*.mp4
+            promo-video-studio/out/**/*.txt
           retention-days: 14
