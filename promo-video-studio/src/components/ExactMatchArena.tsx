@@ -193,12 +193,17 @@ const ExactTabletopBoardSvg: React.FC<{
           <clipPath id="exactBoardClip">
             <rect x={0} y={0} width={size} height={size} rx={14} />
           </clipPath>
+          <linearGradient id="exactPinShell" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#FFFFFF" />
+            <stop offset="55%" stopColor="#F1F5F9" />
+            <stop offset="100%" stopColor="#CBD5E1" />
+          </linearGradient>
           {(Object.keys(LIGHT_PIN_PALETTE) as PinColor[]).map((c) => (
-            <linearGradient key={c} id={`exactPin-${c}`} x1="0" y1="0" x2="0" y2="1">
+            <radialGradient key={c} id={`exactPin-${c}`} cx="35%" cy="30%" r="70%">
               <stop offset="0%" stopColor={LIGHT_PIN_PALETTE[c].light} />
               <stop offset="55%" stopColor={LIGHT_PIN_PALETTE[c].main} />
               <stop offset="100%" stopColor={LIGHT_PIN_PALETTE[c].dark} />
-            </linearGradient>
+            </radialGradient>
           ))}
         </defs>
 
@@ -439,42 +444,119 @@ const ExactTabletopBoardSvg: React.FC<{
           )}
         </g>
 
-        {/* Glossy Teardrop Tokens with Pulsing Movable Rings */}
+        {/* Exact Ludo Crown 3D Metallic-Shell + Jewel Tokens (centered identically to LudoBoard.tsx) */}
         {pins.map((pin, idx) => {
           const x = (pin.col + 0.5) * cell;
           const y = (pin.row + 0.5) * cell;
-          const readyBob = pin.movable ? Math.abs(Math.sin(timeSec * 8)) * 0.25 : 0;
-          const lift = (pin.lift ?? 0) + readyBob;
-          const sc = pin.scale ?? 1;
-          const r = cell * 0.44 * sc;
-          const py = y - lift * cell * 0.92;
+          const readyBob = pin.movable ? Math.abs(Math.sin(timeSec * 8)) * 0.22 : 0;
+          const liftUnits = ((pin.lift ?? 0) + readyBob) * 44;
+          const sc = (cell / 50) * (pin.scale ?? 1);
+          const pal = LIGHT_PIN_PALETTE[pin.color];
+          const arrowBob = Math.sin(timeSec * 9) * 3.5;
 
           return (
-            <g key={`pin-${pin.color}-${idx}`} opacity={pin.opacity ?? 1}>
+            <g
+              key={`pin-${pin.color}-${idx}`}
+              transform={`translate(${x}, ${y}) scale(${sc})`}
+              opacity={pin.opacity ?? 1}
+            >
+              {/* Movable Ground Pulse Ring */}
               {pin.movable && (
-                <circle
-                  cx={x}
-                  cy={y + cell * 0.08}
-                  r={r * 1.25 * pulseScale}
-                  fill="rgba(250, 204, 21, 0.28)"
-                  stroke="#FACC15"
-                  strokeWidth={3.2}
+                <ellipse
+                  cx={0}
+                  cy={8}
+                  rx={20 * pulseScale}
+                  ry={13 * pulseScale}
+                  fill="rgba(255, 212, 38, 0.36)"
+                  stroke="#FF9900"
+                  strokeWidth={3.4}
                 />
               )}
-              <ellipse cx={x} cy={y + cell * 0.16} rx={r * 0.88} ry={r * 0.38} fill="rgba(15,23,42,0.34)" />
-              <path
-                d={`M ${x} ${py + r * 0.55} C ${x - r * 1.12} ${py - r * 0.1}, ${x - r * 0.95} ${py - r * 1.45}, ${x} ${py - r * 1.45} C ${x + r * 0.95} ${py - r * 1.45}, ${x + r * 1.12} ${py - r * 0.1}, ${x} ${py + r * 0.55} Z`}
-                fill={`url(#exactPin-${pin.color})`}
-                stroke="#111827"
-                strokeWidth={2.8}
+
+              {/* Grounded Contact Shadow & Colored Base Ring */}
+              <ellipse cx={0} cy={10.5} rx={14.5} ry={6.2} fill="rgba(12, 20, 45, 0.38)" />
+              <ellipse
+                cx={0}
+                cy={8.5}
+                rx={12.2}
+                ry={5.4}
+                fill="none"
+                stroke={pal.dark}
+                strokeWidth={2.4}
+                opacity={0.78}
               />
-              <circle cx={x} cy={py - r * 0.55} r={r * 0.4} fill="#FFFFFF" stroke="#111827" strokeWidth={1.8} />
-              {pin.shielded && (
-                <circle cx={x} cy={py - r * 0.45} r={r * 1.42} fill="rgba(56,189,248,0.26)" stroke="#0284C7" strokeWidth={3.6} />
-              )}
-              {pin.frozen && (
-                <rect x={x - r * 1.12} y={py - r * 1.56} width={r * 2.24} height={r * 2.24} rx={7} fill="rgba(165,243,252,0.52)" stroke="#06B6D4" strokeWidth={3.2} />
-              )}
+
+              {/* Upright Lifted Token Body (0 tilt, dead-center on cell/yard) */}
+              <g transform={`translate(0, ${-liftUnits})`}>
+                {pin.movable && (
+                  <g transform={`translate(0, ${-40 + arrowBob})`}>
+                    <path
+                      d="M -7 -7 L 7 -7 L 0 2.5 Z"
+                      fill="#FFE033"
+                      stroke="#8A4B00"
+                      strokeWidth={1.8}
+                      strokeLinejoin="round"
+                    />
+                  </g>
+                )}
+
+                {/* Metallic Pin Shell */}
+                <path
+                  d="M 0 9.5 C -4.8 2.2 -15.6 -6.8 -15.6 -16.4 C -15.6 -25.4 -8.6 -32.2 0 -32.2 C 8.6 -32.2 15.6 -25.4 15.6 -16.4 C 15.6 -6.8 4.8 2.2 0 9.5 Z"
+                  fill="url(#exactPinShell)"
+                  stroke="#111827"
+                  strokeWidth={2.4}
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M 0 5.5 C -3.6 -0.8 -12.6 -8.4 -12.6 -16.4 C -12.6 -23.6 -6.9 -29.2 0 -29.2 C 6.9 -29.2 12.6 -23.6 12.6 -16.4 C 12.6 -8.4 3.6 -0.8 0 5.5 Z"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.6}
+                />
+
+                {/* Glossy Colored Jewel Orb + Specular Shine */}
+                <circle
+                  cx={0}
+                  cy={-16.6}
+                  r={9.8}
+                  fill={`url(#exactPin-${pin.color})`}
+                  stroke={pal.dark}
+                  strokeWidth={1.9}
+                />
+                <ellipse
+                  cx={-3.3}
+                  cy={-20.1}
+                  rx={3.4}
+                  ry={2}
+                  transform="rotate(-30 -3.3 -20.1)"
+                  fill="#FFFFFF"
+                  opacity={0.94}
+                />
+
+                {pin.shielded && (
+                  <circle
+                    cx={0}
+                    cy={-16.6}
+                    r={18.5}
+                    fill="rgba(56,189,248,0.24)"
+                    stroke="#0284C7"
+                    strokeWidth={3.2}
+                  />
+                )}
+                {pin.frozen && (
+                  <rect
+                    x={-18}
+                    y={-35}
+                    width={36}
+                    height={46}
+                    rx={8}
+                    fill="rgba(165,243,252,0.48)"
+                    stroke="#06B6D4"
+                    strokeWidth={3}
+                  />
+                )}
+              </g>
             </g>
           );
         })}

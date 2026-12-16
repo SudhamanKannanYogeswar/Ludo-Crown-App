@@ -161,24 +161,33 @@ function diceFaceDuringRoll(frame: number, rollStart: number, rollEnd: number, f
   return { value: finalValue, rolling: false };
 }
 
+// Yard slot coords are cell-indexed (renderer adds +0.5), so 1.4/3.6 lands dead-center on yard circles at 1.9/4.1!
+const YARD_BASES: Record<PinColor, [number, number]> = {
+  red: [0, 0],
+  green: [0, 9],
+  yellow: [9, 9],
+  blue: [9, 0],
+};
+
+const YARD_SLOT_OFFSETS: [number, number][] = [
+  [1.4, 1.4], // slot 0 (top-left — active/KO return slot)
+  [1.4, 3.6], // slot 1 (top-right)
+  [3.6, 1.4], // slot 2 (bottom-left)
+  [3.6, 3.6], // slot 3 (bottom-right)
+];
+
+function yardSlotCoord(color: PinColor, slotIndex = 0): { row: number; col: number } {
+  const [br, bc] = YARD_BASES[color];
+  const [sr, sc] = YARD_SLOT_OFFSETS[slotIndex % 4];
+  return { row: br + sr, col: bc + sc };
+}
+
 function yardPins(color: PinColor, count: number): Array<AnimatedPin & { movable?: boolean }> {
-  const base: Record<PinColor, [number, number]> = {
-    red: [0, 0],
-    green: [0, 9],
-    yellow: [9, 9],
-    blue: [9, 0],
-  };
-  const slots: [number, number][] = [
-    [1.9, 1.9],
-    [1.9, 4.1],
-    [4.1, 1.9],
-    [4.1, 4.1],
-  ];
-  const [br, bc] = base[color];
-  return slots.slice(0, count).map(([sr, sc]) => ({
+  // Fill slots 1, 2, 3 first (leaving slot 0 cleanly for the active/returning pin!)
+  const order = [1, 2, 3, 0];
+  return order.slice(0, count).map((slotIdx) => ({
     color,
-    row: br + sr,
-    col: bc + sc,
+    ...yardSlotCoord(color, slotIdx),
   }));
 }
 
@@ -398,13 +407,14 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
     const blueKO = frame >= 778;
 
     let redPin1: AnimatedPin & { movable?: boolean };
+    const redSlot0 = yardSlotCoord('red', 0);
     if (frame < 404) {
-      redPin1 = { color: 'red', row: 1.9, col: 1.9, movable: frame >= 390 };
+      redPin1 = { color: 'red', ...redSlot0, movable: frame >= 390 };
     } else if (frame < 514) {
       redPin1 = {
         color: 'red',
-        row: interpolate(redExitP, [0, 1], [1.9, 6]),
-        col: interpolate(redExitP, [0, 1], [1.9, 1]),
+        row: interpolate(redExitP, [0, 1], [redSlot0.row, 6]),
+        col: interpolate(redExitP, [0, 1], [redSlot0.col, 1]),
         lift: Math.sin(redExitP * Math.PI) * 1.15,
         movable: frame >= 502 && frame < 514,
       };
@@ -415,11 +425,11 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
 
     const greenPos = sampleHopPath(PATH_GREEN_START_5, greenHopP);
     const bluePin: AnimatedPin = blueKO
-      ? { color: 'blue', row: 10.9, col: 1.9 }
+      ? { color: 'blue', ...yardSlotCoord('blue', 0) }
       : { color: 'blue', row: 14, col: 7 };
 
-    const pins: Array<AnimatedPin & { movable?: boolean }> = [
-      ...yardPins('red', 3).slice(0),
+    const cleanPins: Array<AnimatedPin & { movable?: boolean }> = [
+      ...yardPins('red', 3),
       redPin1,
       ...yardPins('green', 3),
       { color: 'green', ...greenPos },
@@ -428,8 +438,6 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       ...yardPins('blue', 3),
       bluePin,
     ];
-    // Replace slot 0 in Red yard when Pin 1 is already inside yard at [1.9,1.9]
-    const cleanPins = pins.filter((p, i) => !(i === 0 && p.color === 'red' && p.row === 1.9 && p.col === 1.9));
 
     let activeTurnColor: PinColor = 'red';
     let diceVal = 6;
@@ -612,7 +620,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
 
     const redPos = frame < 766 ? sampleHopPath(PATH_RED_START_6, hop1P) : sampleHopPath(PATH_RED_6_TO_10, hop2P);
     const greenPin: AnimatedPin = greenCaptured
-      ? { color: 'green', row: 1.9, col: 10.9 }
+      ? { color: 'green', ...yardSlotCoord('green', 0) }
       : { color: 'green', row: 0, col: 6 };
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -905,8 +913,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
     const koTriggered = frame >= 486;
     const redHopP = range01(frame, 672, 774);
 
-    const greenPos = koTriggered ? { row: 1.9, col: 10.9, lift: 0 } : sampleHopPath(PATH_GREEN_25_TO_29, greenHopP);
-    const yellowPos = koTriggered ? { row: 10.9, col: 10.9, lift: 0 } : sampleHopPath(PATH_YELLOW_26_TO_28, yellowHopP);
+    const greenPos = koTriggered ? { ...yardSlotCoord('green', 0), lift: 0 } : sampleHopPath(PATH_GREEN_25_TO_29, greenHopP);
+    const yellowPos = koTriggered ? { ...yardSlotCoord('yellow', 0), lift: 0 } : sampleHopPath(PATH_YELLOW_26_TO_28, yellowHopP);
     const redPos = sampleHopPath(PATH_RED_44_TO_49, redHopP);
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -1046,7 +1054,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
     const pinCPos = sampleHopPath(PATH_RED_1_TO_3, pinCHopP);
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
-      { color: 'red', row: 1.9, col: 1.9 },
+      { color: 'red', ...yardSlotCoord('red', 0) },
       { color: 'red', ...pinAPos, shielded: shieldActive, movable: frame >= 724 && frame < 738 },
       { color: 'red', ...pinBPos },
       { color: 'red', ...pinCPos, movable: frame >= 92 && frame < 104 },
@@ -1200,7 +1208,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
     const bluePos = !swapped
       ? { row: 14, col: 7, lift: 0 }
       : blueBlown
-        ? { row: 10.9, col: 1.9, lift: 0 }
+        ? { ...yardSlotCoord('blue', 0), lift: 0 }
         : sampleHopPath(PATH_BLUE_1_TO_3, blueStepP);
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -1511,7 +1519,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
   const clutchKO = frame >= 794;
 
   const redPos = sampleHopPath(PATH_RED_FINISH_3, redFinishP);
-  const bluePos = clutchKO ? { row: 10.9, col: 1.9, lift: 0 } : sampleHopPath(PATH_BLUE_35_TO_37, blueStepP);
+  const bluePos = clutchKO ? { ...yardSlotCoord('blue', 0), lift: 0 } : sampleHopPath(PATH_BLUE_35_TO_37, blueStepP);
   const yellowPos = sampleHopPath(PATH_YELLOW_33_TO_37, yellowAssistHopP);
 
   const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -1705,8 +1713,8 @@ export const ExactGameplayReel: React.FC<ExactGameplayReelProps> = ({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'flex-start',
-            paddingTop: 158,
-            gap: 24,
+            paddingTop: 120,
+            gap: 18,
           }}
         >
           <div style={{ width: '100%', transform: `scale(${interpolate(headlineSpring, [0, 1], [0.92, 1])})` }}>
@@ -1718,14 +1726,14 @@ export const ExactGameplayReel: React.FC<ExactGameplayReelProps> = ({
               highlightWords={state.topOverlay.highlightWords}
               accentColor={state.topOverlay.accentColor}
               subtitle={state.topOverlay.subtitle}
-              size={56}
+              size={54}
             />
           </div>
 
           <PhoneStage3D
             width={684}
-            height={1208}
-            tiltYDeg={state.tiltYDeg ?? 0}
+            height={1196}
+            tiltYDeg={0}
             zoom={state.phoneZoom ?? 1}
             shakeIntensity={state.phoneShake ?? 0}
             glowColor={meta.phoneGlow}
