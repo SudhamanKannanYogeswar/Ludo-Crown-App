@@ -49,7 +49,7 @@ export interface ExactGameplayScenarioMeta {
 export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   {
     scenario: 1,
-    compositionId: 'ExactGameplay01_LobbyToOrbitalKO',
+    compositionId: 'ExactGameplay01-LobbyToOrbitalKO',
     fileName: '01-exact-lobby-to-orbital-ko.mp4',
     title: 'Lobby -> Match -> Orbital Strike KO',
     backdropMode: 'chaos',
@@ -59,7 +59,7 @@ export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   },
   {
     scenario: 2,
-    compositionId: 'ExactGameplay02_PowerVaultDraftMatch',
+    compositionId: 'ExactGameplay02-PowerVaultDraftMatch',
     fileName: '02-exact-power-vault-draft.mp4',
     title: 'Power Vault Draft -> Lucky 6 + Iron Shield',
     backdropMode: 'cobalt',
@@ -69,7 +69,7 @@ export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   },
   {
     scenario: 3,
-    compositionId: 'ExactGameplay03_TurnLoopWormholeWarp',
+    compositionId: 'ExactGameplay03-TurnLoopWormholeWarp',
     fileName: '03-exact-turn-loop-wormhole.mp4',
     title: 'Real Dice Rolls -> Crate Smash -> Wormhole Warp',
     backdropMode: 'indigo',
@@ -79,7 +79,7 @@ export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   },
   {
     scenario: 4,
-    compositionId: 'ExactGameplay04_ClusterGrenadeDoubleKO',
+    compositionId: 'ExactGameplay04-ClusterGrenadeDoubleKO',
     fileName: '04-exact-cluster-grenade-double-ko.mp4',
     title: 'Cluster Grenade +/-2 AOE Double KO',
     backdropMode: 'chaos',
@@ -89,7 +89,7 @@ export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   },
   {
     scenario: 5,
-    compositionId: 'ExactGameplay05_ShieldAndShadowDodge',
+    compositionId: 'ExactGameplay05-ShieldAndShadowDodge',
     fileName: '05-exact-shield-shadow-dodge.mp4',
     title: 'Iron Shield Block + Shadow Dodge +2 Evade',
     backdropMode: 'cobalt',
@@ -99,7 +99,7 @@ export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   },
   {
     scenario: 6,
-    compositionId: 'ExactGameplay06_QuantumSwapMineTrap',
+    compositionId: 'ExactGameplay06-QuantumSwapMineTrap',
     fileName: '06-exact-quantum-swap-landmine.mp4',
     title: 'Quantum Swap Steal + Plasma Landmine Boom',
     backdropMode: 'indigo',
@@ -109,7 +109,7 @@ export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   },
   {
     scenario: 7,
-    compositionId: 'ExactGameplay07_BattleRoyaleVictory',
+    compositionId: 'ExactGameplay07-BattleRoyaleVictory',
     fileName: '07-exact-battle-royale-victory.mp4',
     title: 'Battle Royale 4 Lives: Cryo Freeze + Sky Lightning Win',
     backdropMode: 'gold',
@@ -119,7 +119,7 @@ export const EXACT_GAMEPLAY_SCENARIOS: ExactGameplayScenarioMeta[] = [
   },
   {
     scenario: 8,
-    compositionId: 'ExactGameplay08_2v2PartnerAssistClutch',
+    compositionId: 'ExactGameplay08-2v2PartnerAssistClutch',
     fileName: '08-exact-2v2-partner-assist.mp4',
     title: '2v2 Team Up -> Finish Home -> Partner Assist Clutch KO',
     backdropMode: 'gold',

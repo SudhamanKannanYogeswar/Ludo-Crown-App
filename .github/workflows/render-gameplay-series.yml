@@ -10,16 +10,16 @@ on:
         type: choice
         options:
           - All8GameplayReels
-          - PackA_Reels1to4
-          - PackB_Reels5to8
-          - ExactGameplay01_LobbyToOrbitalKO
-          - ExactGameplay02_PowerVaultDraftMatch
-          - ExactGameplay03_TurnLoopWormholeWarp
-          - ExactGameplay04_ClusterGrenadeDoubleKO
-          - ExactGameplay05_ShieldAndShadowDodge
-          - ExactGameplay06_QuantumSwapMineTrap
-          - ExactGameplay07_BattleRoyaleVictory
-          - ExactGameplay08_2v2PartnerAssistClutch
+          - PackA-Reels1to4
+          - PackB-Reels5to8
+          - ExactGameplay01-LobbyToOrbitalKO
+          - ExactGameplay02-PowerVaultDraftMatch
+          - ExactGameplay03-TurnLoopWormholeWarp
+          - ExactGameplay04-ClusterGrenadeDoubleKO
+          - ExactGameplay05-ShieldAndShadowDodge
+          - ExactGameplay06-QuantumSwapMineTrap
+          - ExactGameplay07-BattleRoyaleVictory
+          - ExactGameplay08-2v2PartnerAssistClutch
       handleText:
         description: 'Social handle shown on the End-Card'
         required: false
@@ -52,6 +52,9 @@ jobs:
       - name: Install Remotion Studio dependencies
         run: npm install
 
+      - name: Typecheck Remotion Studio
+        run: npm run typecheck
+
       - name: Render Selected Exact Gameplay 18s MP4 Reel(s)
         env:
           RENDER_SELECTION: ${{ inputs.selection }}
@@ -69,7 +72,7 @@ jobs:
 
             const REELS = [
               {
-                id: "ExactGameplay01_LobbyToOrbitalKO",
+                id: "ExactGameplay01-LobbyToOrbitalKO",
                 file: "01-exact-lobby-to-orbital-ko.mp4",
                 caption: [
                   "=== REEL 01: LOBBY -> MATCH -> ORBITAL STRIKE KO (01-exact-lobby-to-orbital-ko.mp4) ===",
@@ -80,7 +83,7 @@ jobs:
                 ].join("\n"),
               },
               {
-                id: "ExactGameplay02_PowerVaultDraftMatch",
+                id: "ExactGameplay02-PowerVaultDraftMatch",
                 file: "02-exact-power-vault-draft.mp4",
                 caption: [
                   "=== REEL 02: POWER VAULT DRAFT -> LUCKY 6 + IRON SHIELD (02-exact-power-vault-draft.mp4) ===",
@@ -91,7 +94,7 @@ jobs:
                 ].join("\n"),
               },
               {
-                id: "ExactGameplay03_TurnLoopWormholeWarp",
+                id: "ExactGameplay03-TurnLoopWormholeWarp",
                 file: "03-exact-turn-loop-wormhole.mp4",
                 caption: [
                   "=== REEL 03: REAL DICE ROLLS -> CRATE SMASH -> WORMHOLE WARP (03-exact-turn-loop-wormhole.mp4) ===",
@@ -102,7 +105,7 @@ jobs:
                 ].join("\n"),
               },
               {
-                id: "ExactGameplay04_ClusterGrenadeDoubleKO",
+                id: "ExactGameplay04-ClusterGrenadeDoubleKO",
                 file: "04-exact-cluster-grenade-double-ko.mp4",
                 caption: [
                   "=== REEL 04: CLUSTER GRENADE DOUBLE KO (04-exact-cluster-grenade-double-ko.mp4) ===",
@@ -113,7 +116,7 @@ jobs:
                 ].join("\n"),
               },
               {
-                id: "ExactGameplay05_ShieldAndShadowDodge",
+                id: "ExactGameplay05-ShieldAndShadowDodge",
                 file: "05-exact-shield-shadow-dodge.mp4",
                 caption: [
                   "=== REEL 05: IRON SHIELD + SHADOW DODGE +2 (05-exact-shield-shadow-dodge.mp4) ===",
@@ -124,7 +127,7 @@ jobs:
                 ].join("\n"),
               },
               {
-                id: "ExactGameplay06_QuantumSwapMineTrap",
+                id: "ExactGameplay06-QuantumSwapMineTrap",
                 file: "06-exact-quantum-swap-landmine.mp4",
                 caption: [
                   "=== REEL 06: QUANTUM SWAP + PLASMA LANDMINE TRAP (06-exact-quantum-swap-landmine.mp4) ===",
@@ -135,7 +138,7 @@ jobs:
                 ].join("\n"),
               },
               {
-                id: "ExactGameplay07_BattleRoyaleVictory",
+                id: "ExactGameplay07-BattleRoyaleVictory",
                 file: "07-exact-battle-royale-victory.mp4",
                 caption: [
                   "=== REEL 07: BATTLE ROYALE 4 LIVES VICTORY (07-exact-battle-royale-victory.mp4) ===",
@@ -146,7 +149,7 @@ jobs:
                 ].join("\n"),
               },
               {
-                id: "ExactGameplay08_2v2PartnerAssistClutch",
+                id: "ExactGameplay08-2v2PartnerAssistClutch",
                 file: "08-exact-2v2-partner-assist.mp4",
                 caption: [
                   "=== REEL 08: 2v2 PARTNER ASSIST CLUTCH WIN (08-exact-2v2-partner-assist.mp4) ===",
@@ -159,9 +162,9 @@ jobs:
             ];
 
             let targets = REELS;
-            if (selection === "PackA_Reels1to4") {
+            if (selection === "PackA-Reels1to4") {
               targets = REELS.slice(0, 4);
-            } else if (selection === "PackB_Reels5to8") {
+            } else if (selection === "PackB-Reels5to8") {
               targets = REELS.slice(4, 8);
             } else if (selection !== "All8GameplayReels") {
               targets = REELS.filter((r) => r.id === selection);
