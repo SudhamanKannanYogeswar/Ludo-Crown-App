@@ -1,0 +1,210 @@
+name: Render Ludo Crown Exact Gameplay Reels (8x18s)
+
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: 'Choose which NEW Exact Gameplay 18s Reel(s) to render (never re-renders older reels)'
+        required: true
+        default: 'All8GameplayReels'
+        type: choice
+        options:
+          - All8GameplayReels
+          - PackA_Reels1to4
+          - PackB_Reels5to8
+          - ExactGameplay01_LobbyToOrbitalKO
+          - ExactGameplay02_PowerVaultDraftMatch
+          - ExactGameplay03_TurnLoopWormholeWarp
+          - ExactGameplay04_ClusterGrenadeDoubleKO
+          - ExactGameplay05_ShieldAndShadowDodge
+          - ExactGameplay06_QuantumSwapMineTrap
+          - ExactGameplay07_BattleRoyaleVictory
+          - ExactGameplay08_2v2PartnerAssistClutch
+      handleText:
+        description: 'Social handle shown on the End-Card'
+        required: false
+        default: '@LudoCrownGame'
+        type: string
+      ctaText:
+        description: 'Optional custom End-Card CTA (leave blank for Google Play default)'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  render-exact-gameplay-series:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: promo-video-studio
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: promo-video-studio/package.json
+
+      - name: Install Remotion Studio dependencies
+        run: npm install
+
+      - name: Render Selected Exact Gameplay 18s MP4 Reel(s)
+        env:
+          RENDER_SELECTION: ${{ inputs.selection }}
+          HANDLE_TEXT: ${{ inputs.handleText }}
+          CTA_TEXT: ${{ inputs.ctaText }}
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const selection = (process.env.RENDER_SELECTION || "All8GameplayReels").trim();
+            const handleText = (process.env.HANDLE_TEXT || "@LudoCrownGame").trim();
+            const customCta = (process.env.CTA_TEXT || "").trim();
+
+            const REELS = [
+              {
+                id: "ExactGameplay01_LobbyToOrbitalKO",
+                file: "01-exact-lobby-to-orbital-ko.mp4",
+                caption: [
+                  "=== REEL 01: LOBBY -> MATCH -> ORBITAL STRIKE KO (01-exact-lobby-to-orbital-ko.mp4) ===",
+                  "Rejoin flow, live 4P room matchmaking, real dice rolls, crate smash & a brutal Orbital Strike KO right before Home! 🎯💀",
+                  "▶ Available FREE on Google Play Store",
+                  `Follow ${handleText} & tag your Ludo squad 👇`,
+                  "#LudoCrown #NoMercyLudo #LudoGame #GooglePlay #AndroidGames #GamingReels",
+                ].join("\n"),
+              },
+              {
+                id: "ExactGameplay02_PowerVaultDraftMatch",
+                file: "02-exact-power-vault-draft.mp4",
+                caption: [
+                  "=== REEL 02: POWER VAULT DRAFT -> LUCKY 6 + IRON SHIELD (02-exact-power-vault-draft.mp4) ===",
+                  "Build your custom deck across Attack, Defense, Control & Special suits in the Power Vault, block an Orbital Strike with Iron Shield, and counter-capture! 🛡️🔥",
+                  "▶ Available FREE on Google Play Store",
+                  `Follow ${handleText}`,
+                  "#LudoCrown #PowerVault #NoMercyLudo #GooglePlay #MobileGaming #GamingReels",
+                ].join("\n"),
+              },
+              {
+                id: "ExactGameplay03_TurnLoopWormholeWarp",
+                file: "03-exact-turn-loop-wormhole.mp4",
+                caption: [
+                  "=== REEL 03: REAL DICE ROLLS -> CRATE SMASH -> WORMHOLE WARP (03-exact-turn-loop-wormhole.mp4) ===",
+                  "Roll 3 -> smash the [?] Mystery Crate -> open a Wormhole Rift -> warp 44 tiles straight to your Home Stretch! 🌀😈",
+                  "▶ Available FREE on Google Play Store",
+                  `Follow ${handleText}`,
+                  "#LudoCrown #WormholeRift #NoMercyLudo #AndroidGames #GamingReels",
+                ].join("\n"),
+              },
+              {
+                id: "ExactGameplay04_ClusterGrenadeDoubleKO",
+                file: "04-exact-cluster-grenade-double-ko.mp4",
+                caption: [
+                  "=== REEL 04: CLUSTER GRENADE DOUBLE KO (04-exact-cluster-grenade-double-ko.mp4) ===",
+                  "Two rivals stepped next to each other outside Safe Stars... CLUSTER GRENADE DOUBLE KO! 💥💣",
+                  "▶ Available FREE on Google Play Store",
+                  `Tag two friends who would rage quit 👇 Follow ${handleText}`,
+                  "#LudoCrown #ClusterGrenade #NoMercyLudo #GooglePlay #GamingReels",
+                ].join("\n"),
+              },
+              {
+                id: "ExactGameplay05_ShieldAndShadowDodge",
+                file: "05-exact-shield-shadow-dodge.mp4",
+                caption: [
+                  "=== REEL 05: IRON SHIELD + SHADOW DODGE +2 (05-exact-shield-shadow-dodge.mp4) ===",
+                  "Two back-to-back Orbital Strikes... ZERO DAMAGE! Iron Shield blocks the first, Shadow Dodge ninja-sidesteps +2 tiles on the second! 🥷🛡️",
+                  "▶ Available FREE on Google Play Store",
+                  `Follow ${handleText}`,
+                  "#LudoCrown #ShadowDodge #IronShield #NoMercyLudo #AndroidGames #GamingReels",
+                ].join("\n"),
+              },
+              {
+                id: "ExactGameplay06_QuantumSwapMineTrap",
+                file: "06-exact-quantum-swap-landmine.mp4",
+                caption: [
+                  "=== REEL 06: QUANTUM SWAP + PLASMA LANDMINE TRAP (06-exact-quantum-swap-landmine.mp4) ===",
+                  "Steal 1st place with Quantum Swap, drop a Plasma Landmine right ahead of them, and watch them roll a 3 straight into it! 🔀💥",
+                  "▶ Available FREE on Google Play Store",
+                  `Follow ${handleText}`,
+                  "#LudoCrown #QuantumSwap #PlasmaLandmine #NoMercyLudo #GooglePlay #GamingReels",
+                ].join("\n"),
+              },
+              {
+                id: "ExactGameplay07_BattleRoyaleVictory",
+                file: "07-exact-battle-royale-victory.mp4",
+                caption: [
+                  "=== REEL 07: BATTLE ROYALE 4 LIVES VICTORY (07-exact-battle-royale-victory.mp4) ===",
+                  "4 hearts each. Cryo Freeze the whole table, drop twin Sky Lightning bolts for a Double Elimination, and roll 3 into the Crown! ⚡👑",
+                  "▶ Available FREE on Google Play Store",
+                  `Follow ${handleText}`,
+                  "#LudoCrown #BattleRoyale #NoMercyLudo #AndroidGames #GamingReels",
+                ].join("\n"),
+              },
+              {
+                id: "ExactGameplay08_2v2PartnerAssistClutch",
+                file: "08-exact-2v2-partner-assist.mp4",
+                caption: [
+                  "=== REEL 08: 2v2 PARTNER ASSIST CLUTCH WIN (08-exact-2v2-partner-assist.mp4) ===",
+                  "Finish your pawns first -> unlock Partner Assist -> roll for your teammate and capture the rival right before Home! 🤝👑",
+                  "▶ Available FREE on Google Play Store",
+                  `Tag your 2v2 Ludo partner 👇 Follow ${handleText}`,
+                  "#LudoCrown #2v2Ludo #PartnerAssist #GooglePlay #MobileGames #GamingReels",
+                ].join("\n"),
+              },
+            ];
+
+            let targets = REELS;
+            if (selection === "PackA_Reels1to4") {
+              targets = REELS.slice(0, 4);
+            } else if (selection === "PackB_Reels5to8") {
+              targets = REELS.slice(4, 8);
+            } else if (selection !== "All8GameplayReels") {
+              targets = REELS.filter((r) => r.id === selection);
+            }
+
+            if (targets.length === 0) {
+              throw new Error(`Unknown selection: ${selection}`);
+            }
+
+            const outDir = path.resolve(process.cwd(), "out-gameplay-series");
+            fs.mkdirSync(outDir, { recursive: true });
+
+            for (const reel of targets) {
+              const props = { handleText, showSafeZones: false, enableSfx: true };
+              if (customCta) props.ctaText = customCta;
+              const targetFile = path.join(outDir, reel.file);
+              console.log(`\n🎬 Rendering ${reel.id} (18s · 60fps) -> ${targetFile}`);
+              execFileSync(
+                "npx",
+                [
+                  "remotion",
+                  "render",
+                  "src/index.ts",
+                  reel.id,
+                  targetFile,
+                  `--props=${JSON.stringify(props)}`,
+                  "--codec=h264",
+                  "--pixel-format=yuv420p",
+                ],
+                { stdio: "inherit" }
+              );
+            }
+
+            const captionsText = targets.map((r) => r.caption).join("\n\n") + "\n";
+            fs.writeFileSync(path.join(outDir, "gameplay-series-captions.txt"), captionsText, "utf8");
+            console.log(`\n✅ Finished rendering ${targets.length} Exact Gameplay 18s reel(s)!`);
+          '
+
+      - name: Upload Exact Gameplay 18s MP4(s) & Captions ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: ludo-crown-exact-gameplay-${{ inputs.selection }}
+          path: |
+            promo-video-studio/out-gameplay-series/**/*.mp4
+            promo-video-studio/out-gameplay-series/**/*.txt
+          retention-days: 14

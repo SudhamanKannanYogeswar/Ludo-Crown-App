@@ -1,5 +1,10 @@
 import React from 'react';
 import { Composition } from 'remotion';
+import {
+  EXACT_GAMEPLAY_SCENARIOS,
+  ExactGameplayReel,
+  exactGameplayReelSchema,
+} from './compositions/ExactGameplayReel';
 import { GameplayClipReel, gameplayClipReelSchema } from './compositions/GameplayClipReel';
 import { LudoCrownLaunchReel, ludoCrownLaunchReelSchema } from './compositions/LudoCrownLaunchReel';
 import { NoMercyViralHook, noMercyViralHookSchema } from './compositions/NoMercyViralHook';
@@ -238,6 +243,28 @@ export const RemotionRoot: React.FC = () => {
           showSafeZones: false,
         }}
       />
+
+      {/* 13–20. Exact Gameplay Recreation Series (8 × 18s · 9:16 · 1080×1920 · 60fps) */}
+      {EXACT_GAMEPLAY_SCENARIOS.map((item) => (
+        <Composition
+          key={item.compositionId}
+          id={item.compositionId}
+          component={ExactGameplayReel}
+          durationInFrames={18 * 60}
+          fps={60}
+          width={1080}
+          height={1920}
+          schema={exactGameplayReelSchema}
+          defaultProps={{
+            scenario: item.scenario,
+            ctaText: 'PLAY FREE ON GOOGLE PLAY',
+            handleText: '@LudoCrownGame',
+            enableSfx: true,
+            audioTrackPath: '',
+            showSafeZones: false,
+          }}
+        />
+      ))}
     </>
   );
 };
