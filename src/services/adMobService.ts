@@ -1,11 +1,15 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import {
   AdMob,
   AdmobConsentStatus,
   BannerAdPluginEvents,
   BannerAdPosition,
   BannerAdSize,
+  RewardAdPluginEvents,
+  RewardInterstitialAdPluginEvents,
   type AdMobBannerSize,
+  type AdMobError,
+  type AdMobRewardItem,
 } from '@capacitor-community/admob';
 
 export type RewardedPlacementId =
@@ -170,8 +174,8 @@ export const ADMOB_CONFIG: AdMobPlacementConfig = {
   interstitialUnitId: activeIds.interstitial,
   rewardedUnitId: activeIds.rewarded,
   rewardedInterstitialUnitId: activeIds.rewardedInterstitial,
-  interstitialEveryNMatches: 1,
-  minInterstitialCooldownMs: 45_000,
+  interstitialEveryNMatches: 2,
+  minInterstitialCooldownMs: 90_000,
   dailyRewardedCap: 15,
 };
 
@@ -487,7 +491,129 @@ export function preloadNativeRewardedInterstitialAd(): void {
 
 export interface NativeRewardedResult {
   earned: boolean;
+  dismissedEarly?: boolean;
   error?: string;
+}
+
+const NATIVE_REWARDED_SAFETY_TIMEOUT_MS = 120_000;
+const DISMISSED_REWARD_GRACE_MS = 180;
+
+/**
+ * Waits until the ENTIRE native full-screen rewarded ad experience is closed (`Dismissed`)
+ * before reporting `earned: true`—even on multi-stage or interactive end-card ads where
+ * Google fires `Rewarded` while the ad overlay is still on screen.
+ * Also resolves cleanly with `{ earned: false, dismissedEarly: true }` if closed early,
+ * preventing `rewardedLoadingRef` from getting permanently locked.
+ */
+async function runNativeRewardedUntilDismissed(
+  subscribeListeners: (callbacks: {
+    onRewarded: (reward: AdMobRewardItem) => void;
+    onDismissed: () => void;
+    onFailedToShow: (error: AdMobError) => void;
+  }) => Promise<PluginListenerHandle[]>,
+  showAd: () => Promise<AdMobRewardItem>,
+  onAfterDismissed: () => void
+): Promise<NativeRewardedResult> {
+  const handles: PluginListenerHandle[] = [];
+  let settled = false;
+  let earnedReward = false;
+  let sawDismissed = false;
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = () => {
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+    if (safetyTimer) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+    handles.forEach((h) => {
+      try {
+        h.remove().catch(() => {});
+      } catch {
+        // ignore listener cleanup errors
+      }
+    });
+    handles.length = 0;
+  };
+
+  return new Promise<NativeRewardedResult>((resolve) => {
+    const finish = (result: NativeRewardedResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      onAfterDismissed();
+      resolve(result);
+    };
+
+    const markEarned = (item?: AdMobRewardItem | null) => {
+      if (item && (item.amount === undefined || item.amount > 0)) {
+        earnedReward = true;
+        // If Dismissed arrived just before the Rewarded callback settled, grant immediately.
+        if (sawDismissed) {
+          finish({ earned: true });
+        }
+      }
+    };
+
+    subscribeListeners({
+      onRewarded: (item) => {
+        markEarned(item);
+      },
+      onDismissed: () => {
+        sawDismissed = true;
+        if (earnedReward) {
+          finish({ earned: true });
+        } else if (!graceTimer) {
+          // Small grace window in case Rewarded was queued right behind Dismissed on the native bridge.
+          graceTimer = setTimeout(() => {
+            finish({ earned: false, dismissedEarly: true });
+          }, DISMISSED_REWARD_GRACE_MS);
+        }
+      },
+      onFailedToShow: (adError) => {
+        finish({
+          earned: false,
+          error: adError?.message || 'Ad failed to display',
+        });
+      },
+    })
+      .then((registered) => {
+        if (settled) {
+          registered.forEach((h) => {
+            try {
+              h.remove().catch(() => {});
+            } catch {
+              // ignore
+            }
+          });
+          return;
+        }
+        handles.push(...registered);
+
+        safetyTimer = setTimeout(() => {
+          finish(
+            earnedReward
+              ? { earned: true }
+              : { earned: false, error: 'Ad session timed out' }
+          );
+        }, NATIVE_REWARDED_SAFETY_TIMEOUT_MS);
+
+        return showAd();
+      })
+      .then((rewardItem) => {
+        if (rewardItem) {
+          markEarned(rewardItem);
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err ?? 'Ad unavailable');
+        finish({ earned: false, error: msg });
+      });
+  });
 }
 
 export async function showNativeRewardedInterstitialAd(): Promise<NativeRewardedResult | null> {
@@ -505,9 +631,18 @@ export async function showNativeRewardedInterstitialAd(): Promise<NativeRewarded
         });
       }
       rewardedInterstitialPrepared = false;
-      const reward = await AdMob.showRewardInterstitialAd();
-      setTimeout(() => preloadNativeRewardedInterstitialAd(), 2000);
-      return { earned: Boolean(reward && (reward.amount === undefined || reward.amount > 0)) };
+      return await runNativeRewardedUntilDismissed(
+        ({ onRewarded, onDismissed, onFailedToShow }) =>
+          Promise.all([
+            AdMob.addListener(RewardInterstitialAdPluginEvents.Rewarded, onRewarded),
+            AdMob.addListener(RewardInterstitialAdPluginEvents.Dismissed, onDismissed),
+            AdMob.addListener(RewardInterstitialAdPluginEvents.FailedToShow, onFailedToShow),
+          ]),
+        () => AdMob.showRewardInterstitialAd(),
+        () => {
+          setTimeout(() => preloadNativeRewardedInterstitialAd(), 2000);
+        }
+      );
     } catch (err) {
       rewardedInterstitialPrepared = false;
       const msg = err instanceof Error ? err.message : String(err ?? 'Ad unavailable');
@@ -522,7 +657,7 @@ export async function showNativeRewardedInterstitialAd(): Promise<NativeRewarded
     const earned = await Promise.resolve(
       window.AndroidAdMob.showRewardedInterstitialAd(ADMOB_CONFIG.rewardedInterstitialUnitId, npa)
     );
-    return { earned: Boolean(earned) };
+    return earned ? { earned: true } : { earned: false, dismissedEarly: true };
   }
   return null;
 }
@@ -538,16 +673,36 @@ export async function showNativeRewardedAd(
         await AdMob.prepareRewardVideoAd({ adId: ADMOB_CONFIG.rewardedUnitId, npa });
       }
       rewardedPrepared = false;
-      const reward = await AdMob.showRewardVideoAd();
-      // Gently warm up the next rewarded ad in the background for snappy UX
-      setTimeout(() => preloadNativeRewardedAd(), 1500);
-      return { earned: Boolean(reward && (reward.amount === undefined || reward.amount > 0)) };
-    } catch (err) {
-      rewardedPrepared = false;
-      // High-fill fallback: if primary Rewarded Video has no fill, try Rewarded Interstitial
+      const primaryRes = await runNativeRewardedUntilDismissed(
+        ({ onRewarded, onDismissed, onFailedToShow }) =>
+          Promise.all([
+            AdMob.addListener(RewardAdPluginEvents.Rewarded, onRewarded),
+            AdMob.addListener(RewardAdPluginEvents.Dismissed, onDismissed),
+            AdMob.addListener(RewardAdPluginEvents.FailedToShow, onFailedToShow),
+          ]),
+        () => AdMob.showRewardVideoAd(),
+        () => {
+          // Gently warm up the next rewarded ad in the background after the ad finishes/closes
+          setTimeout(() => preloadNativeRewardedAd(), 1500);
+        }
+      );
+
+      if (primaryRes.earned || primaryRes.dismissedEarly) {
+        return primaryRes;
+      }
+
+      // High-fill fallback only when primary Rewarded Video failed to show/load (not when skipped early)
       if (!isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId)) {
         const fallbackRes = await showNativeRewardedInterstitialAd();
-        if (fallbackRes?.earned) return fallbackRes;
+        if (fallbackRes?.earned || fallbackRes?.dismissedEarly) return fallbackRes;
+      }
+      return primaryRes;
+    } catch (err) {
+      rewardedPrepared = false;
+      // High-fill fallback: if primary Rewarded Video failed to prepare, try Rewarded Interstitial
+      if (!isTestAdUnitId(ADMOB_CONFIG.rewardedInterstitialUnitId)) {
+        const fallbackRes = await showNativeRewardedInterstitialAd();
+        if (fallbackRes?.earned || fallbackRes?.dismissedEarly) return fallbackRes;
       }
       const msg = err instanceof Error ? err.message : String(err ?? 'Ad unavailable');
       return { earned: false, error: msg };
@@ -557,7 +712,7 @@ export async function showNativeRewardedAd(
     const earned = await Promise.resolve(
       window.AndroidAdMob.showRewardedAd(ADMOB_CONFIG.rewardedUnitId, placementId, npa)
     );
-    return { earned: Boolean(earned) };
+    return earned ? { earned: true } : { earned: false, dismissedEarly: true };
   }
   return null;
 }

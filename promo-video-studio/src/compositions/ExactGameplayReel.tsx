@@ -191,6 +191,27 @@ function yardPins(color: PinColor, count: number): Array<AnimatedPin & { movable
   }));
 }
 
+/**
+ * Smooth unmistakable high-arc knockout retreat: launches a struck/captured pin off its board
+ * square and flies it cleanly back into its corner yard (slot 0), shrinking slightly on impact
+ * before settling back onto its home circle.
+ */
+function retreatToYard(
+  from: GridCoord,
+  color: PinColor,
+  progress01: number
+): { row: number; col: number; lift: number; scale: number } {
+  const p = clamp01(progress01);
+  const eased = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+  const dest = yardSlotCoord(color, 0);
+  return {
+    row: from[0] + (dest.row - from[0]) * eased,
+    col: from[1] + (dest.col - from[1]) * eased,
+    lift: Math.sin(p * Math.PI) * 2.15,
+    scale: 1 + Math.sin(p * Math.PI) * 0.22,
+  };
+}
+
 interface TopOverlaySpec {
   pillBadge: string;
   pillGradient: string;
@@ -225,9 +246,9 @@ const PATH_GREEN_25_TO_29 = buildTrackSteps(25, 4); // [8,14] -> [8,10]
 const PATH_YELLOW_26_TO_28 = buildTrackSteps(26, 2); // [8,13] -> [8,11]
 const PATH_RED_44_TO_49 = buildTrackSteps(44, 5); // [8,5] -> [8,0]
 const PATH_RED_1_TO_3 = buildTrackSteps(1, 2); // [6,2] -> [6,4]
-const PATH_RED_48_TO_50 = buildTrackSteps(48, 2); // [8,1] -> [8,0] -> [7,0]
+const PATH_RED_46_TO_48 = buildTrackSteps(46, 2); // [8,3] -> [8,2] -> [8,1] (legal +2 Shadow Dodge, zero overlap!)
 const PATH_RED_HOME_0_TO_4: GridCoord[] = [[7, 0], [7, 1], [7, 2], [7, 3], [7, 4]];
-const PATH_BLUE_1_TO_3 = buildTrackSteps(1, 2); // [6,2] -> [6,3] -> [6,4]
+const PATH_BLUE_1_TO_4 = buildTrackSteps(1, 3); // [6,2] -> [6,3] -> [6,4] -> [6,5] (exact 3-step roll onto landmine!)
 const PATH_RED_37_TO_43 = buildTrackSteps(37, 6); // [14,7] -> [9,6]
 const PATH_RED_FINISH_3: GridCoord[] = [[7, 3], [7, 4], [7, 5], RED_HOME_RUN[5]];
 const PATH_BLUE_35_TO_37 = buildTrackSteps(35, 2); // [13,8] -> [14,8] -> [14,7]
@@ -244,7 +265,8 @@ function getSfxCues(scenario: number): SfxCue[] {
         { from: 478, file: 'audio/dice-roll.wav', volume: 0.72 },
         { from: 562, file: 'audio/crate-smash.wav', volume: 0.8 },
         { from: 616, file: 'audio/dice-roll.wav', volume: 0.65 },
-        { from: 768, file: 'audio/impact-boom.wav', volume: 0.88 },
+        { from: 748, file: 'audio/whoosh-cut.wav', volume: 0.62 },
+        { from: 780, file: 'audio/impact-boom.wav', volume: 0.92 },
         { from: 852, file: 'audio/crown-fanfare.wav', volume: 0.75 },
       ];
     case 2:
@@ -254,10 +276,11 @@ function getSfxCues(scenario: number): SfxCue[] {
         { from: 255, file: 'audio/whoosh-cut.wav', volume: 0.4 },
         { from: 348, file: 'audio/whoosh-cut.wav', volume: 0.5 },
         { from: 382, file: 'audio/dice-roll.wav', volume: 0.75 },
-        { from: 520, file: 'audio/crate-smash.wav', volume: 0.65 },
-        { from: 626, file: 'audio/impact-boom.wav', volume: 0.72 },
+        { from: 508, file: 'audio/crate-smash.wav', volume: 0.65 },
+        { from: 606, file: 'audio/whoosh-cut.wav', volume: 0.55 },
+        { from: 642, file: 'audio/impact-boom.wav', volume: 0.78 },
         { from: 730, file: 'audio/dice-roll.wav', volume: 0.75 },
-        { from: 816, file: 'audio/impact-boom.wav', volume: 0.85 },
+        { from: 814, file: 'audio/impact-boom.wav', volume: 0.86 },
         { from: 852, file: 'audio/crown-fanfare.wav', volume: 0.75 },
       ];
     case 3:
@@ -274,25 +297,30 @@ function getSfxCues(scenario: number): SfxCue[] {
       return [
         { from: 24, file: 'audio/dice-roll.wav', volume: 0.68 },
         { from: 205, file: 'audio/dice-roll.wav', volume: 0.68 },
-        { from: 482, file: 'audio/impact-boom.wav', volume: 0.92 },
+        { from: 438, file: 'audio/whoosh-cut.wav', volume: 0.62 },
+        { from: 480, file: 'audio/impact-boom.wav', volume: 0.94 },
         { from: 632, file: 'audio/dice-roll.wav', volume: 0.75 },
         { from: 852, file: 'audio/crown-fanfare.wav', volume: 0.75 },
       ];
     case 5:
       return [
+        { from: 22, file: 'audio/crate-smash.wav', volume: 0.6 },
         { from: 64, file: 'audio/dice-roll.wav', volume: 0.72 },
         { from: 158, file: 'audio/crate-smash.wav', volume: 0.78 },
-        { from: 312, file: 'audio/impact-boom.wav', volume: 0.76 },
-        { from: 532, file: 'audio/whoosh-cut.wav', volume: 0.75 },
+        { from: 280, file: 'audio/whoosh-cut.wav', volume: 0.55 },
+        { from: 318, file: 'audio/impact-boom.wav', volume: 0.8 },
+        { from: 494, file: 'audio/whoosh-cut.wav', volume: 0.55 },
+        { from: 532, file: 'audio/whoosh-cut.wav', volume: 0.82 },
         { from: 696, file: 'audio/dice-roll.wav', volume: 0.72 },
         { from: 852, file: 'audio/crown-fanfare.wav', volume: 0.75 },
       ];
     case 6:
       return [
-        { from: 138, file: 'audio/whoosh-cut.wav', volume: 0.78 },
+        { from: 112, file: 'audio/whoosh-cut.wav', volume: 0.76 },
+        { from: 184, file: 'audio/crate-smash.wav', volume: 0.68 },
         { from: 372, file: 'audio/crate-smash.wav', volume: 0.65 },
         { from: 492, file: 'audio/dice-roll.wav', volume: 0.72 },
-        { from: 608, file: 'audio/impact-boom.wav', volume: 0.92 },
+        { from: 608, file: 'audio/impact-boom.wav', volume: 0.94 },
         { from: 718, file: 'audio/dice-roll.wav', volume: 0.74 },
         { from: 852, file: 'audio/crown-fanfare.wav', volume: 0.75 },
       ];
@@ -300,8 +328,8 @@ function getSfxCues(scenario: number): SfxCue[] {
       return [
         { from: 138, file: 'audio/whoosh-cut.wav', volume: 0.45 },
         { from: 240, file: 'audio/whoosh-cut.wav', volume: 0.5 },
-        { from: 315, file: 'audio/crate-smash.wav', volume: 0.7 },
-        { from: 498, file: 'audio/impact-boom.wav', volume: 0.9 },
+        { from: 320, file: 'audio/crate-smash.wav', volume: 0.74 },
+        { from: 494, file: 'audio/impact-boom.wav', volume: 0.92 },
         { from: 656, file: 'audio/dice-roll.wav', volume: 0.75 },
         { from: 770, file: 'audio/crown-fanfare.wav', volume: 0.85 },
       ];
@@ -312,7 +340,7 @@ function getSfxCues(scenario: number): SfxCue[] {
         { from: 382, file: 'audio/crate-smash.wav', volume: 0.78 },
         { from: 522, file: 'audio/dice-roll.wav', volume: 0.66 },
         { from: 658, file: 'audio/dice-roll.wav', volume: 0.76 },
-        { from: 794, file: 'audio/impact-boom.wav', volume: 0.9 },
+        { from: 794, file: 'audio/impact-boom.wav', volume: 0.92 },
         { from: 852, file: 'audio/crown-fanfare.wav', volume: 0.8 },
       ];
   }
@@ -397,14 +425,14 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
     // Turn 1: f336..460 (Red rolls 6 -> exits yard to [6,1])
     // Bonus Turn: f460..600 (Red rolls 3 -> hops [6,1]->[6,4] smashes crate -> Orbital Strike Equipped!)
     // Turn 2: f600..710 (Elena Green rolls 5 -> hops [1,8]->[6,9])
-    // Turn 3: f710..852 (Red casts Orbital Strike on exposed Blue [14,7] -> KO!)
+    // Turn 3: f710..852 (Red casts authentic Orbital Strike Rocket onto prominent exposed Blue [10,6] -> visible arc KO back to yard!)
     const redExitP = range01(frame, 404, 444);
     const redHopP = range01(frame, 514, 566);
     const greenHopP = range01(frame, 646, 696);
-    const strikeP = range01(frame, 766, 818);
-    const shockP = range01(frame, 774, 834);
+    const orbitalP = range01(frame, 738, 826); // impact at progress 0.48 -> f780!
     const crateSmashed = frame >= 564;
-    const blueKO = frame >= 778;
+    const blueKO = frame >= 780;
+    const blueRetreatP = range01(frame, 780, 834);
 
     let redPin1: AnimatedPin & { movable?: boolean };
     const redSlot0 = yardSlotCoord('red', 0);
@@ -425,8 +453,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
 
     const greenPos = sampleHopPath(PATH_GREEN_START_5, greenHopP);
     const bluePin: AnimatedPin = blueKO
-      ? { color: 'blue', ...yardSlotCoord('blue', 0) }
-      : { color: 'blue', row: 14, col: 7 };
+      ? { color: 'blue', ...retreatToYard([10, 6], 'blue', blueRetreatP) }
+      : { color: 'blue', row: 10, col: 6 };
 
     const cleanPins: Array<AnimatedPin & { movable?: boolean }> = [
       ...yardPins('red', 3),
@@ -481,10 +509,13 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
     } else {
       activeTurnColor = 'red';
       diceVal = 5;
-      canRoll = frame < 726;
-      dicePrimaryLabel = frame < 778 ? 'CAST POWER' : 'K.O. BONUS!';
-      diceSubtext = frame < 778 ? 'Orbital Strike Locked on Blue!' : 'Vikram sent back to yard!';
-      seats = baseSeats({ red: { statusTag: 'YOUR TURN' } });
+      canRoll = frame < 720;
+      dicePrimaryLabel = frame < 780 ? 'ORBITAL STRIKE' : 'K.O. BONUS!';
+      diceSubtext = frame < 780 ? 'Rocket Locked on Vikram at [10,6]!' : 'Vikram blasted back to Blue yard!';
+      seats = baseSeats({
+        red: { statusTag: 'YOUR TURN' },
+        blue: { statusTag: blueKO ? 'KNOCKED OUT!' : 'WAIT TURN' },
+      });
     }
 
     const arenaProps: ExactMatchArenaProps = {
@@ -494,25 +525,26 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       seats,
       pins: cleanPins,
       crates: crateSmashed ? [[3, 6]] : [[6, 4], [3, 6]],
-      heldPowerIds: crateSmashed && frame < 774 ? ['instant_kill'] : [],
-      highlightedPowerId: frame >= 722 && frame < 774 ? 'instant_kill' : undefined,
+      heldPowerIds: crateSmashed && frame < 742 ? ['instant_kill'] : [],
+      highlightedPowerId: frame >= 716 && frame < 742 ? 'instant_kill' : undefined,
       canCastPower: activeTurnColor === 'red',
       targetingPrompt:
-        frame >= 726 && frame < 768
-          ? { powerName: 'Orbital Strike', text: 'Tap any exposed enemy pin' }
+        frame >= 718 && frame < 744
+          ? { powerName: 'Orbital Strike', text: 'Tap exposed Blue pin at [10,6]' }
           : null,
       equippedFlourishPowerId: frame >= 564 && frame < 626 ? 'instant_kill' : null,
-      highlightExposedRing: frame >= 732 && frame < 774 ? [14, 7] : undefined,
-      strikeTarget: strikeP > 0 && strikeP < 1 ? { row: 14, col: 7, progress: strikeP } : undefined,
+      highlightExposedRing: frame >= 720 && frame < 748 ? [10, 6] : undefined,
+      orbitalStrikeFx:
+        orbitalP > 0 && orbitalP < 1
+          ? { actorColor: 'red', target: [10, 6], progress: orbitalP }
+          : undefined,
       shockwave:
-        shockP > 0 && shockP < 1
-          ? { row: 14, col: 7, progress: shockP, color: '#E11D48' }
-          : frame >= 564 && frame < 598
-            ? { row: 6, col: 4, progress: range01(frame, 564, 598), color: '#FACC15' }
-            : undefined,
+        frame >= 564 && frame < 598
+          ? { row: 6, col: 4, progress: range01(frame, 564, 598), color: '#FACC15' }
+          : undefined,
       callout:
-        frame >= 778
-          ? { row: 13.5, col: 7, text: 'ORBITAL KO! 💀', bg: '#E11D48', textColor: '#FFFFFF' }
+        frame >= 780
+          ? { row: 9.8, col: 6, text: 'ORBITAL KO! 🚀', bg: '#E11D48', textColor: '#FFFFFF' }
           : frame >= 564 && frame < 612
             ? { row: 6, col: 4, text: 'CRATE LOOT! ⚡', bg: '#FEF08A', textColor: '#111827' }
             : undefined,
@@ -545,19 +577,19 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
               subtitle: 'Wait Turn -> Elena Rolled 5',
             }
           : {
-              pillBadge: 'NO MERCY IMPACT',
+              pillBadge: 'NO MERCY · ORBITAL STRIKE',
               pillGradient: 'linear-gradient(180deg, #FB7185 0%, #BE123C 100%)',
-              headline: '1 TILE FROM HOME? KO!',
-              highlightWords: ['KO!'],
+              headline: 'EXPOSED PIN? ORBITAL KO!',
+              highlightWords: ['ORBITAL', 'KO!'],
               accentColor: '#FACC15',
-              subtitle: 'Exposed outer track = ZERO MERCY',
+              subtitle: 'Rocket locks on & blasts rival back to yard',
             };
 
     return {
       topOverlay,
       screen: <ExactMatchArena {...arenaProps} />,
-      phoneZoom: frame >= 764 && frame < 840 ? interpolate(frame, [764, 782, 840], [1, 1.06, 1.01]) : 1,
-      phoneShake: frame >= 772 && frame < 794 ? 14 : frame >= 564 && frame < 578 ? 6 : 0,
+      phoneZoom: frame >= 764 && frame < 842 ? interpolate(frame, [764, 784, 842], [1, 1.06, 1.01]) : 1,
+      phoneShake: frame >= 780 && frame < 804 ? 15 : frame >= 564 && frame < 578 ? 6 : 0,
     };
   }
 
@@ -612,15 +644,16 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
 
     // Live Match Arena (f348..852)
     const hop1P = range01(frame, 424, 488);
-    const strikeP = range01(frame, 622, 676);
-    const blockWaveP = range01(frame, 632, 686);
-    const hop2P = range01(frame, 766, 818);
-    const greenCaptured = frame >= 816;
-    const redShielded = frame >= 522 && frame < 664;
+    const shieldCastP = range01(frame, 504, 584);
+    const orbitalBlockP = range01(frame, 594, 694); // impact right at f642!
+    const hop2P = range01(frame, 766, 816);
+    const greenCaptured = frame >= 814;
+    const greenRetreatP = range01(frame, 814, 848);
+    const redShielded = frame >= 518 && frame < 686;
 
     const redPos = frame < 766 ? sampleHopPath(PATH_RED_START_6, hop1P) : sampleHopPath(PATH_RED_6_TO_10, hop2P);
     const greenPin: AnimatedPin = greenCaptured
-      ? { color: 'green', ...yardSlotCoord('green', 0) }
+      ? { color: 'green', ...retreatToYard([0, 6], 'green', greenRetreatP) }
       : { color: 'green', row: 0, col: 6 };
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -665,7 +698,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       diceVal = 4;
       canRoll = false;
       dicePrimaryLabel = 'WAIT TURN';
-      diceSubtext = frame < 632 ? 'Vikram fires Orbital Strike!' : 'IRON SHIELD BLOCKED THE STRIKE!';
+      diceSubtext = frame < 642 ? 'Vikram fires Orbital Strike!' : 'IRON SHIELD DEFLECTED ROCKET!';
       seats = baseSeats({
         red: { statusTag: 'WAIT TURN', shielded: redShielded },
         blue: { statusTag: 'STRIKE!' },
@@ -679,7 +712,10 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       canRoll = frame < 756;
       dicePrimaryLabel = frame < 756 ? 'ROLL DICE' : 'ROLLED 4';
       diceSubtext = greenCaptured ? 'CAPTURED Elena! +Bonus Roll' : 'Rolled 4 · Capture Green at [0,6]!';
-      seats = baseSeats({ red: { statusTag: frame < 756 ? 'YOUR TURN' : 'ROLLED 4' } });
+      seats = baseSeats({
+        red: { statusTag: frame < 756 ? 'YOUR TURN' : 'ROLLED 4' },
+        green: { statusTag: greenCaptured ? 'CAPTURED!' : 'WAIT TURN' },
+      });
     }
 
     return {
@@ -698,10 +734,10 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
             ? {
                 pillBadge: 'DEFENSE COUNTERPLAY',
                 pillGradient: 'linear-gradient(180deg, #3B82F6 0%, #1D4ED8 100%)',
-                headline: 'STRIKE BLOCKED!',
-                highlightWords: ['BLOCKED!'],
+                headline: 'ROCKET DEFLECTED!',
+                highlightWords: ['DEFLECTED!'],
                 accentColor: '#38BDF8',
-                subtitle: 'Iron Shield absorbs Orbital Strike cleanly',
+                subtitle: 'Iron Shield ricochets Orbital Strike cleanly',
               }
             : {
                 pillBadge: 'COUNTER CAPTURE',
@@ -719,18 +755,25 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           seats={seats}
           pins={pins}
           crates={[[6, 10], [11, 8]]}
-          heldPowerIds={frame < 382 ? ['lucky_six', 'iron_shield'] : frame < 522 ? ['iron_shield'] : []}
-          highlightedPowerId={frame < 382 ? 'lucky_six' : frame >= 502 && frame < 522 ? 'iron_shield' : undefined}
-          strikeTarget={strikeP > 0 && strikeP < 1 ? { row: 4, col: 6, progress: strikeP, blocked: true } : undefined}
+          heldPowerIds={frame < 382 ? ['lucky_six', 'iron_shield'] : frame < 514 ? ['iron_shield'] : []}
+          highlightedPowerId={frame < 382 ? 'lucky_six' : frame >= 500 && frame < 514 ? 'iron_shield' : undefined}
+          ironShieldCastFx={
+            shieldCastP > 0 && shieldCastP < 1
+              ? { actorColor: 'red', progress: shieldCastP }
+              : undefined
+          }
+          orbitalStrikeFx={
+            orbitalBlockP > 0 && orbitalBlockP < 1
+              ? { actorColor: 'blue', target: [4, 6], progress: orbitalBlockP, blocked: true }
+              : undefined
+          }
           shockwave={
-            blockWaveP > 0 && blockWaveP < 1
-              ? { row: 4, col: 6, progress: blockWaveP, color: '#38BDF8' }
-              : frame >= 816 && frame < 850
-                ? { row: 0, col: 6, progress: range01(frame, 816, 850), color: '#E11D48' }
-                : undefined
+            frame >= 814 && frame < 850
+              ? { row: 0, col: 6, progress: range01(frame, 814, 850), color: '#E11D48' }
+              : undefined
           }
           callout={
-            frame >= 632 && frame < 710
+            frame >= 642 && frame < 710
               ? { row: 4, col: 6, text: 'BLOCKED! 🛡️', bg: '#38BDF8', textColor: '#0F172A' }
               : greenCaptured
                 ? { row: 1.4, col: 6, text: 'CAPTURE! +1', bg: '#22C55E', textColor: '#FFFFFF' }
@@ -745,8 +788,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           diceSubtext={diceSubtext}
         />
       ),
-      phoneZoom: frame >= 624 && frame < 700 ? 1.05 : 1,
-      phoneShake: (frame >= 630 && frame < 646) || (frame >= 816 && frame < 832) ? 11 : 0,
+      phoneZoom: frame >= 632 && frame < 702 ? 1.05 : 1,
+      phoneShake: (frame >= 642 && frame < 658) || (frame >= 814 && frame < 832) ? 12 : 0,
     };
   }
 
@@ -772,9 +815,16 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
 
     const bluePos = sampleHopPath(PATH_BLUE_32_TO_37, blueHopP);
 
+    const warpScale =
+      frame >= 724 && frame < 732
+        ? interpolate(frame, [724, 732], [1, 0.2], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+        : frame >= 732 && frame < 742
+          ? interpolate(frame, [732, 742], [0.2, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+          : 1;
+
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
       ...yardPins('red', 3),
-      { color: 'red', ...redPos, movable: (frame >= 64 && frame < 92) || (frame >= 672 && frame < 694) },
+      { color: 'red', ...redPos, scale: warpScale, movable: (frame >= 64 && frame < 92) || (frame >= 672 && frame < 694) },
       ...yardPins('green', 3),
       { color: 'green', row: 2, col: 6 },
       ...yardPins('yellow', 3),
@@ -909,12 +959,18 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
   if (scenario === 4) {
     const greenHopP = range01(frame, 64, 152);
     const yellowHopP = range01(frame, 240, 316);
-    const blastArmed = frame >= 412 && frame < 564;
-    const koTriggered = frame >= 486;
+    const grenadeP = range01(frame, 424, 540); // tumbling bomb lands & detonates at f480!
+    const blastArmed = frame >= 412 && frame < 516;
+    const koTriggered = frame >= 480;
+    const koRetreatP = range01(frame, 480, 536);
     const redHopP = range01(frame, 672, 774);
 
-    const greenPos = koTriggered ? { ...yardSlotCoord('green', 0), lift: 0 } : sampleHopPath(PATH_GREEN_25_TO_29, greenHopP);
-    const yellowPos = koTriggered ? { ...yardSlotCoord('yellow', 0), lift: 0 } : sampleHopPath(PATH_YELLOW_26_TO_28, yellowHopP);
+    const greenPos = koTriggered
+      ? retreatToYard([8, 10], 'green', koRetreatP)
+      : sampleHopPath(PATH_GREEN_25_TO_29, greenHopP);
+    const yellowPos = koTriggered
+      ? retreatToYard([8, 11], 'yellow', koRetreatP)
+      : sampleHopPath(PATH_YELLOW_26_TO_28, yellowHopP);
     const redPos = sampleHopPath(PATH_RED_44_TO_49, redHopP);
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -957,8 +1013,12 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       activeTurnColor = 'red';
       diceVal = 2;
       dicePrimaryLabel = koTriggered ? 'DOUBLE KO!' : 'GRENADE AOE';
-      diceSubtext = koTriggered ? 'Elena & Aarav blown back to yards!' : 'Tap any exposed square (±2 blast)';
-      seats = baseSeats({ red: { statusTag: 'YOUR TURN' } });
+      diceSubtext = koTriggered ? 'Elena & Aarav blown back to yards!' : 'Bomb locked on exposed [8,10] (±2 blast)';
+      seats = baseSeats({
+        red: { statusTag: 'YOUR TURN' },
+        green: { statusTag: koTriggered ? 'KNOCKED OUT!' : 'WAIT TURN' },
+        yellow: { statusTag: koTriggered ? 'KNOCKED OUT!' : 'WAIT TURN' },
+      });
     } else {
       activeTurnColor = 'red';
       const d = diceFaceDuringRoll(frame, 632, 660, 5);
@@ -970,6 +1030,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       diceSubtext = frame < 660 ? 'Your Turn · Tap to Roll!' : 'Rolled 5 · Racing to Home Stretch!';
       seats = baseSeats({ red: { statusTag: frame < 660 ? 'YOUR TURN' : 'ROLLED 5' } });
     }
+
+    const grenadeTiles: [number, number][] = [[8, 12], [8, 11], [8, 10], [8, 9], [9, 8]];
 
     return {
       topOverlay:
@@ -989,7 +1051,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
                 headline: 'INSTANT DOUBLE KO!',
                 highlightWords: ['DOUBLE', 'KO!'],
                 accentColor: '#FACC15',
-                subtitle: 'Blasts all exposed rivals within ±2 tiles',
+                subtitle: 'Blasts both exposed rivals back to their yards',
               }
             : {
                 pillBadge: 'BOARD CLEARED',
@@ -1007,22 +1069,22 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           seats={seats}
           pins={pins}
           crates={[[6, 3], [3, 6]]}
-          blastTiles={blastArmed ? [[8, 12], [8, 11], [8, 10], [8, 9], [9, 8]] : []}
-          heldPowerIds={frame < 486 ? ['cluster_grenade'] : []}
-          highlightedPowerId={frame >= 384 && frame < 486 ? 'cluster_grenade' : undefined}
+          blastTiles={blastArmed ? grenadeTiles : []}
+          heldPowerIds={frame < 428 ? ['cluster_grenade'] : []}
+          highlightedPowerId={frame >= 384 && frame < 428 ? 'cluster_grenade' : undefined}
           targetingPrompt={
-            frame >= 398 && frame < 482
+            frame >= 394 && frame < 428
               ? { powerName: 'Cluster Grenade', text: 'Tap exposed square for ±2 AOE blast' }
               : null
           }
-          shockwave={
-            frame >= 484 && frame < 556
-              ? { row: 8, col: 10.5, progress: range01(frame, 484, 556), color: '#E11D48' }
+          clusterGrenadeFx={
+            grenadeP > 0 && grenadeP < 1
+              ? { actorColor: 'red', target: [8, 10], blastTiles: grenadeTiles, progress: grenadeP }
               : undefined
           }
           callout={
-            frame >= 492 && frame < 620
-              ? { row: 8, col: 10, text: 'DOUBLE KO! 💥', bg: '#E11D48', textColor: '#FFFFFF' }
+            frame >= 482 && frame < 618
+              ? { row: 8, col: 10, text: 'DOUBLE KO! 💣', bg: '#E11D48', textColor: '#FFFFFF' }
               : undefined
           }
           diceValue={diceVal}
@@ -1033,8 +1095,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           diceSubtext={diceSubtext}
         />
       ),
-      phoneZoom: frame >= 480 && frame < 580 ? interpolate(frame, [480, 500, 580], [1, 1.07, 1.01]) : 1,
-      phoneShake: frame >= 484 && frame < 508 ? 16 : 0,
+      phoneZoom: frame >= 474 && frame < 580 ? interpolate(frame, [474, 494, 580], [1, 1.07, 1.01]) : 1,
+      phoneShake: frame >= 480 && frame < 506 ? 16 : 0,
     };
   }
 
@@ -1042,15 +1104,16 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
   // SCENARIO 5: Iron Shield Block + Shadow Dodge +2 Evade + Safe Home Column
   // ---------------------------------------------------------------------------
   if (scenario === 5) {
+    const shieldCastP = range01(frame, 16, 74);
     const pinCHopP = range01(frame, 104, 160);
-    const shieldActive = frame >= 36 && frame < 362;
-    const strike1P = range01(frame, 306, 362);
-    const dodgeHopP = range01(frame, 526, 570);
-    const strike2P = range01(frame, 522, 578);
+    const shieldActive = frame >= 30 && frame < 368;
+    const orbitalBlockP = range01(frame, 268, 372); // Vikram rocket hits & ricochets at f318!
+    const orbitalDodgeP = range01(frame, 482, 586); // Elena rocket hits [8,3] at f532 -> Teal Ghost Crest pops & Pin B hops +2!
+    const dodgeHopP = range01(frame, 532, 576);
     const homeRunP = range01(frame, 738, 826);
 
     const pinAPos = frame < 738 ? { row: 7, col: 0, lift: 0 } : sampleHopPath(PATH_RED_HOME_0_TO_4, homeRunP);
-    const pinBPos = sampleHopPath(PATH_RED_48_TO_50, dodgeHopP);
+    const pinBPos = sampleHopPath(PATH_RED_46_TO_48, dodgeHopP);
     const pinCPos = sampleHopPath(PATH_RED_1_TO_3, pinCHopP);
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -1089,7 +1152,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       diceVal = 2;
       canRoll = false;
       dicePrimaryLabel = 'WAIT TURN';
-      diceSubtext = frame < 312 ? 'Vikram aims Orbital Strike at [7,0]!' : 'IRON SHIELD BLOCKED IT!';
+      diceSubtext = frame < 318 ? 'Vikram fires Orbital Strike at [7,0]!' : 'IRON SHIELD DEFLECTED ROCKET!';
       seats = baseSeats({
         red: { statusTag: 'SHIELDED', shielded: shieldActive },
         blue: { statusTag: 'STRIKE!' },
@@ -1099,9 +1162,9 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       diceVal = 3;
       canRoll = false;
       dicePrimaryLabel = 'WAIT TURN';
-      diceSubtext = frame < 528 ? 'Elena attacks Red at [8,1]!' : 'SHADOW DODGE! Sidestepped +2 tiles!';
+      diceSubtext = frame < 532 ? 'Elena fires Orbital Strike at [8,3]!' : 'SHADOW DODGE! Sidestepped +2 tiles!';
       seats = baseSeats({
-        red: { statusTag: frame >= 528 ? 'EVADED +2!' : 'WAIT TURN' },
+        red: { statusTag: frame >= 532 ? 'EVADED +2!' : 'WAIT TURN' },
         green: { statusTag: 'STRIKE!' },
       });
     } else {
@@ -1122,10 +1185,10 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           ? {
               pillBadge: 'DEFENSE SUIT · IRON SHIELD',
               pillGradient: 'linear-gradient(180deg, #3B82F6 0%, #1D4ED8 100%)',
-              headline: frame < 312 ? 'SHIELD AT HOME DOOR' : 'ORBITAL STRIKE BLOCKED!',
+              headline: frame < 318 ? 'SHIELD AT HOME DOOR' : 'ROCKET BLOCKED!',
               highlightWords: ['SHIELD', 'BLOCKED!'],
               accentColor: '#38BDF8',
-              subtitle: 'Zero damage · Shield absorbs the hit',
+              subtitle: 'Zero damage · Shield deflects the Orbital Rocket',
             }
           : frame < 675
             ? {
@@ -1134,7 +1197,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
                 headline: 'NINJA SIDESTEP +2!',
                 highlightWords: ['+2!'],
                 accentColor: '#FACC15',
-                subtitle: 'Evades the strike & jumps +2 tiles forward',
+                subtitle: 'Ghost Crest deflects strike & hops +2 forward',
               }
             : {
                 pillBadge: 'UNTOUCHABLE HOME RUN',
@@ -1152,27 +1215,25 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           seats={seats}
           pins={pins}
           crates={frame >= 158 ? [] : [[6, 4]]}
-          heldPowerIds={frame < 36 ? ['iron_shield'] : frame >= 158 && frame < 528 ? ['dodge_evade'] : []}
+          heldPowerIds={frame < 24 ? ['iron_shield'] : frame >= 158 && frame < 532 ? ['dodge_evade'] : []}
           equippedFlourishPowerId={frame >= 158 && frame < 224 ? 'dodge_evade' : null}
-          strikeTarget={
-            strike1P > 0 && strike1P < 1
-              ? { row: 7, col: 0, progress: strike1P, blocked: true }
-              : strike2P > 0 && strike2P < 1
-                ? { row: 8, col: 1, progress: strike2P, blocked: false }
-                : undefined
+          ironShieldCastFx={
+            shieldCastP > 0 && shieldCastP < 1
+              ? { actorColor: 'red', progress: shieldCastP }
+              : undefined
           }
-          shockwave={
-            frame >= 312 && frame < 366
-              ? { row: 7, col: 0, progress: range01(frame, 312, 366), color: '#38BDF8' }
-              : frame >= 528 && frame < 576
-                ? { row: 8, col: 1, progress: range01(frame, 528, 576), color: '#0EA5E9' }
+          orbitalStrikeFx={
+            orbitalBlockP > 0 && orbitalBlockP < 1
+              ? { actorColor: 'blue', target: [7, 0], progress: orbitalBlockP, blocked: true }
+              : orbitalDodgeP > 0 && orbitalDodgeP < 1
+                ? { actorColor: 'green', target: [8, 3], progress: orbitalDodgeP, dodged: true }
                 : undefined
           }
           callout={
-            frame >= 314 && frame < 430
+            frame >= 318 && frame < 432
               ? { row: 7, col: 0.5, text: 'BLOCKED! 🛡️', bg: '#38BDF8', textColor: '#0F172A' }
               : frame >= 534 && frame < 660
-                ? { row: 7, col: 0.5, text: 'DODGED +2! 🥷', bg: '#0EA5E9', textColor: '#FFFFFF' }
+                ? { row: 8, col: 2.2, text: 'DODGED +2! 👻', bg: '#14B8A6', textColor: '#FFFFFF' }
                 : undefined
           }
           diceValue={diceVal}
@@ -1183,8 +1244,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           diceSubtext={diceSubtext}
         />
       ),
-      phoneZoom: (frame >= 306 && frame < 385) || (frame >= 524 && frame < 605) ? 1.06 : 1,
-      phoneShake: frame >= 310 && frame < 326 ? 11 : 0,
+      phoneZoom: (frame >= 306 && frame < 388) || (frame >= 522 && frame < 608) ? 1.06 : 1,
+      phoneShake: frame >= 318 && frame < 336 ? 12 : 0,
     };
   }
 
@@ -1192,24 +1253,32 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
   // SCENARIO 6: Quantum Swap Steal + Plasma Landmine Trap Boom
   // ---------------------------------------------------------------------------
   if (scenario === 6) {
-    const swapArcP = range01(frame, 134, 210);
-    const swapped = frame >= 166;
-    const mineArmed = frame >= 372 && frame < 612;
-    const blueStepP = range01(frame, 536, 610);
-    const blueBlown = frame >= 610;
+    const swapFxP = range01(frame, 100, 226); // twin beams -> vortex -> cross-flying orbs land around f184!
+    const swapped = frame >= 184;
+    const swapPopScale =
+      frame >= 176 && frame < 184
+        ? interpolate(frame, [176, 184], [1, 0.35], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+        : frame >= 184 && frame < 194
+          ? interpolate(frame, [184, 194], [0.35, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+          : 1;
+    const mineArmed = frame >= 372 && frame < 610;
+    const blueStepP = range01(frame, 532, 608); // exact 3 steps: [6,2]->[6,3]->[6,4]->[6,5]!
+    const blueBlown = frame >= 608;
+    const mineBlastP = range01(frame, 608, 678);
+    const blueRetreatP = range01(frame, 610, 668);
     const redSprintP = range01(frame, 756, 838);
 
     const redPos = !swapped
-      ? { row: 6, col: 2, lift: 0 }
+      ? { row: 6, col: 2, lift: 0, scale: swapPopScale }
       : frame < 756
-        ? { row: 14, col: 7, lift: 0 }
-        : sampleHopPath(PATH_RED_37_TO_43, redSprintP);
+        ? { row: 14, col: 7, lift: 0, scale: swapPopScale }
+        : { ...sampleHopPath(PATH_RED_37_TO_43, redSprintP), scale: 1 };
 
     const bluePos = !swapped
-      ? { row: 14, col: 7, lift: 0 }
+      ? { row: 14, col: 7, lift: 0, scale: swapPopScale }
       : blueBlown
-        ? { ...yardSlotCoord('blue', 0), lift: 0 }
-        : sampleHopPath(PATH_BLUE_1_TO_3, blueStepP);
+        ? retreatToYard([6, 5], 'blue', blueRetreatP)
+        : { ...sampleHopPath(PATH_BLUE_1_TO_4, blueStepP), scale: swapPopScale };
 
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
       ...yardPins('red', 3),
@@ -1234,12 +1303,12 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
     if (frame < 270) {
       activeTurnColor = 'red';
       dicePrimaryLabel = swapped ? 'SWAPPED! 🔀' : 'QUANTUM SWAP';
-      diceSubtext = swapped ? 'Red jumped +36 tiles! Blue sent back!' : 'Select exposed enemy pin to swap';
+      diceSubtext = swapped ? 'Red jumped +36 tiles! Blue sent back!' : 'Locking twin tractor beams on Blue!';
       seats = baseSeats({ red: { statusTag: 'YOUR TURN' } });
     } else if (frame < 470) {
       activeTurnColor = 'red';
       dicePrimaryLabel = mineArmed ? 'MINE ARMED!' : 'LANDMINE';
-      diceSubtext = mineArmed ? 'Trap armed on [6,4] right ahead of Blue!' : 'Arming Plasma Landmine...';
+      diceSubtext = mineArmed ? 'Trap armed on [6,5] right ahead of Blue!' : 'Arming Plasma Landmine...';
       seats = baseSeats({ red: { statusTag: 'TRAP SET!' } });
     } else if (frame < 700) {
       activeTurnColor = 'blue';
@@ -1250,7 +1319,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       diceSubtext = blueBlown ? 'BOOM! Vikram stepped on your Landmine!' : 'Vikram rolled 3 -> walking into trap!';
       seats = baseSeats({
         red: { statusTag: 'WAIT TURN' },
-        blue: { statusTag: frame < 524 ? 'ROLLING...' : 'ROLLED 3' },
+        blue: { statusTag: blueBlown ? 'MINE KO!' : frame < 524 ? 'ROLLING...' : 'ROLLED 3' },
       });
     } else {
       activeTurnColor = 'red';
@@ -1282,7 +1351,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
                 headline: blueBlown ? 'LANDMINE BOOM!' : 'WAIT FOR IT...',
                 highlightWords: ['BOOM!', 'WAIT'],
                 accentColor: '#FACC15',
-                subtitle: blueBlown ? 'Vikram rolled 3 right into your mine!' : 'Armed right in front of rival pin',
+                subtitle: blueBlown ? 'Vikram rolled 3 right into your mine!' : 'Armed 3 tiles ahead of rival pin',
               }
             : {
                 pillBadge: 'UNSTOPPABLE LEAD',
@@ -1299,27 +1368,31 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           turnTimerProgress={0.74}
           seats={seats}
           pins={pins}
-          landmine={mineArmed ? [6, 4] : undefined}
-          heldPowerIds={!swapped ? ['pin_swap', 'landmine_trap'] : !mineArmed && !blueBlown ? ['landmine_trap'] : []}
-          highlightedPowerId={frame >= 40 && !swapped ? 'pin_swap' : frame >= 300 && !mineArmed && !blueBlown ? 'landmine_trap' : undefined}
+          landmine={mineArmed ? [6, 5] : undefined}
+          heldPowerIds={frame < 104 ? ['pin_swap', 'landmine_trap'] : !mineArmed && !blueBlown ? ['landmine_trap'] : []}
+          highlightedPowerId={frame >= 40 && frame < 104 ? 'pin_swap' : frame >= 300 && !mineArmed && !blueBlown ? 'landmine_trap' : undefined}
           targetingPrompt={
-            frame >= 60 && frame < 134
+            frame >= 54 && frame < 104
               ? { powerName: 'Quantum Swap', text: 'Step 2/2: Tap exposed Blue pin' }
               : frame >= 316 && frame < 372
-                ? { powerName: 'Landmine', text: 'Tap track square [6,4] to arm' }
+                ? { powerName: 'Landmine', text: 'Tap track square [6,5] to arm' }
                 : null
           }
-          swapArc={swapArcP > 0 && swapArcP < 1 ? { from: [6, 2], to: [14, 7], progress: swapArcP } : undefined}
-          shockwave={
-            frame >= 608 && frame < 668
-              ? { row: 6, col: 4, progress: range01(frame, 608, 668), color: '#E11D48' }
+          quantumSwapFx={
+            swapFxP > 0 && swapFxP < 1
+              ? { actorColor: 'red', targetColor: 'blue', from: [6, 2], to: [14, 7], progress: swapFxP }
+              : undefined
+          }
+          landmineDetonateFx={
+            mineBlastP > 0 && mineBlastP < 1
+              ? { coord: [6, 5], progress: mineBlastP }
               : undefined
           }
           callout={
-            frame >= 168 && frame < 268
+            frame >= 186 && frame < 268
               ? { row: 13.5, col: 7, text: 'SWAPPED! 🔀', bg: '#7C3AED', textColor: '#FFFFFF' }
               : frame >= 612 && frame < 700
-                ? { row: 6, col: 4, text: 'MINE KO! 💥', bg: '#E11D48', textColor: '#FFFFFF' }
+                ? { row: 6, col: 5, text: 'MINE KO! 💥', bg: '#E11D48', textColor: '#FFFFFF' }
                 : undefined
           }
           diceValue={diceVal}
@@ -1330,8 +1403,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           diceSubtext={diceSubtext}
         />
       ),
-      phoneZoom: frame >= 606 && frame < 684 ? 1.07 : 1,
-      phoneShake: frame >= 610 && frame < 632 ? 15 : 0,
+      phoneZoom: frame >= 606 && frame < 686 ? 1.07 : 1,
+      phoneShake: frame >= 608 && frame < 632 ? 16 : 0,
     };
   }
 
@@ -1382,18 +1455,46 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
       };
     }
 
-    const frozen = frame >= 312 && frame < 516;
-    const boltP = range01(frame, 496, 558);
-    const elimTriggered = frame >= 512;
+    const freezeFxP = range01(frame, 272, 392); // frost comets freeze rival houses around f322!
+    const frozen = frame >= 322 && frame < 516;
+    const lightningFxP = range01(frame, 446, 568); // storm clouds + forked golden bolts slam right at f492!
+    const elimTriggered = frame >= 494;
+    const elimBlastP = range01(frame, 494, 538);
     const redFinishP = range01(frame, 696, 768);
     const won = frame >= 768;
 
     const redPos = sampleHopPath(PATH_RED_FINISH_3, redFinishP);
+    const elimOpacity = 1 - elimBlastP;
+    const elimScale = 1 + Math.sin(elimBlastP * Math.PI) * 0.35 - elimBlastP * 0.65;
     const pins: Array<AnimatedPin & { movable?: boolean }> = [
       { color: 'red', ...redPos, movable: frame >= 682 && frame < 696 },
-      ...(elimTriggered ? [] : [{ color: 'green' as PinColor, row: 3, col: 8, frozen }]),
+      ...(elimBlastP < 0.98
+        ? [
+            {
+              color: 'green' as PinColor,
+              row: 3 - elimBlastP * 0.6,
+              col: 8,
+              lift: Math.sin(elimBlastP * Math.PI) * 1.6,
+              scale: Math.max(0.15, elimScale),
+              opacity: elimOpacity,
+              frozen,
+            },
+          ]
+        : []),
       { color: 'yellow', row: 8, col: 11, frozen },
-      ...(elimTriggered ? [] : [{ color: 'blue' as PinColor, row: 11, col: 6, frozen }]),
+      ...(elimBlastP < 0.98
+        ? [
+            {
+              color: 'blue' as PinColor,
+              row: 11 - elimBlastP * 0.6,
+              col: 6,
+              lift: Math.sin(elimBlastP * Math.PI) * 1.6,
+              scale: Math.max(0.15, elimScale),
+              opacity: elimOpacity,
+              frozen,
+            },
+          ]
+        : []),
     ];
 
     const d = diceFaceDuringRoll(frame, 656, 682, 3);
@@ -1413,7 +1514,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
               headline: 'FREEZE EVERY RIVAL!',
               highlightWords: ['FREEZE'],
               accentColor: '#A5F3FC',
-              subtitle: 'Skips opponent turns while you attack',
+              subtitle: 'Frost comets lock every opponent house',
             }
           : frame < 635
             ? {
@@ -1423,7 +1524,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
                 headline: '2 RIVALS ELIMINATED!',
                 highlightWords: ['ELIMINATED!'],
                 accentColor: '#FB7185',
-                subtitle: 'Twin bolts drop their last hearts to 0!',
+                subtitle: 'Storm clouds drop twin bolts for 0 hearts!',
               }
             : {
                 pillBadge: 'BATTLE ROYALE FINALE',
@@ -1441,23 +1542,20 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           turnTimerProgress={0.82}
           seats={seats}
           pins={pins}
-          heldPowerIds={frame < 312 ? ['freeze_all', 'lightning_strike'] : frame < 496 ? ['lightning_strike'] : []}
-          highlightedPowerId={frame >= 266 && frame < 312 ? 'freeze_all' : frame >= 440 && frame < 496 ? 'lightning_strike' : undefined}
-          lightningTargets={
-            boltP > 0 && boltP < 1
-              ? [
-                  { row: 3, col: 8, progress: boltP },
-                  { row: 11, col: 6, progress: boltP },
-                ]
-              : []
+          heldPowerIds={frame < 276 ? ['freeze_all', 'lightning_strike'] : frame < 450 ? ['lightning_strike'] : []}
+          highlightedPowerId={frame >= 252 && frame < 276 ? 'freeze_all' : frame >= 426 && frame < 450 ? 'lightning_strike' : undefined}
+          cryoFreezeFx={
+            freezeFxP > 0 && freezeFxP < 1
+              ? { actorColor: 'red', progress: freezeFxP }
+              : undefined
           }
-          shockwave={
-            frame >= 506 && frame < 562
-              ? { row: 7.5, col: 7.5, progress: range01(frame, 506, 562), color: '#FACC15' }
+          skyLightningFx={
+            lightningFxP > 0 && lightningFxP < 1
+              ? { actorColor: 'red', targets: [[3, 8], [11, 6]], progress: lightningFxP }
               : undefined
           }
           callout={
-            frame >= 514 && frame < 626
+            frame >= 496 && frame < 626
               ? { row: 3.5, col: 8, text: 'ELIMINATED! ⚡', bg: '#FACC15', textColor: '#111827' }
               : undefined
           }
@@ -1479,8 +1577,8 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
           diceSubtext={won ? 'You won Battle Royale!' : frame < 635 ? 'Chain Freeze + Sky Lightning!' : 'Rolled 3 -> Entering Crown!'}
         />
       ),
-      phoneZoom: frame >= 494 && frame < 575 ? 1.06 : 1,
-      phoneShake: frame >= 502 && frame < 524 ? 14 : 0,
+      phoneZoom: frame >= 488 && frame < 576 ? 1.06 : 1,
+      phoneShake: frame >= 494 && frame < 518 ? 15 : 0,
     };
   }
 
@@ -1517,9 +1615,12 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
   const blueStepP = range01(frame, 558, 614);
   const yellowAssistHopP = range01(frame, 704, 796);
   const clutchKO = frame >= 794;
+  const blueRetreatP = range01(frame, 794, 842);
 
   const redPos = sampleHopPath(PATH_RED_FINISH_3, redFinishP);
-  const bluePos = clutchKO ? { ...yardSlotCoord('blue', 0), lift: 0 } : sampleHopPath(PATH_BLUE_35_TO_37, blueStepP);
+  const bluePos = clutchKO
+    ? retreatToYard([14, 7], 'blue', blueRetreatP)
+    : sampleHopPath(PATH_BLUE_35_TO_37, blueStepP);
   const yellowPos = sampleHopPath(PATH_YELLOW_33_TO_37, yellowAssistHopP);
 
   const pins: Array<AnimatedPin & { movable?: boolean }> = [
@@ -1633,7 +1734,7 @@ function buildScenarioFrame(scenario: number, frame: number): FrameState {
                 accentBg: 'linear-gradient(180deg, #FACC15 0%, #D97706 100%)',
                 textColor: '#111827',
               }
-            : frame >= 808
+            : frame >= 816
               ? {
                   title: '👑 TEAM GOLD WINS!',
                   subtitle: '2v2 Partner Assist Clutch Victory',

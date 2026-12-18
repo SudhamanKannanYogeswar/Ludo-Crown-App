@@ -5313,6 +5313,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 onRewardEarned,
                 bonusCrownXp
               );
+            } else if (res?.dismissedEarly) {
+              showToast('Watch the full ad to claim your reward.', 'info');
             } else if (res?.error) {
               showToast('No video ad ready right now. Please try again shortly.', 'info');
             }
@@ -5967,6 +5969,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 creditAdQuotaAndGrant(100, 0, 0, 0, () => {
                   showToast('+100 Bonus Coins credited!', 'success');
                 });
+              } else if (res?.dismissedEarly) {
+                showToast('Watch the full bonus ad to claim +100 Coins.', 'info');
               }
             })
             .catch(() => {});

@@ -15,6 +15,12 @@ import {
 } from 'lucide-react';
 import { Img, interpolate, useCurrentFrame, useVideoConfig, staticFile } from 'remotion';
 import { AnimatedPin, BoardCalloutBubble, MiniDie3D, PinColor } from './AnimatedLudoBoard';
+import {
+  ExactBoardVfxProps,
+  ExactCosmicWormholesSvg,
+  ExactLandminePieceSvg,
+  ExactNoMercyVfxLayer,
+} from './ExactNoMercyVfxSvg';
 import { RealPowerLucideIcon } from './RealGameAssets';
 import { FONT_BODY, FONT_DISPLAY } from './StudioTheme';
 import { getPowerByDay, LUDO_CROWN_POWERS, SUIT_THEME } from '../data/powers';
@@ -52,6 +58,13 @@ export interface ExactMatchArenaProps {
   strikeTarget?: { row: number; col: number; progress: number; blocked?: boolean };
   lightningTargets?: Array<{ row: number; col: number; progress: number }>;
   swapArc?: { from: [number, number]; to: [number, number]; progress: number };
+  orbitalStrikeFx?: ExactBoardVfxProps['orbitalStrikeFx'];
+  clusterGrenadeFx?: ExactBoardVfxProps['clusterGrenadeFx'];
+  skyLightningFx?: ExactBoardVfxProps['skyLightningFx'];
+  cryoFreezeFx?: ExactBoardVfxProps['cryoFreezeFx'];
+  ironShieldCastFx?: ExactBoardVfxProps['ironShieldCastFx'];
+  quantumSwapFx?: ExactBoardVfxProps['quantumSwapFx'];
+  landmineDetonateFx?: ExactBoardVfxProps['landmineDetonateFx'];
   shockwave?: { row: number; col: number; progress: number; color: string };
   highlightExposedRing?: [number, number];
   callout?: BoardCalloutBubble;
@@ -107,6 +120,13 @@ const ExactTabletopBoardSvg: React.FC<{
   strikeTarget?: { row: number; col: number; progress: number; blocked?: boolean };
   lightningTargets?: Array<{ row: number; col: number; progress: number }>;
   swapArc?: { from: [number, number]; to: [number, number]; progress: number };
+  orbitalStrikeFx?: ExactBoardVfxProps['orbitalStrikeFx'];
+  clusterGrenadeFx?: ExactBoardVfxProps['clusterGrenadeFx'];
+  skyLightningFx?: ExactBoardVfxProps['skyLightningFx'];
+  cryoFreezeFx?: ExactBoardVfxProps['cryoFreezeFx'];
+  ironShieldCastFx?: ExactBoardVfxProps['ironShieldCastFx'];
+  quantumSwapFx?: ExactBoardVfxProps['quantumSwapFx'];
+  landmineDetonateFx?: ExactBoardVfxProps['landmineDetonateFx'];
   shockwave?: { row: number; col: number; progress: number; color: string };
   highlightExposedRing?: [number, number];
   callout?: BoardCalloutBubble;
@@ -124,6 +144,13 @@ const ExactTabletopBoardSvg: React.FC<{
   strikeTarget,
   lightningTargets = [],
   swapArc,
+  orbitalStrikeFx,
+  clusterGrenadeFx,
+  skyLightningFx,
+  cryoFreezeFx,
+  ironShieldCastFx,
+  quantumSwapFx,
+  landmineDetonateFx,
   shockwave,
   highlightExposedRing,
   callout,
@@ -387,32 +414,19 @@ const ExactTabletopBoardSvg: React.FC<{
             </g>
           )}
 
-          {/* Plasma Landmine */}
+          {/* Authentic 6-Prong Metallic Plasma Landmine */}
           {landmine && (
-            <g>
-              <circle cx={(landmine[1] + 0.5) * cell} cy={(landmine[0] + 0.5) * cell} r={cell * (0.38 + Math.sin(timeSec * 12) * 0.06)} fill="#E11D48" stroke="#111827" strokeWidth={2.5} />
-              <circle cx={(landmine[1] + 0.5) * cell} cy={(landmine[0] + 0.5) * cell} r={cell * 0.14} fill="#FEF08A" />
-            </g>
+            <ExactLandminePieceSvg
+              cx={(landmine[1] + 0.5) * cell}
+              cy={(landmine[0] + 0.5) * cell}
+              cell={cell}
+              timeSec={timeSec}
+            />
           )}
 
-          {/* Wormhole A <-> B Portals */}
+          {/* Authentic Cosmic Wormhole A <-> B Portals */}
           {wormholes && (
-            <g>
-              <path
-                d={`M ${(wormholes[0][1] + 0.5) * cell} ${(wormholes[0][0] + 0.5) * cell} Q ${7.5 * cell} ${7.5 * cell} ${(wormholes[1][1] + 0.5) * cell} ${(wormholes[1][0] + 0.5) * cell}`}
-                fill="none"
-                stroke="#6366F1"
-                strokeWidth={5}
-                strokeDasharray="10 7"
-                strokeDashoffset={-timeSec * 70}
-              />
-              {wormholes.map(([wr, wc], idx) => (
-                <g key={`wh-${idx}`}>
-                  <circle cx={(wc + 0.5) * cell} cy={(wr + 0.5) * cell} r={cell * 0.48} fill="#312E81" stroke="#A5B4FC" strokeWidth={3.2} />
-                  <circle cx={(wc + 0.5) * cell} cy={(wr + 0.5) * cell} r={cell * 0.22} fill="#38BDF8" />
-                </g>
-              ))}
-            </g>
+            <ExactCosmicWormholesSvg portals={wormholes} cell={cell} timeSec={timeSec} />
           )}
 
           {/* Quantum Swap Energy Arc */}
@@ -636,6 +650,17 @@ const ExactTabletopBoardSvg: React.FC<{
             })}
           </g>
         )}
+        {/* Authentic Ludo Crown In-Game No Mercy Power VFX Layer (matches src/components/NoMercyBoardFx.tsx) */}
+        <ExactNoMercyVfxLayer
+          size={size}
+          orbitalStrikeFx={orbitalStrikeFx}
+          clusterGrenadeFx={clusterGrenadeFx}
+          skyLightningFx={skyLightningFx}
+          cryoFreezeFx={cryoFreezeFx}
+          ironShieldCastFx={ironShieldCastFx}
+          quantumSwapFx={quantumSwapFx}
+          landmineDetonateFx={landmineDetonateFx}
+        />
       </svg>
 
       {/* On-Board Floating Reaction Callout */}
@@ -830,6 +855,13 @@ export const ExactMatchArena: React.FC<ExactMatchArenaProps> = ({
   strikeTarget,
   lightningTargets = [],
   swapArc,
+  orbitalStrikeFx,
+  clusterGrenadeFx,
+  skyLightningFx,
+  cryoFreezeFx,
+  ironShieldCastFx,
+  quantumSwapFx,
+  landmineDetonateFx,
   shockwave,
   highlightExposedRing,
   callout,
@@ -1023,6 +1055,13 @@ export const ExactMatchArena: React.FC<ExactMatchArenaProps> = ({
           strikeTarget={strikeTarget}
           lightningTargets={lightningTargets}
           swapArc={swapArc}
+          orbitalStrikeFx={orbitalStrikeFx}
+          clusterGrenadeFx={clusterGrenadeFx}
+          skyLightningFx={skyLightningFx}
+          cryoFreezeFx={cryoFreezeFx}
+          ironShieldCastFx={ironShieldCastFx}
+          quantumSwapFx={quantumSwapFx}
+          landmineDetonateFx={landmineDetonateFx}
           shockwave={shockwave}
           highlightExposedRing={highlightExposedRing}
           callout={callout}
